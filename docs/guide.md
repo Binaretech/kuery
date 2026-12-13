@@ -2,7 +2,10 @@
 
 [← Back to the README](../README.md)
 
-Detailed workflows, file-reader behavior, connection configuration and development notes.
+Start with [your first SQL query](quickstart.md) or browse the
+[documentation by topic](https://binaretech.github.io/kuery/docs/).
+This guide follows the current source tree. Some features may be newer than
+the latest release.
 
 ## Layout
 
@@ -189,6 +192,8 @@ actions, and before a script that writes runs, a review dialog lists its
 statements, flags the risky ones, and fills in the rows each one would
 change when you click Preview Impact.
 
+### Inspect cell values
+
 Result grids (query, File SQL and data file tabs) select cells and columns.
 Selecting one shows a bar under the grid with the column's kind, its values
 and NULLs and, for numbers, their sum, average, minimum and maximum over every
@@ -238,6 +243,11 @@ window asks whether it takes over that window (after confirming if tabs have
 unsaved changes) or gets a new one; a project that is already open is just
 brought to the front.
 
+See the [project settings reference](configuration.md#project-settings) for
+connection fields, driver IDs, ports, SSH and MongoDB options.
+
+### Recent projects
+
 Recent projects are listed in the welcome window (where each can be removed
 from the list or revealed in the file manager, and missing folders are marked),
 under File › Open Recent, in the project switcher on the title bar (click the
@@ -248,7 +258,7 @@ directory.
 Connections are added and edited from the sidebar (`+` and the pencil next to
 each one) in a dialog, with "Test Connection" before saving. Passwords go to the system
 keychain (Keychain on macOS, Credential Manager on Windows, Secret Service on
-Linux) under the connection's id, never into `project.toml`. A connection's
+Linux) under the connection's ID and destination, never into `project.toml`. A connection's
 `environment` (development, staging or production) is detected from the host
 if not set; production connections open read-only (the session also sets
 `default_transaction_read_only`) and the explorer offers no row editing.
@@ -290,6 +300,8 @@ connection stores the driver's id (`driver = "redis"` in `project.toml`;
 connections without one are Postgres), and the rest of the form follows the
 driver: its default port, what its database and user fields mean and whether
 they are required, and how it asks about TLS.
+
+### Driver architecture
 
 A SQL driver is an adapter: everything that differs between databases,
 and nothing else. Everything that must work the same lives once, in core:
@@ -340,6 +352,22 @@ sidebar and tabs. [MongoDB](#mongodb) is the document family: a
 `DocumentAdapter` (`kuery_core::document`) driven by a `DocumentSession`
 that owns its rules the same way, so a second document database is a crate
 and one line in `drivers.rs`, checked by `kuery_core::document::conformance`.
+
+### PostgreSQL
+
+Choose **PostgreSQL** in **New Connection…**. You can also find the driver by
+searching for `pg` or `psql`. Enter the host, port (5432 by default), database
+and user. Choose the [TLS mode](#tls) required by your server and use
+**Test Connection** before saving.
+
+Open a query tab on the connection and check where the session landed.
+
+```sql
+SELECT current_database(), current_user;
+```
+
+To inspect a slow query, start with the estimated [query plan](#query-plans).
+For active sessions and locks, open [Server Activity](#server-activity).
 
 ### MySQL and MariaDB
 
@@ -757,13 +785,16 @@ Each query tab has three modes, chosen in the toolbar's Read / Write / Full
 control or from the command palette ("Read-only Mode", "Write Mode (Transactional)", "Full Write
 Mode"):
 
-- **Read-only** (the default): nothing can change, as described above.
+- **Read-only** (the default) restricts queries to reads. See the
+  [SQL Server limitations](#sql-server) before relying on this mode.
 - **Write**: changes stay in a transaction until you commit them (below).
 - **Full write**: each script is applied as soon as it finishes, all of it or
   nothing (PostgreSQL runs a multi-statement script as one implicit
   transaction), with no Roll Back. A single statement may be one that cannot
   run in a transaction block, such as `VACUUM`. Switching to it with a
   transaction open asks to commit or roll back first.
+
+### Transactions and review
 
 In both write modes:
 
@@ -835,6 +866,8 @@ selection or the whole script (one clause per line, keyword case and function
 bodies left as written; undo brings the old text back). Command shortcuts are also bound
 inside text fields, so a field's own keys never shadow them.
 
+### Completions and results
+
 The editor completes as you type: keywords (in the case you type them), tables
 and views after `FROM`, `JOIN`, `UPDATE` and `INTO` (those outside the
 `search_path` schema-qualified), and columns of the tables the statement reads,
@@ -847,6 +880,8 @@ drag (double-click it to reset). The panel has a Results tab with the grid, a
 Profile tab, a Plan tab and an Output tab that logs each run (SQL, rows and
 time, or the error); it collapses to its tab strip with `secondary-j`, its
 button or a double-click on the strip, and running a query brings it back.
+
+### Query plans
 
 Plan shows how PostgreSQL runs the statement under the cursor (or the
 selection), made readable:
@@ -890,6 +925,8 @@ on each table (or estimated cost, when either plan is an estimate), and the
 insights that went away, appeared or are still there. Steps are paired by
 table, index and step type, from the strictest match to the loosest.
 Clicking a changed step shows it in the plan.
+
+### Profiling results
 
 Profile opens on a table of every column: its share of NULLs, its distinct
 values, what it holds (the median and range of numbers, the most frequent of
@@ -969,6 +1006,8 @@ cells then align right in the grid); otherwise they are inferred from the
 first thousand values, and the result says so. Everything runs in the
 background over the rows the grid holds.
 
+### Export, history and saved queries
+
 The download icon in the panel (or `secondary-shift-e`, the palette or the editor's
 menu) saves the results to a file: the extension picks CSV (RFC 4180), TSV
 (tabs and line breaks escaped) or JSON (an array of objects; values as text,
@@ -988,6 +1027,224 @@ The repository is itself a project: `cargo run -p kuery -- .` opens it with
 connections to the dev Postgres (which trusts local connections, so no
 password is needed) and a couple of saved queries.
 
+## Agent chat (ACP)
+
+Open a project and choose **View → Toggle Agent Chat (ACP)** or press
+`Cmd+Shift+A` on macOS or `Ctrl+Shift+A` elsewhere. The command palette
+and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
+
+1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
+   agent that supports v1 over stdio. Enter its command and arguments, for
+   example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
+   Open **Permissions** to choose SQL connections and tools.
+   Choose **Connect with Kuery tools** to share them or
+   **Chat only** to share just your messages and the project path. Enter in
+   the command field starts chat only. If Kuery cannot find the executable,
+   use its full path. Quote paths that contain spaces.
+2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
+   dialect and the text that **Run** would use to your editable draft.
+   Select the exact fragment you want to share first. With no selection,
+   review the draft carefully because the editor can fall back to the whole
+   script. Remove any sensitive values.
+3. Press Enter to send or Shift+Enter for a new line. **Stop** requests
+   cancellation. **Copy** copies the reply. Review any SQL before running
+   it in the editor. **Disconnect** stops the agent, even if it is waiting
+   for a response. Connecting again starts a fresh conversation unless you
+   select **Resume from history**.
+
+### Ask from the editor
+
+These shortcuts open Agent Chat and append to the draft. You can use them
+before connecting or in **Chat only**. As with **Attach SQL**, you choose
+the content manually. Check the connection name, SQL and values in the
+draft before sending. Tool permissions govern what the agent can fetch
+on its own.
+
+- Select SQL in a query tab and right-click **Ask Agent**. Choose **Explain**,
+  **Optimize**, **Fix** or **Refactor**. With no selection, Kuery uses the
+  same SQL as **Run**. You can also find these actions in the command palette
+  or bind `agent.explain`, `agent.optimize`, `agent.fix` and `agent.refactor`.
+- After a failed run, **Ask about error** attaches the error and the SQL
+  that failed, even if you have since edited the query.
+- On the **Plan** tab, **Analyze plan** asks about bottlenecks and possible
+  indexes using the statement and up to 64 KiB of the displayed plan.
+  It uses the existing plan without running the query again.
+- Right-click a result and choose **Add Row to Agent Chat**. For a range,
+  choose **Start Agent Row Range Here** on the first row, then right-click
+  the last and choose **Add Rows … to Agent Chat**. Both endpoints are
+  included. A selection can contain up to 100 rows, 128 columns and 64 KiB.
+- In the explorer, right-click a table and choose **Generate Query with
+  Agent…**. Complete the goal below the column names and types.
+
+### Agent commands
+
+Use the command for the agent or adapter installed on your machine.
+
+| Agent | ACP command | Kuery tools |
+| --- | --- | --- |
+| [Codex adapter](https://github.com/zed-industries/codex-acp) | `codex-acp` | Supports client-provided MCP servers. |
+| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | `claude-agent-acp` | Supports client-provided MCP servers when allowed by organizational settings. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | `agy acp` | Check the MCP indicator in Kuery. ACP chat can work even if the agent ignores client-provided servers. |
+| [OpenCode](https://opencode.ai/docs/cli/acp/) | `opencode acp` | Supports client-provided MCP servers. |
+
+Kuery passes the project directory to the agent when connecting. The agent
+runs locally with your OS permissions. It can access files independently,
+send data to a provider and retain its own history. Kuery keeps the chat in
+memory for this window.
+
+### Default agent
+
+To prefill the command across projects, add this optional section to
+`settings.toml` in the [user config directory](configuration.md#file-locations).
+Opening a project never launches the command.
+
+```toml
+[acp]
+command = "opencode acp"
+```
+
+### Models and history
+
+Between messages, use **Model**, **Mode** or **Reasoning** above the
+conversation. Each control appears only when the agent offers that setting.
+The agent confirms changes. If it declines, the chat stays open.
+
+Replies support Markdown. Use **Copy** on a code block to copy just that
+block. When the agent shares a task plan, Kuery shows the steps and how many
+are complete. Expand a tool call to inspect its input and output. The panel
+shows up to 8 KiB of each. Rows marked **Kuery** show calls handled locally.
+
+To continue an earlier chat, disconnect first. Enter the same agent command,
+check **Resume from history** and choose **Chat only** or **Connect with Kuery
+tools**. Choose a conversation for this project folder. **Load more** requests
+the next page when available. The agent must support both `session/list`
+and `session/load`. If it doesn't, start a new chat.
+
+The agent stores the history and decides which messages to replay. Kuery
+keeps the displayed conversation in memory. Changing permissions limits
+future calls. The agent may still remember content shared earlier.
+
+### Tool permissions
+
+Open your SQL connections before connecting the agent. In **Permissions**,
+choose the connections to share and uncheck any individual tools you want
+to disable. Click **Done**, then **Connect with Kuery tools**.
+
+- Open development and staging connections start selected. Production
+  connections require an explicit selection for each chat.
+- A new or reconnected database is outside the current chat's permissions,
+  even if its name matches a previously shared connection. Disconnect and
+  reconnect the agent to update access.
+- Tool choices apply across the selected connections and stay in this
+  window. Disabled tools are hidden from the agent and Kuery rejects direct
+  calls to them. For example, turn off `request_write` to prevent write
+  requests or `explain_analyze` to allow only estimates through the plan tools.
+- `read_editor` and `read_results` also cover File SQL. Turn them off to
+  keep local file queries and results out of automatic reads. **Attach SQL**
+  still lets you share a fragment manually in either chat mode.
+- Turning off `read_editor` also disables `propose_edit`.
+
+### Context mentions
+
+In **Connect with Kuery tools**, type `@` in the message or click **@ Context**.
+Type to filter and select a match. Enter picks an exact or unique match.
+Kuery inserts an editable snapshot into your draft. Check the values and
+remove anything sensitive before pressing Enter again to send.
+
+| Mention | What it adds |
+| --- | --- |
+| `@orders` | The table definition. Search for `@public.orders` to narrow the matches and check the connection name. |
+| `@public` | Tables in that schema on the chosen connection. |
+| `@editor` | The SQL selection, current statement or fallback script. |
+| `@results` | A sample of the active result grid. |
+| `@plan` | The last database query plan in the active SQL tab. Run Explain first. |
+| `@history` | Up to five recent SQL queries from project history matching shared connection names, including failed queries. |
+
+Table and schema suggestions come from loaded catalogs on shared connections.
+They use `describe_table` and `list_tables`. The editor and grid use
+`read_editor` and `read_results`. The plan and history shortcuts attach data
+only when you select them. They add no MCP tools.
+
+### Review SQL edits
+
+Select a query and ask “Use `read_editor` and `propose_edit` to simplify this
+query while keeping the same columns.” Kuery checks the original SQL against
+your active selection or statement before opening the comparison. You can
+also choose **Review edit** on a SQL code block in a reply, in either chat
+mode. That compares the block with the active editor at the time you click.
+
+Check the tab name and the removed (−) and added (+) lines. Clear **Include
+change** for any blocks you want to leave alone. Choose **Apply selected**
+to update the editor or **Reject** to discard the proposal. Kuery checks
+that the original tab is active and its text is unchanged. Each side of
+the comparison can contain up to 32 KiB.
+
+Applying an edit leaves the SQL unexecuted. Check the combined query before
+running it. A single **Undo** restores the previous text.
+
+### Kuery tools (MCP)
+
+**Connect with Kuery tools** registers a session-specific stdio server in
+the [ACP session](https://agentclientprotocol.com/protocol/v1/session-setup).
+The agent must support MCP servers supplied by its client. Kuery starts a
+local relay with a temporary token. There is no server to install or port
+to configure. **MCP pending** changes to **MCP** when the agent connects
+to the server. The chat lists the tools requested for each message.
+**Disconnect** ends access. Hiding the panel keeps the
+conversation running.
+
+With a shared SQL connection, try “List the tables on the active connection,
+describe the orders table and open a query to count orders by month.”
+
+| Tools | Scope |
+| --- | --- |
+| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
+| `list_indexes`, `list_constraints` | Index definitions and sizes when available, plus the constraints reported by the driver. |
+| `get_relationships` | Incoming and outgoing foreign keys within a schema, including column pairs and delete rules. |
+| `get_table_stats` | Estimated rows, storage and structural counts. A null value means the engine did not provide it. |
+| `get_table_ddl` | Native CREATE TABLE text for SQLite and MySQL. PostgreSQL and SQL Server return an approximate reconstruction for reference. |
+| `compare_schemas` | Compare objects, columns, constraints and indexes in two shared schemas, 20 names per page. No data rows are read. |
+| `propose_migration` | Ask to open a migration script of up to 32 KiB in a new read-only query tab for inspection. |
+| `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
+| `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
+| `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
+| `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
+| `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
+| `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |
+| `request_write` | Ask to run one INSERT, UPDATE or DELETE. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
+
+For example, ask “Compare the public schema on staging with development.
+Summarize the differences and propose a migration for staging.” Share both
+connections first. The agent can pass `next_after_table` as `after_table`
+to continue a comparison. Definition text can vary by dialect and schema.
+The comparison covers catalog metadata and excludes view bodies and triggers.
+Reconstructed DDL can omit identity and generated expressions, partitioning,
+storage options, separate indexes and triggers.
+
+For a migration proposal, choose **Cancel** or **Open Draft**. Opening the
+draft leaves the database unchanged. Inspect the SQL and target connection
+before deciding whether to save it or switch write modes.
+
+Try “Estimate the plan for my current query and explain the most expensive
+step.” Both plan tools accept one read-only SELECT or WITH. A measured plan
+executes the query and may put load on the server. The plan can include
+literal values. Kuery returns up to 64 KiB of plan text and marks longer
+plans as `truncated`.
+
+While answering a message, the agent can read shared connections without
+asking for each read. The editor and data may contain secrets. Use **Chat
+only** for sensitive projects. Query and grid samples include at most
+100 rows and 128 columns,
+with a 64 KiB budget for column names and values. Check `truncated` before
+drawing conclusions from a sample.
+
+Some agents ask for permission before forwarding a tool call. **Allow Once**
+applies to that call. Kuery still asks separately before each write.
+Production also requires the usual session unlock. Approved writes run in
+a new **Agent write** tab. Only you can **Commit** or **Roll Back** there.
+Stopping the chat does not undo an approved operation. Check the tab for
+its outcome. Use the editor for scripts, schema changes and larger writes.
+
 ## Commands and shortcuts
 
 Every command lives in one registry (`crates/app/src/commands.rs`) with a
@@ -996,9 +1253,10 @@ The command palette (`secondary-k` or `secondary-shift-p`) searches them, plus
 the tables of the open connections and the recent projects, and runs the same
 action a shortcut would.
 
-Shortcuts can be changed in `keymap.toml` in the user config directory
-(`~/Library/Application Support/kuery` on macOS, `~/.config/kuery` on
-Linux, `%APPDATA%\kuery` on Windows; `KUERY_KEYMAP` overrides the path).
+### Customize the keymap
+
+Change shortcuts in `keymap.toml` in the [user config directory](configuration.md#file-locations).
+`KUERY_KEYMAP` overrides the file path.
 "Open Keymap File" creates it with every command listed, and "Reload Keymap"
 applies changes without restarting:
 

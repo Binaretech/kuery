@@ -18,7 +18,7 @@ use crate::context_menus::{Cell, copy_cell_items};
 use crate::theme;
 
 /// Items a tab adds to a row's context menu, above the copy items.
-pub type RowMenu = Rc<dyn Fn(PopupMenu, usize, &App) -> PopupMenu>;
+pub type RowMenu = Rc<dyn Fn(PopupMenu, usize, u64, &App) -> PopupMenu>;
 
 /// Characters a cell shows in the grid; the inspector shows the whole value.
 const CELL_PREVIEW: usize = 200;
@@ -244,7 +244,7 @@ impl TableDelegate for ResultsDelegate {
             _ => 0,
         };
         let menu = match &self.row_menu {
-            Some(row_menu) => row_menu(menu, row_ix, cx).separator(),
+            Some(row_menu) => row_menu(menu, row_ix, self.generation, cx).separator(),
             None => menu,
         };
         copy_cell_items(menu, &self.cell(row_ix, column), None)

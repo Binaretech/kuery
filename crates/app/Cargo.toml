@@ -14,6 +14,10 @@ kuery-mssql.workspace = true
 kuery-mongo.workspace = true
 kuery-files.workspace = true
 kuery-update.workspace = true
+agent-client-protocol = { version = "3.6", features = ["process"] }
+rmcp = { version = "3.7", default-features = false, features = ["server"] }
+getrandom = "0.4"
+sqlparser.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 futures.workspace = true
@@ -25,6 +29,7 @@ rustls.workspace = true
 sentry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+similar = "2.7"
 # Keychain entries are named after a digest of where the password goes.
 sha2.workspace = true
 toml.workspace = true

@@ -1,0 +1,62 @@
+---
+import Screenshot from './Screenshot.astro';
+import { tag } from '../release';
+---
+
+<section class="hero wrap" id="top" data-enter>
+  <div class="hero-row">
+    <h1 class="h1">
+      <span class="l1">SQL for databases</span> <span class="l2">and local files.</span>
+    </h1>
+    <div class="hero-copy">
+      <p class="lead">
+        Browse databases and run SQL across CSV, JSON and Parquet files in a native desktop app.
+      </p>
+      <div class="acts">
+        <a class="btn" href="#download" data-dl>
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 4v12" />
+            <path d="m6 11 6 6 6-6" />
+            <path d="M4 20h16" />
+          </svg>
+          <span>
+            Download for <span data-os-name>macOS</span>
+          </span>
+        </a>
+        <a class="tlink" href="#demo">
+          Try a query
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 12h14" />
+            <path d="m13 6 6 6-6 6" />
+          </svg>
+        </a>
+      </div>
+      <p class="meta">
+        {tag ?? 'Available'} for <a href="#download">macOS, Windows and Linux</a>
+      </p>
+    </div>
+  </div>
+  <div class="hero-art" data-enter-media>
+    <Screenshot file="file-sql.jpg" priority sizes="(max-width: 960px) 94vw, min(58vw, 900px)" />
+  </div>
+</section>

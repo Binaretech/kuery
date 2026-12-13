@@ -1,12 +1,10 @@
-// Kuery landing page: the live SQL editor in the hero, the sources board,
-// the pinned workflow, the keymap and platform switches, and the entrances.
 (() => {
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-  // Example queries shown in the hero editor. Results are synthetic sample data.
+  // Example queries shown in the demo editor. Results are synthetic sample data.
   const QUERIES = [
     {
       engine: 'Polars SQL · read only', where: 'orders.csv + regional_targets.json',
@@ -68,7 +66,21 @@
     return out;
   }
 
-  // --- hero editor
+  // Older webviews can play the entrance once without a continuous scroll handler.
+  if (!CSS.supports('animation-timeline: view()') && !reduced.matches && 'IntersectionObserver' in window) {
+    const entrances = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        entrances.unobserve(target);
+        if (target.closest('#workflow.is-live') || reduced.matches) continue;
+        target.classList.add('arriving');
+        target.addEventListener('animationend', () => target.classList.remove('arriving'), { once: true });
+      }
+    });
+    $$('.agent-intro .shot, #workflow .shot').forEach(el => entrances.observe(el));
+  }
+
+  // --- sample query editor
   const frag = $('.frag');
   if (frag) {
     const tabs = $$('.f-tab', frag);
@@ -81,6 +93,13 @@
     const cancel = $('[data-cancel]', frag);
     const toks = QUERIES.map((q) => tokenize(q.sql, q.tables));
     let src = 0, typed = 0, typing = 0, running = 0;
+    let demoObserver;
+    const stopPreview = () => {
+      demoObserver?.disconnect();
+      demoObserver = null;
+      clearInterval(typing);
+      clearTimeout(running);
+    };
 
     const paintCode = () => {
       let left = typed, html = '';
@@ -90,6 +109,8 @@
         left -= s.length;
         html += `<span class="${t.k}">${esc(s)}</span>`;
       }
+      // Reserve the untyped lines so wrapping on phones cannot move later sections.
+      code.dataset.remaining = QUERIES[src].sql.slice(typed);
       code.innerHTML = html + '<span class="caret"></span>';
     };
 
@@ -111,14 +132,14 @@
     };
 
     const run = () => {
-      clearInterval(typing); clearTimeout(running);
+      stopPreview();
       typed = QUERIES[src].sql.length; paintCode();
       setPhase('running');
-      running = setTimeout(() => setPhase('done'), reduced ? 0 : 700);
+      running = setTimeout(() => setPhase('done'), reduced.matches ? 0 : 700);
     };
 
-    const select = (i) => {
-      clearInterval(typing); clearTimeout(running);
+    const select = (i, animate = true) => {
+      stopPreview();
       src = i;
       const q = QUERIES[i];
       tabs.forEach((t, j) => { t.classList.toggle('on', j === i); t.setAttribute('aria-selected', String(j === i)); });
@@ -126,7 +147,12 @@
       gutter.innerHTML = q.sql.split('\n').map((_, n) => `<span>${n + 1}</span>`).join('');
       head.style.gridTemplateColumns = q.cols;
       head.innerHTML = q.heads.map(([v, c]) => `<span class="${c}">${esc(v)}</span>`).join('');
-      if (reduced) { run(); return; }
+      if (!animate || reduced.matches) {
+        typed = q.sql.length;
+        paintCode();
+        setPhase('done');
+        return;
+      }
       typed = 0; paintCode(); setPhase('typing');
       typing = setInterval(() => {
         typed = Math.min(q.sql.length, typed + 3);
@@ -138,8 +164,28 @@
     tabs.forEach((t, i) => t.addEventListener('click', () => select(i)));
     $('[data-run]', frag).addEventListener('click', run);
     cancel.addEventListener('click', () => { clearTimeout(running); setPhase('typing'); });
-    $('[data-format]', frag).addEventListener('click', () => { clearInterval(typing); typed = QUERIES[src].sql.length; paintCode(); });
-    select(0);
+    $('[data-format]', frag).addEventListener('click', () => {
+      clearInterval(typing);
+      typed = QUERIES[src].sql.length;
+      paintCode();
+    });
+
+    // Start the example when the editor is in view, never over a manual selection.
+    select(0, false);
+    frag.hidden = false;
+    if (!reduced.matches && 'IntersectionObserver' in window) {
+      demoObserver = new IntersectionObserver(([entry]) => {
+        if (demoObserver && entry.isIntersecting) select(0);
+      });
+      demoObserver.observe(frag);
+      frag.addEventListener('focusin', () => {
+        demoObserver?.disconnect();
+        demoObserver = null;
+      }, { once: true });
+    }
+    reduced.addEventListener('change', () => {
+      if (reduced.matches) select(src, false);
+    });
   }
 
   // --- sources board: one row open at a time
@@ -148,27 +194,114 @@
     rows.forEach((r) => { r.classList.toggle('open', r === row); r.setAttribute('aria-expanded', String(r === row)); });
   }));
 
-  // --- workflow: the statement nearest the middle of the screen picks the pane
-  const steps = $$('[data-step]');
-  const panes = $$('[data-pane]');
-  if (steps.length) {
-    let current = 0, ticking = false;
-    const update = () => {
-      ticking = false;
-      const mid = innerHeight / 2;
-      let best = 0, bestD = Infinity;
-      steps.forEach((el, i) => {
-        const r = el.getBoundingClientRect();
-        const d = Math.abs(r.top + r.height / 2 - mid);
-        if (d < bestD) { bestD = d; best = i; }
-      });
-      if (best === current) return;
-      current = best;
-      steps.forEach((el, i) => el.classList.toggle('on', i === best));
-      panes.forEach((el, i) => el.classList.toggle('on', i === best));
+  // On wide screens the chapter headings also jump to that part of the tour.
+  // The sticky section uses one viewport of native scrolling for its three steps.
+  const workflow = $('#workflow');
+  const chapters = $$('.mo-pc__step', workflow);
+  const visuals = $$('.mo-pc__visual', workflow);
+  chapters.forEach((step, index) => {
+    const heading = $('h3', step);
+    const shot = visuals[index];
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = heading.textContent;
+    button.addEventListener('click', () => {
+      const bounds = workflow.getBoundingClientRect();
+      const progress = (index + 0.5) / chapters.length;
+      window.scrollBy({ top: bounds.top + (bounds.height - innerHeight) * progress });
+    });
+    const sync = () => {
+      const live = workflow.classList.contains('is-live');
+      if (live && !button.isConnected) heading.replaceChildren(button);
+      if (!live && button.isConnected) heading.textContent = button.textContent;
+      const active = step.classList.contains('is-on');
+      button.setAttribute('aria-expanded', String(active));
+      shot.inert = live && !active;
     };
-    addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
-    update();
+    const observer = new MutationObserver(sync);
+    observer.observe(workflow, { attributeFilter: ['class'] });
+    observer.observe(step, { attributeFilter: ['class'] });
+    sync();
+  });
+
+  // All articles and original image links also work without scripts.
+  const gallery = $('[data-gallery]');
+  const controls = $('.gallery-controls', gallery);
+  const tools = $$('button', controls);
+  function selectTool(active) {
+    tools.forEach((button) => {
+      button.setAttribute('aria-pressed', String(button === active));
+      document.getElementById(button.getAttribute('aria-controls')).hidden = button !== active;
+    });
+  }
+  tools.forEach((button) => button.addEventListener('click', () => selectTool(button)));
+  selectTool(tools[0]);
+  controls.hidden = false;
+
+  const viewer = $('.viewer');
+  if (viewer.showModal) {
+    const frame = $('.viewer-frame', viewer);
+    const image = new Image(2440, 1580);
+    image.alt = '';
+    frame.append(image);
+    $$('.shot, [data-screenshot]').forEach((link) => link.addEventListener('click', (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      image.alt = link.dataset.screenshot || $('img', link).alt;
+      image.src = link.href;
+      viewer.showModal();
+    }));
+    viewer.addEventListener('click', (event) => {
+      if (event.target === viewer) viewer.close();
+    });
+    const zoom = $('[data-zoom]', viewer);
+    function changeZoom(active, x = 0.5, y = 0.5) {
+      frame.classList.toggle('zoomed', active);
+      zoom.textContent = active ? 'Fit to screen' : 'Actual size';
+      // Keep the cell under the pointer in place as the image expands.
+      frame.scrollLeft = x * (image.width - frame.clientWidth);
+      frame.scrollTop = y * (image.height - frame.clientHeight);
+    }
+    zoom.addEventListener('click', () => {
+      changeZoom(!frame.classList.contains('zoomed'));
+      frame.focus({ preventScroll: true });
+    });
+    image.addEventListener('click', (event) => {
+      changeZoom(!frame.classList.contains('zoomed'), event.offsetX / image.width, event.offsetY / image.height);
+    });
+    viewer.addEventListener('close', () => {
+      changeZoom(false);
+      image.removeAttribute('src');
+    });
+  }
+
+  // Keep the command selectable even where clipboard access is unavailable.
+  const agentStatus = $('[data-agent-status]');
+  if (agentStatus) {
+    const hint = [...agentStatus.childNodes];
+    const buttons = $$('[data-copy-agent]');
+    let timer;
+    buttons.forEach((button) => {
+      const command = $('code', button.closest('li'));
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(command.textContent);
+          copied = true;
+          agentStatus.textContent = `Copied ${command.textContent}. Paste it into Agent Chat in Kuery.`;
+        } catch {
+          window.getSelection().selectAllChildren(command);
+          agentStatus.textContent = 'Clipboard access is unavailable. Copy the selected command manually.';
+        }
+        buttons.forEach((b) => { b.textContent = b === button && copied ? 'Copied' : 'Copy'; });
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          button.textContent = 'Copy';
+          agentStatus.replaceChildren(...hint);
+        }, 3500);
+      });
+    });
   }
 
   // --- keymap: macOS or Windows and Linux
@@ -222,16 +355,5 @@
         copy.textContent = 'Select the commands above to copy them';
       }
     });
-  }
-
-  // --- entrances: each element rises once as it comes into view
-  if (!reduced && 'IntersectionObserver' in window) {
-    document.documentElement.classList.add('rv-on');
-    const io = new IntersectionObserver((entries) => {
-      for (const en of entries) {
-        if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); }
-      }
-    }, { threshold: 0.12 });
-    $$('.rv').forEach((el) => io.observe(el));
   }
 })();

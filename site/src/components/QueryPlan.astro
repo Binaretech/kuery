@@ -1,0 +1,195 @@
+---
+import ToolDiagram from './ToolDiagram.astro';
+
+// Refunds by country, simplified from the PostgreSQL plan in plan-graph.png.
+const steps = [
+  {
+    id: 'orders', label: 'Scan orders', rows: '20,000', share: 39, stage: 0,
+    operation: 'Seq Scan on orders',
+    detail: 'PostgreSQL reads all 120,000 orders and discards 100,000 that weren’t refunded. Only 20,000 rows reach the join.',
+  },
+  {
+    id: 'customers', label: 'Scan customers', rows: '20,000', share: 11, stage: 0,
+    operation: 'Seq Scan on customers',
+    detail: 'PostgreSQL reads the customer IDs and countries for all 20,000 customers.',
+  },
+  {
+    id: 'hash', label: 'Build hash table', rows: '20,000', share: 11, stage: 1,
+    operation: 'Hash',
+    detail: 'PostgreSQL builds a lookup table keyed by customer ID so the join can find each customer’s country.',
+  },
+  {
+    id: 'join', label: 'Join tables', rows: '20,000', share: 23, stage: 2,
+    operation: 'Hash Join',
+    detail: 'For each refunded order, PostgreSQL looks up the customer ID in the hash table and adds the country to the row.',
+  },
+  {
+    id: 'group', label: 'Group by country', rows: '5', share: 17, stage: 3,
+    operation: 'HashAggregate',
+    detail: 'PostgreSQL counts refunds and adds up their amounts for each country, reducing 20,000 rows to five.',
+  },
+  {
+    id: 'sort', label: 'Sort by amount', rows: '5', share: 0, stage: 4,
+    operation: 'Sort',
+    detail: 'PostgreSQL sorts just five rows by refund amount, highest first.',
+  },
+];
+
+// Each path joins grid cell centers, under the nodes, in the direction rows flow.
+const edges = [
+  { stage: 1, wide: 'M100 250 H300', narrow: 'M300 50 V150' },
+  { stage: 2, wide: 'M100 50 H300 C410 50 340 139 440 139 H500', narrow: 'M100 150 C100 210 184 190 184 250' },
+  { stage: 2, wide: 'M300 250 C415 250 360 161 440 161 H500', narrow: 'M300 150 C300 210 216 190 216 250' },
+  { stage: 3, wide: 'M500 150 H700', narrow: 'M200 250 V350' },
+  { stage: 4, wide: 'M700 150 H900', narrow: 'M200 350 V450' },
+];
+---
+
+<ToolDiagram
+  id="plan"
+  title="Find the slowest step"
+  subtitle="Refunds by country · PostgreSQL · 19 ms"
+  file="plan-graph.png"
+  link="View query"
+  steps={steps.map(step => ({ ...step, metric: `${step.share || '<1'}% of execution time` }))}
+  selected={0}
+>
+  <div class="graph" role="group" aria-label="Query steps by share of execution time">
+    {(['wide', 'narrow'] as const).map(layout => (
+      <svg class={layout} viewBox={layout === 'wide' ? '0 0 1000 300' : '0 0 400 500'} preserveAspectRatio="none" aria-hidden="true">
+        {edges.map(edge => (
+          <path d={edge[layout]} pathLength="1" style={`--stage:${edge.stage}`} />
+        ))}
+      </svg>
+    ))}
+    {steps.map(({ id, label, rows, share, stage }) => (
+      <button
+        class:list={['node', id]}
+        type="button"
+        disabled
+        aria-pressed={id === 'orders'}
+        aria-controls="plan-detail"
+        style={`--stage:${stage};--share:${share}%`}
+      >
+        {id === 'orders' && <span class="flag">Bottleneck · 7.38 ms</span>}
+        <strong>{label}</strong>
+        <span class="metrics">{rows} rows <b>{share || '<1'}%</b></span>
+      </button>
+    ))}
+  </div>
+</ToolDiagram>
+
+<style>
+  .metrics { display: flex; align-items: center; justify-content: space-between }
+
+  .graph {
+    --amber: #ffb64a;
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-rows: repeat(3, clamp(100px, 14svh, 156px));
+    place-items: center;
+    margin: 44px 0 24px;
+  }
+  .graph svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: #616774;
+    stroke-width: 3;
+    pointer-events: none;
+  }
+  .graph path:nth-child(2) { stroke: var(--amber) }
+  .narrow { display: none }
+  .orders { grid-area: 1 / 1; --tone: var(--amber) }
+  .customers { grid-area: 3 / 1 }
+  .hash { grid-area: 3 / 2 }
+  .join { grid-area: 2 / 3 }
+  .group { grid-area: 2 / 4 }
+  .sort { grid-area: 2 / 5 }
+  .node {
+    position: relative;
+    width: 82%;
+    padding: 14px 16px 16px;
+    text-align: left;
+    border: 1px solid #45454e;
+    border-radius: 8px;
+    background: var(--s2);
+    color: var(--ink);
+    font: 14px/1.4 var(--font-text);
+    font-variant-numeric: tabular-nums;
+  }
+  .node:enabled { cursor: pointer }
+  .node:enabled:hover { background: var(--s3) }
+  .node[aria-pressed=true] {
+    border-color: var(--tone, var(--accent));
+    box-shadow: 0 0 0 1px var(--tone, var(--accent));
+  }
+  .node strong { font-size: clamp(14px, 1.15vw, 17px); font-weight: 500 }
+  .metrics { color: #bdbdc7; margin-top: 6px }
+  .metrics b { color: var(--tone, #80b6ff); font-weight: 600 }
+  .node::after {
+    content: "";
+    position: absolute;
+    left: 2%;
+    bottom: 0;
+    height: 4px;
+    width: var(--share);
+    background: var(--tone, var(--accent));
+    border-radius: 2px;
+    transform-origin: left;
+  }
+  .flag {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 12px);
+    font-weight: 600;
+    color: var(--amber);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 1160px) {
+    .node { width: 88%; padding: 12px 10px 14px; font-size: 13px }
+  }
+  @media (max-width: 900px) {
+    .graph {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(5, 105px);
+      max-width: 520px;
+      margin: 8px auto;
+    }
+    .wide { display: none }
+    .narrow { display: block }
+    .orders { grid-area: 2 / 1 }
+    .customers { grid-area: 1 / 2 }
+    .hash { grid-area: 2 / 2 }
+    .join { grid-area: 3 / 1 / auto / -1 }
+    .group { grid-area: 4 / 1 / auto / -1 }
+    .sort { grid-area: 5 / 1 / auto / -1 }
+    .node { width: 94%; max-width: 220px }
+    .flag { left: 50%; transform: translateX(-50%) }
+  }
+  @media (max-width: 380px) {
+    .node { padding-inline: 7px }
+    .metrics, .flag { font-size: 12px }
+  }
+
+  /* Draw the branches before their results, then call out the slowest scan. */
+  @media (prefers-reduced-motion: no-preference) {
+    .building path { animation: draw .55s ease-in-out calc(var(--stage) * .48s - .34s) backwards }
+    .building .node { animation: appear .36s var(--ease) calc(var(--stage) * .48s) backwards }
+    .building .node::after { animation: fill .5s var(--ease) calc(var(--stage) * .48s + .12s) backwards }
+    .building .flag { animation: appear .4s var(--ease) 2.35s backwards }
+    .building .orders { animation: appear .36s var(--ease) backwards, highlight .45s ease 2.25s backwards }
+    .building.waiting :is(path, .node, .flag), .building.waiting .node::after { animation-play-state: paused }
+    @keyframes draw {
+      from { stroke-dasharray: 1; stroke-dashoffset: 1 }
+      to { stroke-dasharray: 1; stroke-dashoffset: 0 }
+    }
+    @keyframes appear { from { opacity: 0; translate: 0 6px } }
+    @keyframes fill { from { transform: scaleX(0) } }
+    @keyframes highlight { from { border-color: #45454e; box-shadow: none } }
+  }
+</style>

@@ -1,0 +1,137 @@
+.docs {
+  --header: 72px;
+  --edge: clamp(20px, 3.6vw, 64px);
+  --blue: #8abcff;
+  --rule: #29292e;
+  --columns: 230px minmax(0, 760px) 190px;
+  --gap: clamp(36px, 5vw, 90px);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.docs a {text-decoration: none}
+.docs button {font: inherit; cursor: pointer}
+.doc-header {
+  position: sticky; top: 0; z-index: 4;
+  background: var(--bg); border-bottom: 1px solid var(--rule);
+}
+.doc-grid,.doc-bar {
+  display: grid; grid-template-columns: var(--columns);
+  gap: var(--gap); max-width: 1500px; margin: auto;
+  padding-inline: var(--edge); justify-content: center;
+}
+.doc-bar {height: var(--header); align-items: center}
+.doc-brand,.doc-bar nav,.doc-path {display: flex; align-items: center; gap: 13px}
+.doc-brand > span,.doc-path span {color: #62626c}
+.doc-brand > a:last-child {font-weight: 500}
+.doc-bar nav {justify-content: flex-end; gap: 22px; font-size: 14px}
+.doc-bar nav .btn {min-height: 38px; padding-inline: 16px}
+.doc-bar nav a:first-child {white-space: nowrap; color: #cacacf}
+#find-docs {
+  display: flex; align-items: center; padding: 9px 12px; gap: 10px; width: min(100%, 380px);
+  font-size: 14px; background: #141416; color: #b7b7bf; border: 1px solid #303037; border-radius: 8px;
+}
+#find-docs:hover {border-color: #595961}
+#find-docs kbd {margin-left: auto; padding-inline: 6px; font: 14px var(--font-text)}
+.doc-grid {align-items: start}
+.doc-sidebar,.doc-outline {
+  position: sticky; top: calc(var(--header) + 1px);
+  max-height: calc(100dvh - var(--header) - 1px); overflow-y: auto;
+  padding-block: 40px 32px; scrollbar-width: thin; scrollbar-color: #34343c transparent;
+}
+.doc-sidebar {padding-right: 20px}
+.doc-sidebar summary {display: none}
+.doc-sidebar nav > div + div {margin-top: 26px}
+.docs :is(.doc-sidebar,.doc-outline) h2 {
+  font-size: 14px; font-weight: 600; letter-spacing: 0; margin-bottom: 9px;
+}
+.doc-sidebar h2 {padding-inline: 12px}
+.doc-sidebar a,.doc-outline a {
+  display: block; color: #b5b5bd; line-height: 1.45; font-size: 14px;
+}
+.doc-sidebar a {padding: 8px 12px; border-radius: 6px}
+.doc-sidebar a:hover {color: #fff; background: #19191e}
+.doc-sidebar a[aria-current] {color: var(--blue); background: #152438; font-weight: 500}
+.doc-outline a {padding-block: 6px}
+.doc-outline .sub {padding-left: 14px}
+.doc-outline a:is(:hover,[aria-current]) {color: var(--blue)}
+.docs main {min-width: 0; padding-block: 40px 80px}
+.doc-path {font-size: 14px; color: var(--blue)}
+.doc-path a {color: #b5b5bd}
+.docs h1 {font-size: clamp(34px, 3.6vw, 52px); line-height: 1.1; letter-spacing: -.045em; margin: 18px 0}
+.prose {color: #d1d1d7; line-height: 1.75}
+.prose > p:first-child {color: #bcbcc6; font-size: 18px; line-height: 1.6}
+.prose :is(h2,h3) {color: #fafafc; scroll-margin-top: 100px; margin: 44px 0 16px; line-height: 1.25; letter-spacing: -.025em}
+.prose h2 {font-size: 26px}
+.prose h3 {font-size: 21px}
+.prose p {margin-block: 16px}
+.prose strong {font-weight: 600; color: #f3f3f5}
+.prose a,.doc-pager a {color: var(--blue)}
+.prose a:hover,.doc-pager a:hover,.doc-path a:hover {text-decoration: underline; text-underline-offset: .2em}
+.prose :is(ol,ul) {padding-left: 24px}
+.prose li {padding-left: 5px; margin: 9px 0}
+.prose li::marker {color: var(--blue); font-weight: 500}
+.prose a.sample {
+  display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px;
+  background: #152438; border-radius: 7px; font-size: 15px; font-weight: 500;
+}
+.prose a.sample::before {
+  content: ''; width: 18px; height: 18px;
+  background: url("data:image/svg+xml,%3Csvg width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238abcff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4'/%3E%3C/svg%3E") center no-repeat;
+}
+.prose code {font: .88em/1.65 'Geist Mono',monospace}
+.prose :not(pre)>code {color: #e0e4ee; background: #202026; border-radius: 4px; padding: .12em .3em}
+.prose pre {background: #121215 !important; overflow: auto; margin: 0; padding: 20px; line-height: 1.55}
+.code-block {margin-block: 22px; border: 1px solid #303038; border-radius: 10px; overflow: hidden}
+.code-block > div {display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 20px; min-height: 42px; text-transform: uppercase; font-size: 12px; font-weight: 500; letter-spacing: .04em; background: #1a1a1e}
+.code-block button,#search-docs button {color: #cdccd4; background: transparent; border: 0; padding: 9px; font-size: 13px}
+.code-block button:hover,#search-docs button:hover {color: white}
+.prose table {border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; margin-block: 24px; font-size: 15px; text-align: left}
+.prose :is(td,th) {padding: 12px 16px; border-bottom: 1px solid #303037; vertical-align: top; min-width: 130px; overflow-wrap: normal}
+.prose th {background: #19191d; color: white; font-weight: 500}
+.prose td code {overflow-wrap: anywhere}
+.quickstart table {display: table; width: 100%}
+.quickstart :is(td,th) {min-width: 0; padding-inline: clamp(6px,2vw,16px)}
+.quickstart :is(td,th):not(:first-child) {text-align: right; font-variant-numeric: tabular-nums}
+.docs .figure {margin: 36px 0}
+.docs .figure img {display: block; height: auto; width: 100%; border-radius: 10px; cursor: zoom-in}
+.figure figcaption {color: var(--muted); font-size: 14px; margin-top: 12px}
+.doc-pager {display: flex; gap: 16px; border-top: 1px solid var(--rule); margin-top: 56px; padding-top: 24px}
+.doc-pager a {max-width: 50%}
+.doc-pager a[rel=next] {text-align: right; margin-left: auto}
+.doc-pager span {display: block; color: var(--muted); font-size: 14px; margin-bottom: 6px}
+#search-docs {margin: min(12svh,100px) auto auto; width: min(92vw,620px); background: #151518; border: 1px solid #34343a; border-radius: 14px; padding: 12px; color: white}
+#search-docs::backdrop {background: #000a}
+#search-docs form {display: flex; align-items: center; border-bottom: 1px solid #333339; padding: 0 8px 10px}
+#search-docs input {background: transparent; color: white; flex: 1; min-width: 0; border: 0; padding: 10px; font: inherit; outline: none}
+#search-docs form:focus-within {border-color: var(--blue)}
+#search-docs p {padding: 16px 12px 8px; color: #b3b3bb; font-size: 14px}
+.matches {max-height: 52svh; overflow: auto}
+.matches a {display: block; padding: 12px; border-radius: 8px}
+.matches a:is(:hover,:focus) {background: #202d43; outline-offset: -2px}
+.matches span {display: block; margin-top: 4px; color: #b3b3bb; font-size: 14px}
+@media(max-width:1150px) {
+  .docs {--columns: 210px minmax(0,1fr); --gap: 32px}
+  .doc-outline {display: none}
+  .doc-bar {grid-template-columns: 210px minmax(0,1fr) auto}
+}
+@media(max-width:900px) {
+  .docs {--header: 64px}
+  .doc-grid {display: block; max-width: 800px}
+  .doc-bar {grid-template-columns: auto 1fr auto; gap: 18px}
+  .doc-sidebar {position: static; padding: 0; max-height: none; border-bottom: 1px solid var(--rule)}
+  .doc-sidebar summary {display: flex; justify-content: space-between; cursor: pointer; padding: 14px 0; font-size: 14px}
+  .doc-sidebar nav {padding-bottom: 20px}
+  .docs main {padding-block: 28px 56px}
+}
+@media(max-width:660px) {
+  .doc-bar {grid-template-columns: 1fr auto auto; gap: 8px}
+  .doc-brand {gap: 8px}
+  .doc-brand .brand {gap: 6px; font-size: 18px}
+  .doc-brand .brand img {width: 26px; height: 26px}
+  .doc-bar nav a:first-child,#find-docs span,#find-docs kbd {display: none}
+  #find-docs {width: 42px; height: 42px; justify-content: center; padding: 0; background: transparent; border: 0}
+  .doc-bar nav .btn {font-size: 14px; padding-inline: 12px}
+  .prose h2 {font-size: 23px}
+  .prose > p:first-child {font-size: 17px}
+  .prose pre {padding: 16px; font-size: 15px}
+}

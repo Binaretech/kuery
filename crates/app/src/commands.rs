@@ -14,9 +14,10 @@ use crate::audit::OpenAuditLog;
 use crate::collection_tab::ReloadCollection;
 use crate::menus::{CloseWindow, Minimize, Quit, ToggleFullScreen, Zoom};
 use crate::query_tab::{
-    CancelQuery, CommitTransaction, ExplainAnalyze, ExplainQuery, ExportResults, FormatSql,
-    PreviewImpact, QueryResultsInFileSql, RollbackTransaction, RunAll, RunQuery, SaveQuery,
-    SaveQueryAs, ToggleResults, UseFullWrite, UseReadOnly, UseWrite,
+    AgentExplain, AgentFix, AgentOptimize, AgentRefactor, CancelQuery, CommitTransaction,
+    ExplainAnalyze, ExplainQuery, ExportResults, FormatSql, PreviewImpact, QueryResultsInFileSql,
+    RollbackTransaction, RunAll, RunQuery, SaveQuery, SaveQueryAs, ToggleResults, UseFullWrite,
+    UseReadOnly, UseWrite,
 };
 #[cfg(target_os = "macos")]
 use crate::shell_command::InstallShellCommand;
@@ -32,6 +33,7 @@ actions!(
         PreviousTab,
         NewQuery,
         ToggleSidebar,
+        ToggleAgentChat,
         FindInSidebar,
         OpenKeymapFile,
         ReloadKeymap,
@@ -175,6 +177,46 @@ pub const COMMANDS: &[Command] = &[
         action: action!(PreviousTab),
         defaults: &["ctrl-shift-tab", "secondary-shift-["],
         context: None,
+    },
+    Command {
+        id: "agent.toggle",
+        title: "Toggle Agent Chat (ACP)",
+        category: "View",
+        action: action!(ToggleAgentChat),
+        defaults: &["secondary-shift-a"],
+        context: Some("Workspace"),
+    },
+    Command {
+        id: "agent.explain",
+        title: "Explain SQL with Agent",
+        category: "Agent",
+        action: action!(AgentExplain),
+        defaults: &[],
+        context: Some("QueryTab"),
+    },
+    Command {
+        id: "agent.optimize",
+        title: "Optimize SQL with Agent",
+        category: "Agent",
+        action: action!(AgentOptimize),
+        defaults: &[],
+        context: Some("QueryTab"),
+    },
+    Command {
+        id: "agent.fix",
+        title: "Fix SQL with Agent",
+        category: "Agent",
+        action: action!(AgentFix),
+        defaults: &[],
+        context: Some("QueryTab"),
+    },
+    Command {
+        id: "agent.refactor",
+        title: "Refactor SQL with Agent",
+        category: "Agent",
+        action: action!(AgentRefactor),
+        defaults: &[],
+        context: Some("QueryTab"),
     },
     Command {
         id: "sidebar.toggle",

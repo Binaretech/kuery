@@ -1,0 +1,88 @@
+---
+import Screenshot from './Screenshot.astro';
+const agents = [
+  {
+    name: 'Codex',
+    url: 'https://github.com/zed-industries/codex-acp',
+    command: 'codex-acp',
+  },
+  {
+    name: 'Claude Code',
+    url: 'https://github.com/agentclientprotocol/claude-agent-acp',
+    command: 'claude-agent-acp',
+  },
+  {
+    name: 'Antigravity CLI',
+    url: 'https://antigravity.google/docs/cli/acp/',
+    command: 'agy acp',
+  },
+  {
+    name: 'OpenCode',
+    url: 'https://opencode.ai/docs/cli/acp/',
+    command: 'opencode acp',
+  },
+];
+---
+
+<section id="agents" class="sec wrap g12 agent-layout" aria-labelledby="agents-title">
+  <div class="agent-intro">
+    <h2 class="h2" id="agents-title">
+      Agent chat for SQL
+    </h2>
+    <p>
+      In a project, press{' '}
+      <kbd class="kbd" data-mac="⌘⇧A" data-pc="Ctrl+Shift+A">
+        ⌘⇧A
+      </kbd>{' '}
+      to open Agent Chat. Paste the command for a trusted ACP agent or adapter you’ve installed.
+    </p>
+    <h3 class="h3">Chat only</h3>
+    <p>
+      Ask a question or use <strong>Attach SQL</strong> to share a selection. Kuery leaves its database tools
+      off.
+    </p>
+    <h3 class="h3">Connect with Kuery tools</h3>
+    <p>
+      Choose connections and tools in <strong>Permissions</strong>. Type <strong>@</strong> to attach a
+      table, results or a query plan. Review proposed SQL edits block by block before applying them.
+      Kuery asks before measuring a plan or running a write. You decide whether to
+      <strong>Commit</strong> or <strong>Roll Back</strong>.
+    </p>
+    <a class="tlink" href={import.meta.env.BASE_URL + 'docs/agents/'}>
+      Read the agent guide
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M5 12h14" />
+        <path d="m13 6 6 6-6 6" />
+      </svg>
+    </a>
+    <Screenshot file="agent-chat.png" sizes="(max-width: 900px) 94vw, (max-width: 1100px) 46vw, 39vw" />
+  </div>
+  <div class="agent-commands">
+    <h3 class="h3">ACP commands</h3>
+    <ul>
+      {agents.map(({ name, url, command }) => (
+        <li>
+          <a href={url}>{name}</a>
+          <code class="mono">{command}</code>
+          <button type="button" class="btn btn-sm" data-copy-agent aria-label={`Copy ${name} command`} hidden>
+            Copy
+          </button>
+        </li>
+      ))}
+    </ul>
+    <p class="muted" role="status" data-agent-status>
+      Check the chat header for <strong>MCP</strong>. If it says <strong>MCP pending</strong>, the agent
+      hasn’t connected to Kuery’s tools yet.
+    </p>
+  </div>
+</section>

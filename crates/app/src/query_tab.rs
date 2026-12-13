@@ -8,6 +8,8 @@
 //! panel has a Results tab (the grid) and an Output tab (a log of runs), and
 //! can be collapsed down to its tab strip.
 
+mod agent;
+pub(crate) use agent::AgentDraft;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -53,6 +55,10 @@ use crate::write_mode::{self, Review};
 actions!(
     kuery,
     [
+        AgentExplain,
+        AgentOptimize,
+        AgentFix,
+        AgentRefactor,
         RunQuery,
         RunAll,
         FormatSql,
@@ -214,6 +220,8 @@ pub struct QueryTab {
     db: Db,
     /// SQL of the run in progress or the last one.
     last_sql: String,
+    plan_sql: String,
+    row_anchor: Option<(u64, usize)>,
     title: SharedString,
     /// The saved query this tab edits, if any.
     file: Option<PathBuf>,
@@ -284,6 +292,10 @@ impl QueryTab {
         let table = cx.new(|cx| {
             TableState::new(ResultsDelegate::default(), window, cx).cell_selectable(true)
         });
+        let row_menu = Self::agent_row_menu(cx);
+        table.update(cx, |table, _| {
+            table.delegate_mut().set_row_menu(Some(row_menu))
+        });
         let results = cx.new(|cx| ResultsPane::new(table.clone(), cx));
         let profile = cx.new(|_| ProfilePanel::default());
         // A mark picked in the Profile tab shows its rows in the grid.
@@ -313,6 +325,8 @@ impl QueryTab {
         let mut tab = Self {
             db,
             last_sql: String::new(),
+            plan_sql: String::new(),
+            row_anchor: None,
             title,
             file,
             queries_dir,
@@ -457,22 +471,42 @@ impl QueryTab {
     /// The selection if there is one; otherwise the statement under the
     /// cursor, or the whole text when it holds a single statement (or cannot
     /// be split).
-    fn sql_to_run(&self, cx: &App) -> String {
+    pub(crate) fn sql_to_run(&self, cx: &App) -> String {
+        let text = self.editor.read(cx).text().to_string();
+        let range = self.sql_range(&text, cx);
+        if range.len() == text.len() {
+            text
+        } else {
+            text[range].to_owned()
+        }
+    }
+
+    pub(crate) fn agent_target(&self, cx: &App) -> crate::agent_panel::Target {
+        let text = self.editor.read(cx).text().to_string();
+        crate::agent_panel::Target {
+            editor: self.editor.downgrade(),
+            range: self.sql_range(&text, cx),
+            text,
+            title: self.title().to_string(),
+        }
+    }
+
+    fn sql_range(&self, text: &str, cx: &App) -> std::ops::Range<usize> {
         let editor = self.editor.read(cx);
-        let selected = editor.selected_text().to_string();
-        if !selected.trim().is_empty() {
-            return selected;
+        let range = editor.selected_range();
+        if !text[range.clone()].trim().is_empty() {
+            return range;
         }
-        let text = editor.text().to_string();
         let dialect = self.db.session.dialect();
-        match script::statements_in(dialect, &text) {
-            Some(ranges) if ranges.len() > 1 => {
-                script::statement_at_in(dialect, &text, editor.cursor())
-                    .map(|range| text[range].to_string())
-                    .unwrap_or(text)
-            }
-            _ => text,
+        if script::statements_in(dialect, text).is_some_and(|ranges| ranges.len() > 1) {
+            return script::statement_at_in(dialect, text, editor.cursor())
+                .unwrap_or(0..text.len());
         }
+        0..text.len()
+    }
+
+    pub(crate) fn agent_plan<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.plan.read(cx).agent_text()
     }
 
     /// Formats the selection, or the whole text; undo brings it back.
@@ -648,6 +682,36 @@ impl QueryTab {
     /// away, depending on the write mode; otherwise read-only (on the write
     /// connection when write mode is on, so it sees uncommitted changes).
     fn execute(&mut self, sql: String, writes: bool, cx: &mut Context<Self>) {
+        self.execute_reporting(sql, writes, None, cx);
+    }
+
+    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
+        matches!(self.run, RunState::Done { .. })
+            .then(|| self.table.read(cx).delegate().shown().clone())
+    }
+
+    /// Only for a fresh tab after explicit confirmation in the project window.
+    /// The query tab owns the write, its audit entry, and its uncommitted state
+    /// even when the agent disconnects before it finishes.
+    pub(crate) fn run_approved_write(
+        &mut self,
+        session: Session,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<Result<u64, String>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.write = WriteState::On(WriteSession::new(session, WriteKind::Transactional));
+        self.watch_idle(cx);
+        self.execute_reporting(self.text(cx), true, Some(tx), cx);
+        rx
+    }
+
+    fn execute_reporting(
+        &mut self,
+        sql: String,
+        writes: bool,
+        mut report: Option<futures::channel::oneshot::Sender<Result<u64, String>>>,
+        cx: &mut Context<Self>,
+    ) {
         // A write goes on when its receiver is dropped (it sends no rows to
         // notice), and its outcome and audit record would be lost with it.
         if self.is_running() && self.run_writes {
@@ -694,7 +758,23 @@ impl QueryTab {
         self.run_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this
-                    .update(cx, |this, cx| this.on_event(event, cx))
+                    .update(cx, |this, cx| {
+                        if report.is_some() {
+                            let outcome = match &event {
+                                Event::Finished(summary) => Some(Ok(summary.affected)),
+                                Event::Failed(_) => {
+                                    Some(Err("Write failed. Check the query tab in Kuery.".into()))
+                                }
+                                _ => None,
+                            };
+                            if let Some(outcome) = outcome
+                                && let Some(tx) = report.take()
+                            {
+                                let _ = tx.send(outcome);
+                            }
+                        }
+                        this.on_event(event, cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -833,6 +913,7 @@ impl QueryTab {
             ..RunOptions::default()
         };
         if !writes {
+            self.plan_sql = statement.clone();
             let explain = self.db.session.explain(statement, analyze, options);
             self.run_explain(analyze, explain, cx);
             return;
@@ -865,6 +946,7 @@ impl QueryTab {
             }
             this.update(cx, |this, cx| {
                 let sql = statement.clone();
+                this.plan_sql = sql.clone();
                 let explain = session.explain_and_undo(statement, options);
                 this.audit(
                     AuditAction::Preview,
@@ -917,6 +999,7 @@ impl QueryTab {
             .column_values(0)
             .map(|value| value.unwrap_or_default().to_string())
             .collect();
+        self.plan_sql = self.last_sql.clone();
         let output = lines.join("\n");
         self.plan.update(cx, |plan, cx| plan.show(output, cx));
         self.panel_tab = PanelTab::Plan;
@@ -1753,6 +1836,14 @@ impl QueryTab {
             .menu("Paste", Box::new(Paste))
             .menu("Select All", Box::new(SelectAll))
             .separator()
+            .submenu(
+                "Ask Agent",
+                NativeMenu::new()
+                    .menu("Explain", Box::new(AgentExplain))
+                    .menu("Optimize", Box::new(AgentOptimize))
+                    .menu("Fix", Box::new(AgentFix))
+                    .menu("Refactor", Box::new(AgentRefactor)),
+            )
             .menu("Format SQL", Box::new(FormatSql))
             .menu("Save Query", Box::new(SaveQuery))
             .menu("Save Query As…", Box::new(SaveQueryAs))
@@ -1924,6 +2015,21 @@ impl QueryTab {
                     .text_color(color(theme::RED))
                     .truncate()
                     .children(failure),
+            )
+            .when(matches!(self.run, RunState::Failed(_)), |row| {
+                row.child(
+                    chrome::pill_button("ask-error", "Ask about error", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_error(cx))),
+                )
+            })
+            .when(
+                self.panel_tab == PanelTab::Plan && self.agent_plan(cx).is_some(),
+                |row| {
+                    row.child(
+                        chrome::pill_button("ask-plan", "Analyze plan", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_plan(cx))),
+                    )
+                },
             )
             .when(self.connection_lost, |row| {
                 row.child(
@@ -2142,6 +2248,10 @@ impl Render for QueryTab {
             .size_full()
             .key_context("QueryTab")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::agent_explain))
+            .on_action(cx.listener(Self::agent_optimize))
+            .on_action(cx.listener(Self::agent_fix))
+            .on_action(cx.listener(Self::agent_refactor))
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::save))

@@ -1,0 +1,16 @@
+---
+import QueryPlan from './QueryPlan.astro';
+import WriteReview from './WriteReview.astro';
+---
+
+<section class="sec wrap" id="features">
+  <h2 class="h2">Database tools</h2>
+  <div class="gallery" data-gallery>
+    <div class="gallery-controls" role="group" aria-label="Choose a database tool" hidden>
+      <button type="button" aria-controls="plan" aria-pressed="true">Query plans</button>
+      <button type="button" aria-controls="review" aria-pressed="false">Write review</button>
+    </div>
+    <QueryPlan />
+    <WriteReview />
+  </div>
+</section>

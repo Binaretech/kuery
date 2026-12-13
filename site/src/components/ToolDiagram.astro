@@ -1,0 +1,134 @@
+---
+import { screenshots } from '../screenshots';
+
+interface Props {
+  id: string;
+  title: string;
+  subtitle: string;
+  file: keyof typeof screenshots;
+  link: string;
+  steps?: { operation: string; metric: string; detail: string }[];
+  selected?: number;
+}
+
+const { id, title, subtitle, file, link, steps, selected } = Astro.props;
+---
+
+<article id={id} aria-labelledby={id + '-title'} data-diagram={steps ? id : undefined}>
+  <header>
+    <div>
+      <h3 class="h3" id={id + '-title'}>{title}</h3>
+      <p class="muted">{subtitle}</p>
+    </div>
+    <div class="actions">
+      <button type="button" class="replay" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8" />
+        </svg>
+        Replay
+      </button>
+      <a href={import.meta.env.BASE_URL + 'assets/screenshots/' + file} data-screenshot={screenshots[file]}>
+        {link}
+      </a>
+    </div>
+  </header>
+
+  <slot />
+
+  {steps && <div class="details" id={id + '-detail'} aria-live="polite" aria-atomic="true">
+    {steps.map(({ operation, detail, metric }, i) => (
+      <div class="detail" aria-hidden={i !== selected}>
+        <div>
+          <strong class="mono">{operation}</strong>
+          <div class="muted">{metric}</div>
+        </div>
+        <span>{detail}</span>
+      </div>
+    ))}
+  </div>}
+</article>
+
+<script>
+  import { once } from '../../assets/moments/lib.js';
+
+  for (const diagram of document.querySelectorAll('[data-diagram]')) {
+    const graph = diagram.querySelector<HTMLElement>('.graph')!;
+    const nodes = graph.querySelectorAll('button');
+    const details = diagram.querySelectorAll('.detail');
+    const initial = Array.from(nodes).findIndex(node => node.getAttribute('aria-pressed') === 'true');
+
+    function select(index: number) {
+      nodes.forEach((node, i) => {
+        node.setAttribute('aria-pressed', String(i === index));
+        details[i].setAttribute('aria-hidden', String(i !== index));
+      });
+    }
+
+    nodes.forEach((node, i) => {
+      node.disabled = false;
+      node.addEventListener('click', () => select(i));
+    });
+
+    // Wait until the diagram is in view. Keyboard users can skip straight to any node.
+    if (!('IntersectionObserver' in window) || matchMedia('(prefers-reduced-motion: reduce)').matches) continue;
+    graph.classList.add('building', 'waiting');
+    const observer = once(graph, () => graph.classList.remove('waiting'), { threshold: 0.6 });
+    function finish() {
+      observer.destroy();
+      graph.classList.remove('building', 'waiting');
+    }
+    graph.addEventListener('focusin', finish);
+    graph.querySelector('.flag')!.addEventListener('animationend', finish);
+    const replay = diagram.querySelector<HTMLButtonElement>('.replay')!;
+    replay.hidden = false;
+    replay.addEventListener('click', () => {
+      finish();
+      select(initial);
+      void graph.offsetWidth;
+      graph.classList.add('building');
+    });
+  }
+</script>
+
+<style>
+  article { margin-top: clamp(24px, 4svh, 64px) }
+  header, .actions, .replay {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  header { flex-wrap: wrap; gap: 12px }
+  header p { padding-top: 8px; font-size: 15px }
+  .actions { gap: 24px; font-size: 15px; font-weight: 500 }
+  .actions a { display: grid; align-items: center; min-height: 44px; text-underline-offset: 4px }
+  .replay {
+    gap: 8px;
+    padding: 0;
+    min-height: 44px;
+    background: none;
+    border: 0;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+  }
+  .replay:hover { color: var(--ink) }
+  .details { display: grid; padding-top: 24px; border-top: 1px solid var(--line) }
+  .detail {
+    grid-area: 1 / 1;
+    display: grid;
+    grid-template-columns: 1fr 3fr;
+    gap: 24px;
+    color: #c6c6cd;
+    max-width: 1040px;
+  }
+  .detail[aria-hidden=true] { visibility: hidden }
+  .detail strong { font-size: 15px; font-weight: 500; color: var(--ink) }
+  .detail .muted { font-size: 14px; margin-top: 4px }
+  #plan .detail:first-child strong { color: #ffb64a }
+  @media (max-width: 900px) {
+    .detail { grid-template-columns: 1fr; gap: 8px; font-size: 16px }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .replay { display: none }
+  }
+</style>

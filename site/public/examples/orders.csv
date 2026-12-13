@@ -1,0 +1,7 @@
+order_id,region,status,revenue
+101,Europe,completed,120
+102,Asia Pacific,completed,75
+103,Europe,refunded,60
+104,North America,completed,180
+105,Europe,completed,95
+106,Asia Pacific,completed,50

@@ -8,7 +8,7 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use crate::commands::{
     ClearRecentProjects, CloseTab, NewConnection, NewQuery, NextTab, OpenCommandPalette,
     OpenDataFile, OpenKeymapFile, OpenProject, OpenRecentProject, PreviousTab, QueryDataFiles,
-    ReloadDataFile, ReloadKeymap, ToggleSidebar,
+    ReloadDataFile, ReloadKeymap, ToggleAgentChat, ToggleSidebar,
 };
 use crate::query_tab::{SaveQuery, SaveQueryAs};
 use crate::updates::CheckForUpdates;
@@ -92,6 +92,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Command Palette…", OpenCommandPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle Agent Chat (ACP)", ToggleAgentChat),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

@@ -1,0 +1,28 @@
+---
+import { screenshots } from '../screenshots';
+
+interface Props {
+  file: keyof typeof screenshots;
+  sizes?: string;
+  priority?: boolean;
+}
+
+const { file, sizes = '(max-width: 760px) 94vw, 60vw', priority = false } = Astro.props;
+const alt = screenshots[file];
+const base = import.meta.env.BASE_URL;
+const preview = `${base}assets/previews/${file.split('.')[0]}`;
+---
+
+<a class="shot" href={`${base}assets/screenshots/${file}`} aria-label={`Enlarge screenshot. ${alt}`}>
+  <img
+    src={`${preview}.webp`}
+    srcset={`${preview}-small.webp 800w, ${preview}.webp ${priority ? 2080 : 1560}w`}
+    sizes={sizes}
+    width="2440"
+    height="1580"
+    alt={alt}
+    loading={priority ? 'eager' : 'lazy'}
+    fetchpriority={priority ? 'high' : undefined}
+    decoding="async"
+  />
+</a>

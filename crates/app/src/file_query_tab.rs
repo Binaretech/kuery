@@ -256,20 +256,46 @@ impl FileQueryTab {
     pub fn status(&self) -> &str {
         &self.status
     }
+    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
+        (!self.running
+            && self.error.is_none()
+            && !self.table.read(cx).delegate().shown().columns().is_empty())
+        .then(|| self.table.read(cx).delegate().shown().clone())
+    }
+    pub(crate) fn sql_to_run(&self, cx: &App) -> String {
+        let text = self.editor.read(cx).text().to_string();
+        let range = self.sql_range(&text, cx);
+        if range.len() == text.len() {
+            text
+        } else {
+            text[range].to_owned()
+        }
+    }
+
+    pub(crate) fn agent_target(&self, cx: &App) -> crate::agent_panel::Target {
+        let text = self.editor.read(cx).text().to_string();
+        crate::agent_panel::Target {
+            editor: self.editor.downgrade(),
+            range: self.sql_range(&text, cx),
+            text,
+            title: self.title().to_string(),
+        }
+    }
+
+    fn sql_range(&self, text: &str, cx: &App) -> std::ops::Range<usize> {
+        let editor = self.editor.read(cx);
+        let range = editor.selected_range();
+        if !text[range.clone()].trim().is_empty() {
+            return range;
+        }
+        script::statement_at(text, editor.cursor()).unwrap_or(0..text.len())
+    }
+
     fn run(&mut self, _: &RunQuery, _: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
-        let editor = self.editor.read(cx);
-        let selected = editor.selected_text().to_string();
-        let text = editor.text().to_string();
-        let sql = if !selected.trim().is_empty() {
-            selected
-        } else {
-            script::statement_at(&text, editor.cursor())
-                .map(|r| text[r].to_owned())
-                .unwrap_or(text)
-        };
+        let sql = self.sql_to_run(cx);
         if sql.trim().is_empty() {
             return;
         }

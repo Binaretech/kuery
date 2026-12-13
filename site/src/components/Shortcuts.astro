@@ -1,0 +1,63 @@
+---
+const features = [
+  ['#2f86ff', 'Schema diagrams', "Crow's-foot"],
+  ['#3ecf8e', 'SSH tunnels', 'OpenSSH'],
+  ['#3ecf8e', 'TLS', 'Per driver'],
+  ['#f5a524', 'Passwords', 'OS credential store'],
+  ['#2f86ff', 'Export results', 'CSV, TSV, JSON'],
+  ['#2f86ff', 'Copy cells and rows', 'Text, TSV, JSON'],
+  ['#ff7a6b', 'Environment policies', 'dev, staging, prod'],
+  ['#f5a524', 'Query cancellation', 'Timeouts too'],
+  ['#a6a6b0', 'Saved SQL and history', 'Per project'],
+  ['#a6a6b0', 'Recent projects', 'Welcome window'],
+];
+const shortcuts = [
+  ['Command palette', '⌘K', 'Ctrl+K'],
+  ['Open project', '⌘O', 'Ctrl+O'],
+  ['Open data file', '⌘⇧O', 'Ctrl+Shift+O'],
+  ['Run statement or selection', '⌘↵', 'Ctrl+Enter'],
+  ['Format SQL', '⌘⇧F', 'Ctrl+Shift+F'],
+  ['Cancel query', '⌘.', 'Ctrl+.'],
+  ['Save query', '⌘S', 'Ctrl+S'],
+  ['Toggle sidebar', '⌘B', 'Ctrl+B'],
+  ['Toggle agent chat', '⌘⇧A', 'Ctrl+Shift+A'],
+  ['Close tab', '⌘W', 'Ctrl+W'],
+];
+---
+
+<section class="sec wrap g12 two" id="more">
+  <div class="lcol">
+    <h2 class="h2">Also in the box</h2>
+    {features.map(([color, name, value]) => (
+      <div class="lrow">
+        <span class="nm">
+          <span class="sw" style={{ background: color }}></span>
+          {name}
+        </span>
+        <span class="v">{value}</span>
+      </div>
+    ))}
+  </div>
+  <div class="lcol">
+    <h2 class="h2">Keys you will use daily</h2>
+    <div class="seg" role="group" aria-label="Keyboard layout">
+      <button class="on" type="button" aria-pressed="true" data-keys="mac">
+        macOS
+      </button>
+      <button type="button" aria-pressed="false" data-keys="pc">
+        Windows and Linux
+      </button>
+    </div>
+    {shortcuts.map(([name, mac, pc]) => (
+      <div class="lrow">
+        <span class="nm">{name}</span>
+        <kbd class="kbd" data-mac={mac} data-pc={pc}>
+          {mac}
+        </kbd>
+      </div>
+    ))}
+    <p class="muted" style="margin-top: 20px; font-size: 15px">
+      Every shortcut is configurable in keymap.toml.
+    </p>
+  </div>
+</section>

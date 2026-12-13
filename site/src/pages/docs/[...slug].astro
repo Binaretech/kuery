@@ -1,0 +1,183 @@
+---
+import { createSatteriMarkdownProcessor } from '@astrojs/markdown-satteri';
+import { docsRoot, groups, pages, repo, resolveLinks } from '../../docs';
+import { screenshots } from '../../screenshots';
+import '../../styles.css';
+import '../../docs.css';
+
+export function getStaticPaths() {
+  return pages.map(({ slug }, index) => ({ params: { slug: slug || undefined }, props: { index } }));
+}
+
+const { index } = Astro.props;
+const page = pages[index];
+const base = import.meta.env.BASE_URL;
+const renderer = await createSatteriMarkdownProcessor({
+  smartypants: false,
+  shikiConfig: { theme: 'github-dark' },
+});
+const { code, metadata } = await renderer.render(resolveLinks(page.markdown));
+const html = code.replace(
+  '<a href="' + base + 'examples/orders.csv"',
+  '<a class="sample" download href="' + base + 'examples/orders.csv"',
+);
+const headings = metadata.headings.filter((h) => h.depth === 2 || h.depth === 3);
+const summary = page.markdown
+  .split('\n\n')
+  .find((p) => !p.startsWith('#'))
+  ?.replace(/[*_`]/g, '')
+  .slice(0, 165);
+const previous = pages[index - 1];
+const next = pages[index + 1];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{page.title} · Kuery Docs</title>
+    <meta name="description" content={summary} />
+    <meta name="theme-color" content="#0b0b0d" />
+    <link rel="canonical" href={new URL(page.url, Astro.site).href} />
+    <link rel="icon" href={base + 'assets/kuery.png'} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap"
+    />
+    <script src="../../docs-client.js"></script>
+  </head>
+  <body>
+    <div class="k docs">
+      <a class="skip" href="#article">
+        Skip to content
+      </a>
+      <header class="doc-header">
+        <div class="doc-bar">
+          <div class="doc-brand">
+            <a class="brand" href={base}>
+              <img src={base + 'assets/kuery.png'} width="32" height="32" alt="" />
+              Kuery
+            </a>
+            <span aria-hidden="true">/</span>
+            <a href={docsRoot}>Docs</a>
+          </div>
+          <button
+            type="button"
+            id="find-docs"
+            aria-label="Search documentation"
+            aria-haspopup="dialog"
+            hidden
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6" />
+            </svg>
+            <span>Search docs</span>
+            <kbd>/</kbd>
+          </button>
+          <nav aria-label="Main">
+            <a href={repo}>
+              GitHub <span aria-hidden="true">↗</span>
+            </a>
+            <a class="btn btn-sm" href={base + '#download'}>
+              Download
+            </a>
+          </nav>
+        </div>
+      </header>
+      <div class="doc-grid">
+        <aside class="doc-sidebar">
+          <details open>
+            <summary>
+              Browse docs <span aria-hidden="true">⌄</span>
+            </summary>
+            <nav aria-label="Documentation">
+              {groups.map((group) => (
+                <div>
+                  <h2>{group.name}</h2>
+                  {group.pages.map((item) => (
+                    <a href={item.url} aria-current={page.slug === item.slug ? 'page' : undefined}>
+                      {item.title}
+                    </a>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          </details>
+        </aside>
+        <main id="article" class:list={{ quickstart: !page.slug }}>
+          <div class="doc-path">
+            <a href={docsRoot}>Docs</a>
+            <span aria-hidden="true">/</span>
+            {page.group}
+          </div>
+          <h1>{page.title}</h1>
+          <article class="prose" set:html={html} />
+          {page.image && (
+            <figure class="figure">
+              <a href={base + 'assets/screenshots/' + page.image}>
+                <img
+                  src={base + 'assets/previews/' + page.image.split('.')[0] + '.webp'}
+                  width="2440"
+                  height="1580"
+                  loading="lazy"
+                  alt={screenshots[page.image]}
+                />
+              </a>
+              <figcaption>{screenshots[page.image]}</figcaption>
+            </figure>
+          )}
+          <nav class="doc-pager" aria-label="Adjacent chapters">
+            {previous && (
+              <a href={previous.url}>
+                <span>← Previous</span>
+                {previous.title}
+              </a>
+            )}
+            {next && (
+              <a href={next.url} rel="next">
+                <span>Next →</span>
+                {next.title}
+              </a>
+            )}
+          </nav>
+        </main>
+        {headings.length > 0 && (
+          <nav class="doc-outline" aria-label="On this page">
+            <h2>On this page</h2>
+            {headings.map((h) => (
+              <a class:list={{ sub: h.depth === 3 }} href={'#' + h.slug}>
+                {h.text}
+              </a>
+            ))}
+          </nav>
+        )}
+      </div>
+      <dialog id="search-docs" aria-label="Search documentation">
+        <form method="dialog">
+          <input
+            type="search"
+            aria-label="Search docs"
+            placeholder="Search docs…"
+            autocomplete="off"
+            autofocus
+          />
+          <button aria-label="Close search">Esc</button>
+        </form>
+        <p role="status"></p>
+        <div class="matches"></div>
+      </dialog>
+    </div>
+  </body>
+</html>

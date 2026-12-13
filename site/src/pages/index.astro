@@ -1,0 +1,184 @@
+---
+import Hero from '../components/Hero.astro';
+import Workflow from '../components/Workflow.astro';
+import Gallery from '../components/Gallery.astro';
+import QueryDemo from '../components/QueryDemo.astro';
+import Sources from '../components/Sources.astro';
+import Agents from '../components/Agents.astro';
+import Shortcuts from '../components/Shortcuts.astro';
+import Contributors from '../components/Contributors.astro';
+import Download from '../components/Download.astro';
+import '../../assets/motion/motion.css';
+import '../../assets/moments/counter-rolls/moment.css';
+import '../../assets/moments/pinned-chapters/moment.css';
+import '../styles.css';
+
+const icon = import.meta.env.BASE_URL + 'assets/kuery.png';
+const home = new URL(import.meta.env.BASE_URL, Astro.site);
+---
+
+<!doctype html>
+<html lang="en" data-type="software" data-motion data-buttons="solid" data-radius="sharp">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <title>Kuery — SQL for databases and local files</title>
+    <meta
+      name="description"
+      content="Kuery is a native desktop app, written in Rust, for browsing PostgreSQL, MySQL, SQL Server, SQLite, Redis and MongoDB, and for running SQL over CSV, JSON and Parquet."
+    />
+    <meta name="theme-color" content="#0b0b0d" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Kuery — SQL for databases and local files" />
+    <meta
+      property="og:description"
+      content="A native workspace for databases, SQL and local data exploration. macOS, Windows and Linux."
+    />
+    <meta property="og:url" content={home.href} />
+    <meta property="og:image" content={new URL('assets/screenshots/file-sql.jpg', home).href} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href={icon} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap"
+    />
+    <script is:inline>
+      document.documentElement.classList.add('m-enter');
+      setTimeout(() => document.documentElement.classList.add('m-enter-done'), 700);
+    </script>
+    <script>
+      import '../../assets/motion/motion.js';
+      import '../../assets/moments/moments.js';
+      import '../main.js';
+    </script>
+  </head>
+  <body>
+    <div class="k">
+      <a class="skip" href="#main">
+        Skip to content
+      </a>
+
+      <header class="nav wrap">
+        <a class="brand" href="#top">
+          <img src={icon} width="32" height="32" alt="" />
+          <span>Kuery</span>
+        </a>
+        <nav class="links" aria-label="Main">
+          <a href="#workflow">Workflow</a>
+          <a href="#features">Features</a>
+          <a href="#sources">Sources</a>
+          <a href="#agents">Agent chat</a>
+          <a class="docs-link" href={import.meta.env.BASE_URL + 'docs/'}>Docs</a>
+          <a href="https://github.com/Binaretech/kuery">GitHub</a>
+          <a class="btn btn-sm" href="#download">
+            Download
+          </a>
+        </nav>
+      </header>
+
+      <main id="main">
+        <Hero />
+        <Workflow />
+        <Gallery />
+        <QueryDemo />
+        <Sources />
+        <Agents />
+        <Shortcuts />
+        <Contributors />
+        <Download />
+      </main>
+
+      <dialog class="viewer" aria-label="Full resolution screenshot">
+        <form method="dialog">
+          <button type="button" data-zoom aria-controls="full-screen">
+            Actual size
+          </button>
+          <button type="submit" autofocus aria-label="Close screenshot">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="m6 6 12 12M6 18 18 6" />
+            </svg>
+          </button>
+        </form>
+        <div class="viewer-frame" id="full-screen" tabindex="0" role="region" aria-label="Screenshot"></div>
+      </dialog>
+
+      <footer class="foot">
+        <div class="tile t1">
+          <p>
+            Kuery keeps UI, results and data engines apart: Arrow-backed results, Polars for files, one
+            adapter per database.
+          </p>
+          <p class="muted" style="font-size: 14px">
+            © 2026 Ángel Afonso
+          </p>
+        </div>
+        <nav class="tile t2" aria-label="Footer">
+          <ul>
+            <li>
+              <a href="#features">Features</a>
+            </li>
+            <li>
+              <a href="#sources">Sources</a>
+            </li>
+            <li>
+              <a href="#workflow">Workflow</a>
+            </li>
+            <li>
+              <a href="#agents">Agent chat</a>
+            </li>
+            <li>
+              <a href="#download">Download</a>
+            </li>
+            <li>
+              <a href={import.meta.env.BASE_URL + 'docs/'}>Documentation</a>
+            </li>
+          </ul>
+        </nav>
+        <div class="tile t3">
+          <p>Early prototype, in active development.</p>
+          <p class="muted" style="font-size: 14px">
+            macOS · Windows · Linux
+          </p>
+        </div>
+        <div class="tile t4">
+          <p class="muted" style="font-size: 14px">
+            Source, issues and releases
+          </p>
+          <a href="https://github.com/Binaretech/kuery">github.com/Binaretech/kuery</a>
+        </div>
+        <div class="tile t5">
+          <img src={icon} width="120" height="120" alt="" loading="lazy" />
+          <span>kuery</span>
+        </div>
+        <a class="tile t6" href="https://github.com/Binaretech/kuery">
+          Star it on GitHub
+          <svg
+            width="56"
+            height="56"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="square"
+            aria-hidden="true"
+          >
+            <path d="M6 18 18 6" />
+            <path d="M8 6h10v10" />
+          </svg>
+        </a>
+      </footer>
+    </div>
+  </body>
+</html>

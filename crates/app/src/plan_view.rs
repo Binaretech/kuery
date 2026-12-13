@@ -179,6 +179,14 @@ impl PlanPanel {
         cx.notify();
     }
 
+    pub(crate) fn agent_text(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready { json, .. } => Some(json),
+            State::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The plan shown, if one is.
     #[cfg(test)]
     pub fn plan(&self) -> Option<&Plan> {

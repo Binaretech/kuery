@@ -7,7 +7,9 @@
 // Release builds on Windows open no console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acp;
 mod activity_tab;
+mod agent_panel;
 mod app;
 mod app_icon;
 mod assets;
@@ -41,6 +43,7 @@ mod grid;
 mod history;
 mod instance;
 mod keymap;
+mod mcp;
 mod menus;
 mod palette;
 mod paths;
@@ -75,6 +78,14 @@ use cli::Command;
 use instance::{HandOff, Listener};
 
 fn main() {
+    // An ACP agent starts a stdio relay, never a second project window.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(mcp::RELAY)) {
+        if let Err(error) = mcp::relay() {
+            eprintln!("Kuery MCP: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     attach_console();
     let cwd = std::env::current_dir().unwrap_or_default();
     let targets = match cli::parse(std::env::args_os().skip(1), &cwd) {

@@ -195,7 +195,21 @@ pub struct Db {
     _tunnel: Option<Arc<Tunnel>>,
 }
 
+/// Identifies one live connection without keeping it or its SSH tunnel open.
+#[derive(Clone)]
+pub struct SessionKey(std::sync::Weak<AtomicBool>);
+
+impl SessionKey {
+    pub fn matches(&self, db: &Db) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&db.writes_allowed))
+    }
+}
+
 impl Db {
+    pub fn session_key(&self) -> SessionKey {
+        SessionKey(Arc::downgrade(&self.writes_allowed))
+    }
+
     pub fn new(
         name: SharedString,
         environment: Environment,
@@ -216,6 +230,11 @@ impl Db {
 
     pub fn can_write(&self) -> bool {
         self.session.access() == Access::ReadWrite
+    }
+
+    /// A reconnect under the same name invalidates a pending approval.
+    pub fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.writes_allowed, &other.writes_allowed)
     }
 
     /// Whether writes of this kind can run without allowing them first. Full

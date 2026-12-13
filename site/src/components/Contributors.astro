@@ -1,0 +1,25 @@
+---
+interface Contributor {
+  login: string;
+  html_url: string;
+  avatar_url: string;
+}
+const people: Contributor[] = JSON.parse(process.env.KUERY_CONTRIBUTORS ?? '[]');
+---
+
+{people.length > 0 && (
+  <section class="sec wrap" id="people">
+    <div class="g12 sec-head">
+      <h2 class="h2">Contributors</h2>
+    </div>
+    <ul class="people">
+      {people.map(({ login, html_url, avatar_url }) => (
+        <li>
+          <a class="person" href={html_url} title={login}>
+            <img src={avatar_url} width="72" height="72" alt={login} loading="lazy" />
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
+)}
