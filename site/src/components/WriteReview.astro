@@ -1,0 +1,362 @@
+---
+import ToolDiagram from './ToolDiagram.astro';
+---
+
+<ToolDiagram
+  id="review"
+  title="Check how many rows will change"
+  subtitle="Try a simulated PostgreSQL write in Kuery."
+  file="write-review.png"
+  link="View screenshot"
+>
+  <div class="workspace" data-state="ready" data-ui>
+    <div class="editor">
+      <div class="toolbar">
+        <span class="tab">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6"/></svg>
+          Review orders
+        </span>
+        <span class="connection"><i class="dot"></i>warehouse</span>
+        <span class="mode">Write</span>
+        <button type="button" class="run" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3 21 12 5 21Z"/></svg>
+          Run
+        </button>
+      </div>
+      <code class="sql mono">
+        <span><b class="kw">UPDATE</b> <b class="tb">orders</b></span>
+        <span><b class="kw">SET</b> status = <b class="st">'refunded'</b></span>
+        <span><b class="kw">WHERE</b> id = <b class="nu">42</b>;</span>
+        <span></span>
+        <span><b class="kw">UPDATE</b> <b class="tb">orders</b></span>
+        <span><b class="kw">SET</b> status = <b class="st">'refunded'</b>;</span>
+      </code>
+      <div class="transaction" hidden>
+        <strong>Transaction open</strong>
+        <button type="button" class="rollback">Roll Back</button>
+        <button type="button" class="commit">Commit</button>
+      </div>
+      <div class="status" role="status">PostgreSQL · Write</div>
+    </div>
+
+    <div class="review" role="group" aria-labelledby="review-heading">
+      <div class="heading">
+        <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m3 21 4.5-1 13-13a3.2 3.2 0 0 0-4.5-4.5l-13 13L3 21Z"/>
+        </svg>
+        <div>
+          <strong id="review-heading">Review 2 changes</strong>
+          <span class="connection"><i class="dot"></i>warehouse · development · Write</span>
+        </div>
+        <button type="button" class="close" aria-label="Close review" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Statement</th><th>Check</th><th>Rows</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code class="mono">UPDATE orders</code></td>
+            <td><span class="check">Change</span></td>
+            <td class="mono"><span class="count">1</span></td>
+          </tr>
+          <tr>
+            <td>
+              <code class="mono">UPDATE orders</code>
+              <span class="warning">This UPDATE has no WHERE clause. It changes every row.</span>
+            </td>
+            <td>
+              <span class="check risk">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v5m0 2v2"/>
+                </svg>
+                Risky
+              </span>
+            </td>
+            <td class="mono"><span class="count">120,000</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="note" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span class="progress">Previewing both statements…</span>
+        <span class="summary">Kuery rolled back the preview. Changes stay in a transaction until you commit them.</span>
+      </div>
+      <div class="controls">
+        <button type="button" class="preview" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M3.5 9A9 9 0 0 1 21 10M20.5 15A9 9 0 0 1 3 14"/></svg>
+          <span>Preview Again</span>
+        </button>
+        <button type="button" class="cancel" disabled>Cancel</button>
+        <button type="button" class="apply" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3 21 12 5 21Z"/></svg>
+          Run 2 changes
+        </button>
+      </div>
+    </div>
+  </div>
+</ToolDiagram>
+
+<script>
+  import { once } from '../../assets/moments/lib.js';
+
+  const demo = document.querySelector<HTMLElement>('#review')!;
+  const workspace = demo.querySelector<HTMLElement>('.workspace')!;
+  const dialog = demo.querySelector<HTMLElement>('.review')!;
+  const transaction = demo.querySelector<HTMLElement>('.transaction')!;
+  const status = demo.querySelector<HTMLElement>('.status')!;
+  const button = (name: string) => demo.querySelector<HTMLButtonElement>('.' + name)!;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let timer: number;
+
+  // These states only change the sample UI. No SQL leaves the page.
+  function show(state: 'intro' | 'editor' | 'preview' | 'ready' | 'pending') {
+    clearTimeout(timer);
+    workspace.dataset.state = state;
+    dialog.inert = state !== 'preview' && state !== 'ready';
+    transaction.hidden = state !== 'pending';
+    button('run').disabled = state !== 'editor' && state !== 'intro';
+    button('apply').disabled = button('preview').disabled = state === 'preview';
+    button('preview').querySelector('span')!.textContent = state === 'preview' ? 'Previewing…' : 'Preview Again';
+  }
+
+  function preview() {
+    show('preview');
+    timer = window.setTimeout(() => show('ready'), reduced.matches ? 0 : 1350);
+  }
+
+  function replay() {
+    status.textContent = 'PostgreSQL · Write';
+    show('intro');
+    timer = window.setTimeout(preview, 1650);
+  }
+
+  function reset(message: string) {
+    show('editor');
+    status.textContent = message;
+    button('run').focus({ preventScroll: true });
+  }
+
+  button('close').disabled = button('cancel').disabled = false;
+  button('run').onclick = () => {
+    preview();
+    button('cancel').focus({ preventScroll: true });
+  };
+  button('preview').onclick = preview;
+  button('close').onclick = button('cancel').onclick = () => reset('Review cancelled. No changes made.');
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape') button('cancel').click();
+  });
+  button('apply').onclick = () => {
+    show('pending');
+    status.textContent = '2 statements ran in the demo. Changes are pending.';
+    button('rollback').focus({ preventScroll: true });
+  };
+  button('rollback').onclick = () => reset('Demo changes rolled back.');
+  button('commit').onclick = () => reset('Demo changes committed.');
+
+  if (!reduced.matches && 'IntersectionObserver' in window) {
+    show('editor');
+    const observer = once(workspace, replay, { threshold: 0.6 });
+    workspace.addEventListener('focusin', () => {
+      observer.destroy();
+      if (dialog.inert) clearTimeout(timer);
+    });
+    button('replay').hidden = false;
+    button('replay').onclick = () => {
+      observer.destroy();
+      replay();
+    };
+  } else {
+    show('ready');
+  }
+</script>
+
+<style>
+  .workspace {
+    --edge: #2b2b30;
+    --secondary: #afafb7;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 32px;
+    color: #efeff2;
+    background: #101012;
+    border: 1px solid #35353b;
+    border-radius: 12px;
+    overflow: hidden;
+    font: 14px/1.45 var(--font-text);
+  }
+  .editor, .review { grid-area: 1 / 1 }
+  .editor {
+    display: flex;
+    flex-direction: column;
+    min-height: 468px;
+    background: #0b0b0d;
+  }
+  .toolbar, .tab, .connection, .heading, .note, .controls, .transaction, button, .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    fill: none;
+  }
+  button {
+    justify-content: center;
+    min-height: 36px;
+    padding: 6px 12px;
+    background: #18181b;
+    border: 1px solid #353539;
+    border-radius: 7px;
+    color: inherit;
+    font: 500 14px/1.35 var(--font-text);
+    cursor: pointer;
+  }
+  button:enabled:hover { filter: brightness(1.3) }
+  button:disabled { opacity: .65; cursor: default }
+  .toolbar, .status { background: #18181b; padding: 8px 16px }
+  .toolbar { border-bottom: 1px solid var(--edge); gap: 16px }
+  .tab { font-weight: 500; margin-right: auto }
+  .tab svg { color: #4da3ff }
+  .mode { background: #343439; border-radius: 5px; padding: 4px 10px }
+  .run { background: var(--accent); border-color: var(--accent); color: white }
+  .sql { padding: 28px 0; font-size: clamp(13px, 1.08vw, 16px); line-height: 1.85 }
+  .sql b { font-weight: 400 }
+  .sql > span { display: block; counter-increment: line }
+  .sql > span::before {
+    content: counter(line);
+    display: inline-block;
+    width: 3.6em;
+    padding-right: 1.25em;
+    text-align: right;
+    color: #85858e;
+  }
+  .status { margin-top: auto; border-top: 1px solid var(--edge); color: var(--secondary); font-size: 13px }
+  .transaction { padding: 12px 24px; flex-wrap: wrap }
+  .transaction strong { font-weight: 500; color: #ffb64a; margin-right: 8px }
+  .review {
+    position: relative;
+    align-self: center;
+    justify-self: end;
+    width: min(66%, 860px);
+    margin: 64px 5% 48px 0;
+    padding: 22px;
+    display: grid;
+    gap: 20px;
+    border: 1px solid #36363b;
+    border-radius: 12px;
+    background: #0b0b0d;
+    box-shadow: 0 24px 64px #0009, 0 0 0 2000px #0004;
+  }
+  .review[inert] { visibility: hidden }
+  .heading { gap: 14px }
+  .pencil {
+    width: 42px;
+    height: 42px;
+    padding: 10px;
+    color: #c7c7cc;
+    border-radius: 10px;
+    background: #2a2a2e;
+  }
+  .heading strong { font-size: 18px; font-weight: 600 }
+  .connection { color: var(--secondary) }
+  .close { align-self: start; margin: -10px -10px 0 auto; background: none; border: 0 }
+  .close:enabled:hover { background: #202024 }
+  table {
+    width: 100%;
+    border-spacing: 0;
+    border: 1px solid var(--edge);
+    border-radius: 9px;
+    overflow: hidden;
+    text-align: left;
+    font-size: 14px;
+  }
+  th, td { padding: 12px 16px }
+  th { padding-block: 9px; background: #18181a; color: var(--secondary); font-size: 13px; font-weight: 500 }
+  td { border-top: 1px solid var(--edge) }
+  tr > :last-child { text-align: right; width: 19% }
+  tr > :nth-child(2) { width: 20% }
+  .warning { display: block; margin-top: 4px; font-size: 13px; color: #bcbcc2 }
+  .check {
+    gap: 6px;
+    background: #2b2b30;
+    color: #c7c7cc;
+    border-radius: 16px;
+    padding: 4px 10px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .risk { background: #2a1313; color: #ff8a80 }
+  .note { display: grid; grid-template-columns: auto 1fr; color: var(--secondary); font-size: 13px }
+  .note span { grid-area: 1 / 2 }
+  .progress, [data-state="preview"] .summary { visibility: hidden }
+  [data-state="preview"] .progress { visibility: visible }
+  .note svg { align-self: start; margin-top: 2px }
+  .controls { margin-top: 4px }
+  .preview { margin-right: auto }
+  .cancel { background: none; border-color: transparent }
+  .cancel:enabled:hover { background: #202024 }
+  .apply, .commit { background: #f3f3f4; border-color: transparent; color: #151518 }
+  [data-state="preview"] .count { visibility: hidden }
+  [data-state="preview"] td:last-child { position: relative }
+  [data-state="preview"] td:last-child::before { content: "…"; position: absolute; right: 16px; color: var(--secondary) }
+
+  @media (max-width: 1060px) {
+    .review { justify-self: center; width: min(92%, 720px); margin-inline: 0 }
+  }
+  @media (max-width: 760px) {
+    .workspace { margin-top: 16px }
+    .toolbar { padding: 6px 12px }
+    .toolbar .connection, .mode { display: none }
+    .sql > span::before { width: 2.6em; padding-right: .75em }
+    .review { padding: 16px; gap: 16px; width: calc(100% - 24px) }
+    .heading { gap: 10px }
+    .heading .connection { font-size: 12px }
+    .heading strong { font-size: 16px }
+    .pencil { width: 34px; height: 34px; padding: 8px }
+    th, td { padding: 10px 8px }
+    button { min-height: 42px; font-size: 13px }
+    .check { padding: 3px 6px }
+  }
+  @media (max-width: 540px) {
+    .review { width: calc(100% - 12px); padding: 14px 10px }
+    .pencil { display: none }
+    .heading .connection { gap: 5px }
+    .close { padding: 0 10px; margin: -8px -6px 0 auto }
+    th, td { padding: 10px 5px; font-size: 12px }
+    td:first-child { overflow-wrap: anywhere }
+    .check { gap: 3px; font-size: 12px }
+    .check svg { width: 13px }
+    .warning { font-size: 12px }
+    .controls { display: grid; grid-template-columns: auto 1fr; margin: 0 }
+    .preview { grid-column: 1 / -1; margin: 0 }
+    .transaction { padding: 12px }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-state="intro"] .sql > span { animation: reveal .35s var(--ease) backwards }
+    [data-state="intro"] .sql > span:nth-child(n+5) { animation-delay: .55s }
+    .review:not([inert]) { animation: open-review .34s var(--ease) backwards }
+    [data-state="preview"] .preview svg { animation: spin .7s linear infinite }
+    [data-state="preview"] .risk, [data-state="preview"] .warning { animation: reveal .35s .35s backwards }
+    [data-state="ready"] .count { display: inline-block; animation: reveal .35s var(--ease) backwards }
+    [data-state="ready"] tr:last-child .count { animation-delay: .25s }
+    [data-state="ready"] tr:last-child td { animation: highlight 1.4s .25s }
+    @keyframes open-review { from { opacity: 0; transform: translateY(-10px) scale(.985) } }
+    @keyframes spin { to { transform: rotate(1turn) } }
+    @keyframes reveal { from { opacity: 0; transform: translateY(4px) } }
+    @keyframes highlight { 20% { background: #381a19 } }
+  }
+</style>

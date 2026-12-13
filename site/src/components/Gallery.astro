@@ -1,50 +1,16 @@
 ---
-import Screenshot from './Screenshot.astro';
-const tools = [
-  {
-    id: 'plan',
-    label: 'Query plans',
-    title: 'Find the slowest step',
-    body: 'In this PostgreSQL plan, scanning orders takes 39% of the execution time. Select any step to compare row estimates with measured counts.',
-    file: 'plan-graph.png',
-  },
-  {
-    id: 'review',
-    label: 'Write review',
-    title: 'Check how many rows will change',
-    body: 'Review each statement before running it. Here, one UPDATE affects a single order. The next one has no WHERE clause and would change all 120,000.',
-    file: 'write-review.png',
-  },
-  {
-    id: 'redis',
-    label: 'Redis console',
-    title: 'Inspect a Redis hash',
-    body: 'Browse keys with SCAN or run commands in the console. Redis starts in read-only mode because writes take effect immediately and cannot be rolled back.',
-    file: 'redis-console.png',
-  },
-] as const;
+import QueryPlan from './QueryPlan.astro';
+import WriteReview from './WriteReview.astro';
 ---
 
 <section class="sec wrap" id="features">
   <h2 class="h2">Database tools</h2>
   <div class="gallery" data-gallery>
     <div class="gallery-controls" role="group" aria-label="Choose a database tool" hidden>
-      {tools.map(({ id, label }, i) => (
-        <button type="button" aria-controls={id} aria-pressed={i === 0}>
-          {label}
-        </button>
-      ))}
+      <button type="button" aria-controls="plan" aria-pressed="true">Query plans</button>
+      <button type="button" aria-controls="review" aria-pressed="false">Write review</button>
     </div>
-    {tools.map(({ id, title, body, file }) => (
-      <article class="gallery-item g12" id={id}>
-        <div>
-          <h3 class="h3">{title}</h3>
-          <p class="muted">{body}</p>
-        </div>
-        <div class="gallery-art">
-          <Screenshot file={file} />
-        </div>
-      </article>
-    ))}
+    <QueryPlan />
+    <WriteReview />
   </div>
 </section>

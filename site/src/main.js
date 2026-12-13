@@ -77,7 +77,7 @@
         target.addEventListener('animationend', () => target.classList.remove('arriving'), { once: true });
       }
     });
-    $$('.gallery-art .shot, .agent-intro .shot, #workflow .shot').forEach(el => entrances.observe(el));
+    $$('.agent-intro .shot, #workflow .shot').forEach(el => entrances.observe(el));
   }
 
   // --- sample query editor
@@ -244,10 +244,10 @@
     const image = new Image(2440, 1580);
     image.alt = '';
     frame.append(image);
-    $$('.shot').forEach((link) => link.addEventListener('click', (event) => {
+    $$('.shot, [data-screenshot]').forEach((link) => link.addEventListener('click', (event) => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      image.alt = $('img', link).alt;
+      image.alt = link.dataset.screenshot || $('img', link).alt;
       image.src = link.href;
       viewer.showModal();
     }));
