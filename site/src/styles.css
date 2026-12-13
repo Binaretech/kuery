@@ -295,7 +295,7 @@ html:has(.viewer[open]){overflow:hidden}
     .cta::before{
       content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
       background:#9acbff;animation:download-sweep linear both;
-      animation-timeline:view();animation-range:entry 0% cover 48%;
+      animation-timeline:view();animation-range:entry 50% entry 100%;
     }
     @keyframes download-sweep{
       from{clip-path:polygon(0 0,100% 0,130% 100%,0 100%)}
