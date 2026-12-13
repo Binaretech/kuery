@@ -54,6 +54,10 @@ use crate::theme::{self, color};
 pub enum ExplorerEvent {
     /// A connection finished opening.
     Connected(Db),
+    AgentTable {
+        db: Db,
+        table: TableRef,
+    },
     OpenTable {
         db: Db,
         info: TableInfo,
@@ -1594,6 +1598,7 @@ impl Explorer {
             .context_menu({
                 let this = cx.entity().downgrade();
                 move |menu, _, _| {
+                    let agent_table = info.table.clone();
                     let (data, definition, query) = (info.clone(), info.clone(), info.clone());
                     let name = dialect.quote_qualified(&info.table.schema, &info.table.name);
                     menu.item(item_icon(
@@ -1617,6 +1622,18 @@ impl Explorer {
                         AppIcon::Code,
                         &this,
                         move |this, _, cx| this.query_table(index, &query.table, cx),
+                    ))
+                    .item(item(
+                        "Generate Query with Agent…",
+                        &this,
+                        move |this, _, cx| {
+                            if let Some(db) = this.db(index) {
+                                cx.emit(ExplorerEvent::AgentTable {
+                                    db,
+                                    table: agent_table.clone(),
+                                });
+                            }
+                        },
                     ))
                     .separator()
                     .item(copy("Copy Name", name))

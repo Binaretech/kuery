@@ -8,6 +8,8 @@
 //! panel has a Results tab (the grid) and an Output tab (a log of runs), and
 //! can be collapsed down to its tab strip.
 
+mod agent;
+pub(crate) use agent::AgentDraft;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -53,6 +55,10 @@ use crate::write_mode::{self, Review};
 actions!(
     kuery,
     [
+        AgentExplain,
+        AgentOptimize,
+        AgentFix,
+        AgentRefactor,
         RunQuery,
         RunAll,
         FormatSql,
@@ -214,6 +220,8 @@ pub struct QueryTab {
     db: Db,
     /// SQL of the run in progress or the last one.
     last_sql: String,
+    plan_sql: String,
+    row_anchor: Option<(u64, usize)>,
     title: SharedString,
     /// The saved query this tab edits, if any.
     file: Option<PathBuf>,
@@ -284,6 +292,10 @@ impl QueryTab {
         let table = cx.new(|cx| {
             TableState::new(ResultsDelegate::default(), window, cx).cell_selectable(true)
         });
+        let row_menu = Self::agent_row_menu(cx);
+        table.update(cx, |table, _| {
+            table.delegate_mut().set_row_menu(Some(row_menu))
+        });
         let results = cx.new(|cx| ResultsPane::new(table.clone(), cx));
         let profile = cx.new(|_| ProfilePanel::default());
         // A mark picked in the Profile tab shows its rows in the grid.
@@ -313,6 +325,8 @@ impl QueryTab {
         let mut tab = Self {
             db,
             last_sql: String::new(),
+            plan_sql: String::new(),
+            row_anchor: None,
             title,
             file,
             queries_dir,
@@ -899,6 +913,7 @@ impl QueryTab {
             ..RunOptions::default()
         };
         if !writes {
+            self.plan_sql = statement.clone();
             let explain = self.db.session.explain(statement, analyze, options);
             self.run_explain(analyze, explain, cx);
             return;
@@ -931,6 +946,7 @@ impl QueryTab {
             }
             this.update(cx, |this, cx| {
                 let sql = statement.clone();
+                this.plan_sql = sql.clone();
                 let explain = session.explain_and_undo(statement, options);
                 this.audit(
                     AuditAction::Preview,
@@ -983,6 +999,7 @@ impl QueryTab {
             .column_values(0)
             .map(|value| value.unwrap_or_default().to_string())
             .collect();
+        self.plan_sql = self.last_sql.clone();
         let output = lines.join("\n");
         self.plan.update(cx, |plan, cx| plan.show(output, cx));
         self.panel_tab = PanelTab::Plan;
@@ -1819,6 +1836,14 @@ impl QueryTab {
             .menu("Paste", Box::new(Paste))
             .menu("Select All", Box::new(SelectAll))
             .separator()
+            .submenu(
+                "Ask Agent",
+                NativeMenu::new()
+                    .menu("Explain", Box::new(AgentExplain))
+                    .menu("Optimize", Box::new(AgentOptimize))
+                    .menu("Fix", Box::new(AgentFix))
+                    .menu("Refactor", Box::new(AgentRefactor)),
+            )
             .menu("Format SQL", Box::new(FormatSql))
             .menu("Save Query", Box::new(SaveQuery))
             .menu("Save Query As…", Box::new(SaveQueryAs))
@@ -1990,6 +2015,21 @@ impl QueryTab {
                     .text_color(color(theme::RED))
                     .truncate()
                     .children(failure),
+            )
+            .when(matches!(self.run, RunState::Failed(_)), |row| {
+                row.child(
+                    chrome::pill_button("ask-error", "Ask about error", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_error(cx))),
+                )
+            })
+            .when(
+                self.panel_tab == PanelTab::Plan && self.agent_plan(cx).is_some(),
+                |row| {
+                    row.child(
+                        chrome::pill_button("ask-plan", "Analyze plan", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_plan(cx))),
+                    )
+                },
             )
             .when(self.connection_lost, |row| {
                 row.child(
@@ -2208,6 +2248,10 @@ impl Render for QueryTab {
             .size_full()
             .key_context("QueryTab")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::agent_explain))
+            .on_action(cx.listener(Self::agent_optimize))
+            .on_action(cx.listener(Self::agent_fix))
+            .on_action(cx.listener(Self::agent_refactor))
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::cancel_query))
             .on_action(cx.listener(Self::save))

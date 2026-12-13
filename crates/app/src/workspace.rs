@@ -370,6 +370,10 @@ impl WorkspaceView {
                 ExplorerEvent::EditConnection(id) => {
                     this.open_connection_editor(Some(id.clone()), window, cx)
                 }
+                ExplorerEvent::AgentTable { db, table } => {
+                    let panel = this.show_agent(window, cx);
+                    panel.update(cx, |panel, cx| panel.table_draft(db, table, window, cx));
+                }
                 ExplorerEvent::OpenTable { db, info, view } => {
                     this.open_table(db.clone(), info.clone(), *view, window, cx)
                 }
@@ -795,6 +799,15 @@ impl WorkspaceView {
         let sql = sql.unwrap_or_else(|| "select 1;\n".into());
         let queries_dir = self.model.read(cx).project.queries_dir();
         let tab = cx.new(|cx| QueryTab::new(db, title, &sql, file, queries_dir, window, cx));
+        cx.subscribe_in(
+            &tab,
+            window,
+            |this, _, draft: &crate::query_tab::AgentDraft, window, cx| {
+                this.show_agent(window, cx)
+                    .update(cx, |panel, cx| panel.add_draft(draft.0.clone(), window, cx));
+            },
+        )
+        .detach();
         let explorer = self.explorer.clone();
         cx.subscribe(&tab, move |_, _, QueryRan(entry), cx| {
             explorer.update(cx, |explorer, cx| explorer.record(entry.clone(), cx));
@@ -1562,6 +1575,18 @@ impl WorkspaceView {
         self.set_sidebar_visible(!self.sidebar_visible, window, cx);
     }
 
+    fn show_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentPanel> {
+        self.agent_visible = true;
+        cx.notify();
+        self.agent
+            .get_or_insert_with(|| {
+                let root = self.model.read(cx).project.root.clone();
+                let workspace = cx.weak_entity();
+                cx.new(|cx| AgentPanel::new(root, workspace, window, cx))
+            })
+            .clone()
+    }
+
     fn toggle_agent_chat(
         &mut self,
         _: &ToggleAgentChat,
@@ -1570,11 +1595,7 @@ impl WorkspaceView {
     ) {
         self.agent_visible = !self.agent_visible;
         if self.agent_visible {
-            let panel = self.agent.get_or_insert_with(|| {
-                let root = self.model.read(cx).project.root.clone();
-                let workspace = cx.weak_entity();
-                cx.new(|cx| AgentPanel::new(root, workspace, window, cx))
-            });
+            let panel = self.show_agent(window, cx);
             panel.update(cx, |panel, cx| panel.focus(window, cx));
         } else if let Some(tab) = self.tabs.get(self.active) {
             tab.focus(window, cx);
@@ -2993,6 +3014,45 @@ mod tests {
             );
             assert!(!cx.has_pending_prompt());
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_shortcuts_append_the_selection_without_sending(cx: &mut TestAppContext) {
+        use crate::query_tab::{AgentExplain, AgentFix, AgentOptimize, AgentRefactor};
+        let dir = temp_dir("agent-actions");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let focus = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                query.update(cx, |tab, cx| tab.focus_editor(window, cx));
+                let target = workspace.read(cx).agent_target(cx).unwrap();
+                target
+                    .editor
+                    .upgrade()
+                    .unwrap()
+                    .update(cx, |editor, cx| editor.set_selected_range(0..6, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        focus(cx);
+        cx.dispatch_action(window, AgentExplain);
+        focus(cx);
+        cx.dispatch_action(window, AgentOptimize);
+        focus(cx);
+        cx.dispatch_action(window, AgentFix);
+        focus(cx);
+        cx.dispatch_action(window, AgentRefactor);
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            assert!(ws.agent_visible);
+            let draft = ws.agent.as_ref().unwrap().read(cx).test_draft(cx);
+            assert_eq!(draft.matches("```sql\nselect\n```").count(), 4);
+            for verb in ["Explain", "Optimize", "Find errors", "Refactor"] {
+                assert!(draft.contains(verb));
+            }
+            assert_eq!(query.read(cx).text(cx), "select 2;\n");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

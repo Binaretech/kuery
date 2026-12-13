@@ -190,7 +190,7 @@ impl KeyTab {
     /// Edit and Remove in the grid's row menu, while changes can be staged.
     fn install_row_menu(&mut self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let menu: RowMenu = Rc::new(move |menu, row, cx| {
+        let menu: RowMenu = Rc::new(move |menu, row, _, cx| {
             let Some(tab) = this.upgrade() else {
                 return menu;
             };

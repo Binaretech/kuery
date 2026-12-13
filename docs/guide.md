@@ -1052,6 +1052,30 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    for a response. Connecting again starts a fresh conversation unless you
    select **Resume from history**.
 
+### Ask from the editor
+
+These shortcuts open Agent Chat and append to the draft. You can use them
+before connecting or in **Chat only**. As with **Attach SQL**, you choose
+the content manually. Check the connection name, SQL and values in the
+draft before sending. Tool permissions govern what the agent can fetch
+on its own.
+
+- Select SQL in a query tab and right-click **Ask Agent**. Choose **Explain**,
+  **Optimize**, **Fix** or **Refactor**. With no selection, Kuery uses the
+  same SQL as **Run**. You can also find these actions in the command palette
+  or bind `agent.explain`, `agent.optimize`, `agent.fix` and `agent.refactor`.
+- After a failed run, **Ask about error** attaches the error and the SQL
+  that failed, even if you have since edited the query.
+- On the **Plan** tab, **Analyze plan** asks about bottlenecks and possible
+  indexes using the statement and up to 64 KiB of the displayed plan.
+  It uses the existing plan without running the query again.
+- Right-click a result and choose **Add Row to Agent Chat**. For a range,
+  choose **Start Agent Row Range Here** on the first row, then right-click
+  the last and choose **Add Rows … to Agent Chat**. Both endpoints are
+  included. A selection can contain up to 100 rows, 128 columns and 64 KiB.
+- In the explorer, right-click a table and choose **Generate Query with
+  Agent…**. Complete the goal below the column names and types.
+
 ### Agent commands
 
 Use the command for the agent or adapter installed on your machine.

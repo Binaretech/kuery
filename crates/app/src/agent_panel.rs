@@ -157,6 +157,85 @@ impl AgentPanel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_draft(&self, cx: &App) -> String {
+        assert!(self.conversation.is_none());
+        self.draft.read(cx).value().to_string()
+    }
+
+    pub(crate) fn add_draft(
+        &mut self,
+        content: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_permissions = false;
+        self.error = match content {
+            Err(error) => Some(error),
+            Ok(text) if text.len() > 128 * 1024 => {
+                Some("Context exceeds 128 KiB. Choose a smaller selection.".into())
+            }
+            Ok(text) => {
+                self.draft.update(cx, |draft, cx| {
+                    let before = draft.value();
+                    let next = if before.is_empty() {
+                        text
+                    } else {
+                        format!("{before}\n\n{text}")
+                    };
+                    draft.replace_all(next, window, cx);
+                });
+                None
+            }
+        };
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn table_draft(
+        &mut self,
+        db: &Db,
+        table: &kuery_core::catalog::TableRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attachment.is_some() {
+            return;
+        }
+        let dialect = db.session.dialect();
+        let name = dialect.quote_qualified(&table.schema, &table.name);
+        let connection = db.name.clone();
+        let definition = db.session.definition(table.clone());
+        self.error = None;
+        self.attachment = Some(cx.spawn_in(window, async move |this, cx| {
+            let draft = definition
+                .await
+                .map_err(crate::query_tab::describe_error)
+                .map(|definition| {
+                    let columns: Vec<_> = definition
+                        .columns
+                        .iter()
+                        .map(|col| {
+                            serde_json::json!({
+                                "name":col.name, "type":col.data_type, "primary_key":col.primary_key
+                            })
+                        })
+                        .collect();
+                    format!(
+                        "Generate a read-only {} query for {name} on {connection}. \
+                     Return SQL without running it.\n\nColumns: {}\n\nGoal: ",
+                        dialect.name,
+                        serde_json::Value::Array(columns)
+                    )
+                });
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.attachment = None;
+                this.add_draft(draft, window, cx);
+            });
+        }));
+        cx.notify();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if self.conversation.is_some() {
             self.draft.update(cx, |input, cx| input.focus(window, cx));
@@ -871,6 +950,8 @@ impl AgentPanel {
             .gap_2()
             .flex_shrink_0()
             .child("Run a trusted ACP agent")
+            .when(!self.draft.read(cx).value().is_empty(), |col| col.child("Draft ready. Connect to review it before sending."))
+            .when(self.attachment.is_some(), |col| col.child("Preparing context…"))
             .child(Input::new(&self.command).aria_label("ACP command"))
             .child(
                 div()

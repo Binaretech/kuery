@@ -88,6 +88,7 @@ export const groups = [
         'Agent chat (ACP)',
         [
           take('Agent chat (ACP)'),
+          take('Ask from the editor'),
           take('Agent commands'),
           take('Default agent'),
           take('Models and history'),
