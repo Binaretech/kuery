@@ -1,6 +1,11 @@
 //! ACP chat. Only a prompt in a tools-enabled conversation has a route
 //! back to this window, through the MCP request queue.
 
+mod activity;
+mod mentions;
+mod review;
+use activity::Activity;
+pub(crate) use review::Target;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -28,9 +33,10 @@ struct Conversation {
     _task: Task<()>,
     prompts: async_channel::Sender<Command>,
     allowed: Vec<SessionKey>,
-    models: Option<acp::Models>,
-    changing_model: bool,
-    choosing_model: bool,
+    selectors: Vec<acp::Selector>,
+    legacy: Option<acp::Selector>,
+    changing: bool,
+    picker: Option<usize>,
     history: Option<History>,
     replaying: bool,
     name: Option<String>,
@@ -65,7 +71,8 @@ struct Turn {
     question: String,
     reply: String,
     denied: bool,
-    tools: Vec<String>,
+    tools: Vec<Activity>,
+    plan: Option<agent_client_protocol::schema::v1::Plan>,
     note: Option<&'static str>,
 }
 
@@ -84,6 +91,8 @@ pub struct AgentPanel {
     draft: Entity<TextareaState>,
     conversation: Option<Conversation>,
     permissions: Permissions,
+    attachment: Option<Task<()>>,
+    review: Option<review::Review>,
     editing_permissions: bool,
     history: bool,
     turns: Vec<Turn>,
@@ -121,7 +130,10 @@ impl AgentPanel {
         )
         .detach();
         cx.subscribe_in(&draft, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                && this.review.is_none()
+                && !this.complete_mention(window, cx)
+            {
                 this.send(window, cx);
             }
             cx.notify();
@@ -134,6 +146,8 @@ impl AgentPanel {
             draft,
             conversation: None,
             permissions: Permissions::default(),
+            attachment: None,
+            review: None,
             editing_permissions: false,
             history: false,
             turns: Vec::new(),
@@ -203,9 +217,10 @@ impl AgentPanel {
             _task: task,
             prompts,
             allowed,
-            models: None,
-            changing_model: false,
-            choosing_model: false,
+            selectors: Vec::new(),
+            legacy: None,
+            changing: false,
+            picker: None,
             history: self.history.then(|| History {
                 loading: true,
                 ..Default::default()
@@ -218,6 +233,16 @@ impl AgentPanel {
         self.error = None;
         self.focus(window, cx);
         cx.notify();
+    }
+
+    fn disconnect(&mut self) {
+        self.attachment = None;
+        self.conversation = None;
+        self.pending = None;
+        self.review = None;
+        if let Some(turn) = self.turns.last_mut() {
+            turn.stop_tools();
+        }
     }
 
     fn receive(&mut self, event: Event) {
@@ -236,19 +261,51 @@ impl AgentPanel {
                     history.loading = false;
                 }
             }
-            Event::Models(models) => {
-                chat.models = models;
-                chat.choosing_model = false;
+            Event::Selectors(selectors) => {
+                chat.selectors = selectors;
+                chat.picker = None;
             }
-            Event::ModelChanged(result) => {
-                chat.changing_model = false;
+            Event::Configured(result) => {
+                chat.changing = false;
                 match result {
-                    Ok(models) => chat.models = models,
+                    Ok(settings) => chat.selectors = settings,
                     Err(message) => self.error = Some(message),
                 }
             }
+            Event::LegacyMode(mode) => chat.legacy = Some(mode),
+            Event::ModeChanged(mode) => {
+                if let Some(selector) = &mut chat.legacy {
+                    selector.current = mode.0.to_string().into();
+                }
+            }
+            Event::LegacyConfigured(result) => {
+                chat.changing = false;
+                match result {
+                    Ok(mode) => {
+                        if let Some(selector) = &mut chat.legacy {
+                            selector.current = mode.0.to_string().into();
+                        }
+                    }
+                    Err(message) => self.error = Some(message),
+                }
+            }
+            Event::Tool(_) | Event::Plan(_) if !chat.replaying && self.pending.is_none() => {}
+            Event::Tool(call) => {
+                if self.turns.is_empty() {
+                    self.turns.push(Turn::default());
+                }
+                self.turns.last_mut().unwrap().update_tool(*call);
+            }
+            Event::Plan(plan) => {
+                if self.turns.is_empty() {
+                    self.turns.push(Turn::default());
+                }
+                self.turns.last_mut().unwrap().plan = Some(plan);
+            }
             Event::UserText(text) if chat.replaying => {
-                if self.turns.last().is_none_or(|turn| !turn.reply.is_empty()) {
+                if self.turns.last().is_none_or(|turn| {
+                    !turn.reply.is_empty() || !turn.tools.is_empty() || turn.plan.is_some()
+                }) {
                     self.turns.push(Turn::default());
                 }
                 self.turns.last_mut().unwrap().question.push_str(&text);
@@ -272,8 +329,7 @@ impl AgentPanel {
             Event::Failed(message) => {
                 self.history = false;
                 self.error = Some(message);
-                self.conversation = None;
-                self.pending = None;
+                self.disconnect();
             }
             _ if self.pending.is_none() => {}
             Event::Text(chunk) => self.turns.last_mut().unwrap().reply.push_str(&chunk),
@@ -281,6 +337,7 @@ impl AgentPanel {
             Event::Finished(reason) => {
                 self.pending = None;
                 let turn = self.turns.last_mut().expect("active prompt");
+                turn.stop_tools();
                 turn.note = match reason {
                     StopReason::EndTurn if turn.reply.is_empty() => Some("No text returned."),
                     StopReason::EndTurn => None,
@@ -297,7 +354,12 @@ impl AgentPanel {
             return;
         };
         let text = self.draft.read(cx).value().trim().to_string();
-        if chat.name.is_none() || chat.changing_model || self.pending.is_some() || text.is_empty() {
+        if chat.name.is_none()
+            || chat.changing
+            || self.attachment.is_some()
+            || self.pending.is_some()
+            || text.is_empty()
+        {
             return;
         }
         let (stop, cancel) = oneshot::channel();
@@ -313,7 +375,7 @@ impl AgentPanel {
         {
             self.error = Some("Could not send the message. Reconnect the agent.".into());
         } else {
-            chat.choosing_model = false;
+            chat.picker = None;
             let workspace = self.workspace.clone();
             let allowed = chat.allowed.clone();
             let task = cx.spawn_in(window, async move |panel, cx| {
@@ -326,14 +388,17 @@ impl AgentPanel {
                     if reply.is_canceled() {
                         continue;
                     }
-                    if let Some(tool) = tool {
-                        let _ = panel.update(cx, |panel, cx| {
-                            if let Some(turn) = panel.turns.last_mut() {
-                                turn.tools.push(tool);
+                    let index = tool.and_then(|name| {
+                        panel
+                            .update(cx, |panel, cx| {
+                                let turn = panel.turns.last_mut()?;
+                                turn.tools.push(Activity::mcp(name, &operation));
                                 cx.notify();
-                            }
-                        });
-                    }
+                                Some(turn.tools.len() - 1)
+                            })
+                            .ok()
+                            .flatten()
+                    });
                     let Ok(job) = workspace.update_in(cx, |workspace, window, cx| {
                         workspace.agent_operation(operation, &allowed, window, cx)
                     }) else {
@@ -343,6 +408,18 @@ impl AgentPanel {
                     if let futures::future::Either::Left((answer, _)) =
                         futures::future::select(job, reply.cancellation()).await
                     {
+                        if let Some(index) = index {
+                            let _ = panel.update(cx, |panel, cx| {
+                                if let Some(call) = panel
+                                    .turns
+                                    .last_mut()
+                                    .and_then(|turn| turn.tools.get_mut(index))
+                                {
+                                    call.finish(&answer);
+                                    cx.notify();
+                                }
+                            });
+                        }
                         let _ = reply.send(answer);
                     }
                 }
@@ -351,10 +428,7 @@ impl AgentPanel {
             self.error = None;
             self.turns.push(Turn {
                 question: text,
-                reply: String::new(),
-                denied: false,
-                tools: Vec::new(),
-                note: None,
+                ..Default::default()
             });
             self.draft
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -419,14 +493,21 @@ impl AgentPanel {
                                 )
                             }),
                     )
-                    .when(!turn.tools.is_empty(), |column| {
+                    .child(turn.activity(index, cx))
+                    .when(!turn.reply.is_empty(), |column| {
                         column.child(
-                            div()
-                                .text_color(color(theme::TEXT_SECONDARY))
-                                .child(format!("MCP · {}", turn.tools.join(" · "))),
+                            self.markdown(index, turn.reply.clone(), cx)
+                                .selectable(true)
+                                .image_source(|_| {
+                                    gpui_kit::ImageSource::Custom(std::sync::Arc::new(|_, _| None))
+                                })
+                                .on_link_click(|url, _, _, cx| {
+                                    if url.starts_with("https://") || url.starts_with("http://") {
+                                        cx.open_url(url);
+                                    }
+                                }),
                         )
                     })
-                    .child(turn.reply.clone())
                     .when(turn.denied, |column| {
                         column.child(
                             div()
@@ -456,26 +537,33 @@ impl AgentPanel {
             )
     }
 
+    fn stop_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("stop-agent")
+            .small()
+            .label("Stop")
+            .disabled(matches!(self.pending, Some(Pending::Stopping)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(Pending::Waiting { stop, .. }) = this.pending.replace(Pending::Stopping)
+                {
+                    let _ = stop.send(());
+                    cx.notify();
+                }
+            }))
+    }
+
     fn composer(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let action = if self.pending.is_some() {
-            Button::new("stop-agent")
-                .small()
-                .label("Stop")
-                .disabled(matches!(self.pending, Some(Pending::Stopping)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(Pending::Waiting { stop, .. }) =
-                        this.pending.replace(Pending::Stopping)
-                    {
-                        let _ = stop.send(());
-                        cx.notify();
-                    }
-                }))
+            self.stop_button(cx)
         } else {
             Button::new("send-agent")
                 .small()
                 .primary()
                 .label("Send")
-                .disabled(!ready || self.draft.read(cx).value().trim().is_empty())
+                .disabled(
+                    !ready
+                        || self.attachment.is_some()
+                        || self.draft.read(cx).value().trim().is_empty(),
+                )
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
         v_flex()
@@ -484,21 +572,19 @@ impl AgentPanel {
             .p_3()
             .border_t_1()
             .border_color(color(theme::HAIRLINE))
-            .child(
-                div().text_color(color(theme::TEXT_SECONDARY)).child(
-                    if self
-                        .conversation
-                        .as_ref()
-                        .is_some_and(|chat| chat.changing_model)
-                    {
-                        "Waiting for the agent to switch models…"
-                    } else if ready {
-                        "Enter to send · Shift+Enter for a new line"
-                    } else {
-                        "Connecting to agent…"
-                    },
-                ),
-            )
+            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
+                if self.conversation.as_ref().is_some_and(|chat| chat.changing) {
+                    "Updating session settings…"
+                } else if ready {
+                    "Enter to send · Shift+Enter for a new line"
+                } else {
+                    "Connecting to agent…"
+                },
+            ))
+            .when(self.attachment.is_some(), |column| {
+                column.child("Preparing context…")
+            })
+            .when_some(self.mention_menu(cx), |column, menu| column.child(menu))
             .child(Textarea::new(&self.draft).aria_label("Message to agent"))
             .child(
                 h_flex()
@@ -511,6 +597,26 @@ impl AgentPanel {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.attach_sql(window, cx)),
                             ),
+                    )
+                    .when(
+                        self.conversation.as_ref().is_some_and(|chat| chat.tools),
+                        |row| {
+                            row.child(
+                                Button::new("mention")
+                                    .small()
+                                    .label("@ Context")
+                                    .disabled(!ready || self.attachment.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.draft.update(cx, |draft, cx| {
+                                            let prefix =
+                                                if draft.cursor() == 0 { "@" } else { " @" };
+                                            draft.replace(prefix, window, cx);
+                                            draft.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                        },
                     )
                     .child(action),
             )
@@ -554,9 +660,12 @@ impl AgentPanel {
         });
         let tools = mcp::tools().into_iter().enumerate().map(|(i, tool)| {
             let name = tool.name.to_string();
+            let blocked =
+                name == "propose_edit" && self.permissions.disabled.contains("read_editor");
             Checkbox::new(("agent-tool", i))
                 .label(name.clone())
-                .checked(!self.permissions.disabled.contains(&name))
+                .disabled(blocked)
+                .checked(!blocked && !self.permissions.disabled.contains(&name))
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     if *checked {
                         this.permissions.disabled.remove(&name);
@@ -575,7 +684,7 @@ impl AgentPanel {
             .children(connections)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Allowed tools"))
             .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                "Editor and result access includes File SQL. Measured plans and writes still ask for approval."))
+                "Editor and result access includes File SQL. Proposing edits requires read_editor. Measured plans and writes still ask for approval."))
             .children(tools);
         v_flex().min_h_0().flex_1().child(header).child(list)
     }
@@ -639,86 +748,102 @@ impl AgentPanel {
             .when(history.more && !history.loading, |list| list.child(more))
     }
 
-    fn model_picker(
-        &self,
-        models: &acp::Models,
-        chat: &Conversation,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let current = models
-            .choices
+    fn session_settings(&self, chat: &Conversation, cx: &mut Context<Self>) -> impl IntoElement {
+        let legacy = chat
+            .legacy
             .iter()
-            .find(|(id, _)| *id == models.current)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| models.current.0.to_string());
-        let toggle = Button::new("agent-model")
-            .small()
-            .ghost()
-            .label(if chat.changing_model {
-                "Switching…"
-            } else if chat.choosing_model {
-                "Close"
-            } else {
-                "Change model"
-            })
-            .disabled(self.pending.is_some() || chat.changing_model)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(chat) = &mut this.conversation {
-                    chat.choosing_model = !chat.choosing_model;
-                    cx.notify();
-                }
-            }));
-        let choices = models
-            .choices
-            .iter()
-            .enumerate()
-            .map(|(i, (value, label))| {
-                let value = value.clone();
-                let config = models.config.clone();
-                div()
-                    .id(("agent-model", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .truncate()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|row| row.bg(color(theme::HAIRLINE)))
-                    .when(value == models.current, |row| {
-                        row.font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .child(label.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(chat) = &mut this.conversation else {
-                            return;
-                        };
-                        if this.pending.is_some() || chat.changing_model {
-                            return;
-                        }
-                        chat.choosing_model = false;
-                        let change = Command::SetModel(config.clone(), value.clone());
-                        chat.changing_model = chat.prompts.try_send(change).is_ok();
-                        this.error = (!chat.changing_model)
-                            .then(|| "Could not switch models. Reconnect the agent.".into());
-                        cx.notify();
-                    }))
-            });
+            .filter(|_| !chat.selectors.iter().any(|s| s.label == "Mode"));
+        let settings: Vec<_> = chat.selectors.iter().chain(legacy).collect();
+        let controls = settings.iter().enumerate().map(|(i, select)| {
+            let current = select
+                .choices
+                .iter()
+                .find(|(value, _)| *value == select.current)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| select.current.0.to_string());
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(color(theme::TEXT_SECONDARY))
+                        .child(select.label),
+                )
+                .child(
+                    h_flex()
+                        .id(("setting", i))
+                        .cursor_pointer()
+                        .gap_1()
+                        .rounded_md()
+                        .bg(color(theme::CONTROL))
+                        .p_1()
+                        .hover(|row| row.bg(color(theme::ACTIVE)))
+                        .child(div().flex_1().min_w_0().truncate().child(current))
+                        .child(if chat.picker == Some(i) { "▴" } else { "▾" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(chat) = &mut this.conversation
+                                && this.pending.is_none()
+                                && !chat.changing
+                            {
+                                chat.picker = (chat.picker != Some(i)).then_some(i);
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
+        let active = chat.picker.and_then(|index| settings.get(index));
         v_flex()
             .px_3()
             .py_1()
             .gap_1()
             .flex_shrink_0()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().child(current))
-                    .child(toggle),
-            )
-            .when(chat.choosing_model, |column| {
+            .when(!settings.is_empty(), |col| {
+                col.child(h_flex().gap_2().children(controls))
+            })
+            .when_some(active, |column, select| {
+                let choices = select
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (value, label))| {
+                        let config = select.config.clone();
+                        let value = value.clone();
+                        div()
+                            .id(("setting-value", i))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .truncate()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|row| row.bg(color(theme::HAIRLINE)))
+                            .when(value == select.current, |row| {
+                                row.font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .child(label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(chat) = &mut this.conversation else {
+                                    return;
+                                };
+                                if this.pending.is_some() || chat.changing {
+                                    return;
+                                }
+                                chat.picker = None;
+                                chat.changing = chat
+                                    .prompts
+                                    .try_send(Command::Configure(config.clone(), value.clone()))
+                                    .is_ok();
+                                this.error = (!chat.changing).then(|| {
+                                    "Could not change settings. Reconnect the agent.".into()
+                                });
+                                cx.notify();
+                            }))
+                    });
                 column.child(
                     v_flex()
-                        .id("agent-models")
-                        .max_h(px(180.))
+                        .id("agent-choices")
+                        .max_h(px(160.))
                         .overflow_y_scroll()
                         .children(choices),
                 )
@@ -801,6 +926,9 @@ impl Render for AgentPanel {
                     ))
                 },
             )
+            .when(self.review.is_some() && self.pending.is_some(), |row| {
+                row.child(self.stop_button(cx))
+            })
             .when(connected, |row| {
                 row.child(
                     Button::new("disconnect-agent")
@@ -808,8 +936,7 @@ impl Render for AgentPanel {
                         .small()
                         .label("Disconnect")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.conversation = None;
-                            this.pending = None;
+                            this.disconnect();
                             this.error = None;
                             this.focus(window, cx);
                             cx.notify();
@@ -826,6 +953,9 @@ impl Render for AgentPanel {
             .bg(color(theme::SIDEBAR))
             .child(header)
             .map(|column| {
+                if let Some(review) = &self.review {
+                    return column.child(self.review_view(review, cx));
+                }
                 if self.editing_permissions {
                     return column.child(self.permission_list(cx));
                 }
@@ -836,12 +966,11 @@ impl Render for AgentPanel {
                     return column.child(self.session_list(history, cx));
                 }
                 column
-                    .when_some(
-                        chat.models.as_ref().filter(|_| name.is_some()),
-                        |column, models| column.child(self.model_picker(models, chat, cx)),
-                    )
+                    .when(name.is_some(), |column| {
+                        column.child(self.session_settings(chat, cx))
+                    })
                     .child(self.transcript(cx))
-                    .child(self.composer(name.is_some() && !chat.changing_model, cx))
+                    .child(self.composer(name.is_some() && !chat.changing, cx))
             })
     }
 }
@@ -872,9 +1001,10 @@ pub(crate) fn check_draft(
                 _task: Task::ready(()),
                 prompts,
                 allowed: vec![panel.databases(cx)[0].session_key()],
-                models: None,
-                changing_model: false,
-                choosing_model: false,
+                selectors: Vec::new(),
+                legacy: None,
+                changing: false,
+                picker: None,
                 history: None,
                 replaying: true,
                 name: None,
@@ -888,6 +1018,19 @@ pub(crate) fn check_draft(
             assert_eq!(panel.turns[0].question, "Which rows?");
             assert_eq!(panel.turns[0].reply, "Two.");
             panel.turns.clear();
+            panel.draft.update(cx, |draft, cx| {
+                draft.set_value("@editor", window, cx);
+                draft.set_selected_range(7..7, cx);
+            });
+            assert!(panel.complete_mention(window, cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            assert!(panel.draft.read(cx).value().contains("select 2;"));
+            assert!(requests.is_empty());
             panel
                 .draft
                 .update(cx, |draft, cx| draft.set_value("Explain", window, cx));
@@ -917,12 +1060,14 @@ pub(crate) fn check_draft(
     assert_eq!(answer["sql"], "select 2;\n");
     cx.update(|cx| {
         panel.update(cx, |panel, cx| {
-            assert_eq!(panel.turns[0].tools, ["read_editor"]);
+            assert_eq!(panel.turns[0].tools[0].title, "Kuery · read_editor");
+            assert_eq!(panel.turns[0].tools[0].status, "Done");
             assert!(panel.draft.read(cx).value().is_empty());
             panel.receive(Event::Text("One ".into()));
             panel.receive(Event::Text("row.".into()));
             panel.receive(Event::Finished(StopReason::EndTurn));
             assert_eq!(panel.turns[0].reply, "One row.");
+            panel.turns[0].reply.push_str("\n\n```sql\nSELECT 2;\n```");
             assert!(panel.pending.is_none());
             cx.notify();
         })

@@ -19,6 +19,21 @@ const MAX_BYTES: usize = 64 * 1024;
 const MAX_SQL: usize = 32 * 1024;
 
 impl WorkspaceView {
+    pub(crate) fn agent_target(&self, cx: &gpui_kit::App) -> Option<crate::agent_panel::Target> {
+        match self.tabs.get(self.active)? {
+            Tab::Query(tab) => Some(tab.read(cx).agent_target(cx)),
+            Tab::FileQuery(tab) => Some(tab.read(cx).agent_target(cx)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn mention_tables<'a>(
+        &'a self,
+        cx: &'a gpui_kit::App,
+    ) -> impl Iterator<Item = (&'a Db, &'a kuery_core::catalog::TableInfo)> {
+        self.explorer.read(cx).open_tables()
+    }
+
     pub(crate) fn agent_databases(&self, cx: &gpui_kit::App) -> Vec<Db> {
         let explorer = self.explorer.read(cx);
         explorer
@@ -49,12 +64,14 @@ impl WorkspaceView {
         use Operation::*;
         let explorer = self.explorer.read(cx);
         let permitted = |db: &Db| allowed.iter().any(|key| key.matches(db));
-        if matches!(operation, ReadEditor {} | ReadResults {})
-            && self
-                .tabs
-                .get(self.active)
-                .and_then(|tab| tab.db(cx))
-                .is_some_and(|db| !permitted(&db))
+        if matches!(
+            operation,
+            ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. }
+        ) && self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.db(cx))
+            .is_some_and(|db| !permitted(&db))
         {
             return Err("The active connection is outside this session’s permissions.".into());
         }
@@ -94,6 +111,26 @@ impl WorkspaceView {
                     })).collect();
                 json!({"connections":connections})
             }
+            AttachPlan => {
+                let Some(Tab::Query(tab)) = self.tabs.get(self.active) else {
+                    return Err("Open a SQL tab with a plan.".into());
+                };
+                let plan = tab
+                    .read(cx)
+                    .agent_plan(cx)
+                    .ok_or("Run Explain first to attach its plan.")?;
+                let end = plan.floor_char_boundary(MAX_BYTES.min(plan.len()));
+                json!({"plan":&plan[..end],"truncated":end<plan.len()})
+            }
+            AttachHistory => {
+                let entries: Vec<_> = explorer.recent_sql().iter()
+                    .filter(|entry| entry.language.is_none() && resolve(&entry.connection).is_ok())
+                    .take(5).map(|entry|json!({"connection":entry.connection,"sql":entry.sql,"failed":entry.failed})).collect();
+                if entries.is_empty() {
+                    return Err("No SQL history for shared connections.".into());
+                }
+                json!({"queries": entries})
+            }
             ReadEditor {} => {
                 let (dialect, sql) = self
                     .agent_sql(cx)
@@ -102,6 +139,18 @@ impl WorkspaceView {
                     return Err("Select a smaller SQL fragment in Kuery.".into());
                 }
                 json!({"dialect": dialect, "sql":sql, "connection":self.active_db(cx).map(|db| db.name.to_string())})
+            }
+            ProposeEdit { original_sql, sql } => {
+                check_size(&sql)?;
+                let target = self.agent_target(cx).ok_or("Open an SQL editor first.")?;
+                if target.sql() != original_sql {
+                    return Err("The editor changed. Read the current SQL again.".into());
+                }
+                self.agent
+                    .as_ref()
+                    .ok_or("Chat closed.")?
+                    .update(cx, |panel, cx| panel.propose(target, sql, cx))?;
+                json!({"status":"awaiting user review","applied":false,"executed":false})
             }
             ReadResults {} => {
                 let set = match self.tabs.get(self.active) {

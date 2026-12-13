@@ -92,6 +92,8 @@ export const groups = [
           take('Default agent'),
           take('Models and history'),
           take('Tool permissions'),
+          take('Context mentions'),
+          take('Review SQL edits'),
           take('Kuery tools (MCP)'),
         ],
         'agent-chat.png',

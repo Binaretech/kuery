@@ -1081,11 +1081,14 @@ command = "opencode acp"
 
 ### Models and history
 
-When the agent offers a model selector through ACP configuration options,
-Kuery shows the current model above the conversation. Choose **Change model**
-between messages. The agent confirms the new selection. If the agent
-declines, the chat stays open. Agents without a model selector use their own
-defaults.
+Between messages, use **Model**, **Mode** or **Reasoning** above the
+conversation. Each control appears only when the agent offers that setting.
+The agent confirms changes. If it declines, the chat stays open.
+
+Replies support Markdown. Use **Copy** on a code block to copy just that
+block. When the agent shares a task plan, Kuery shows the steps and how many
+are complete. Expand a tool call to inspect its input and output. The panel
+shows up to 8 KiB of each. Rows marked **Kuery** show calls handled locally.
 
 To continue an earlier chat, disconnect first. Enter the same agent command,
 check **Resume from history** and choose **Chat only** or **Connect with Kuery
@@ -1115,6 +1118,45 @@ to disable. Click **Done**, then **Connect with Kuery tools**.
 - `read_editor` and `read_results` also cover File SQL. Turn them off to
   keep local file queries and results out of automatic reads. **Attach SQL**
   still lets you share a fragment manually in either chat mode.
+- Turning off `read_editor` also disables `propose_edit`.
+
+### Context mentions
+
+In **Connect with Kuery tools**, type `@` in the message or click **@ Context**.
+Type to filter and select a match. Enter picks an exact or unique match.
+Kuery inserts an editable snapshot into your draft. Check the values and
+remove anything sensitive before pressing Enter again to send.
+
+| Mention | What it adds |
+| --- | --- |
+| `@orders` | The table definition. Search for `@public.orders` to narrow the matches and check the connection name. |
+| `@public` | Tables in that schema on the chosen connection. |
+| `@editor` | The SQL selection, current statement or fallback script. |
+| `@results` | A sample of the active result grid. |
+| `@plan` | The last database query plan in the active SQL tab. Run Explain first. |
+| `@history` | Up to five recent SQL queries from project history matching shared connection names, including failed queries. |
+
+Table and schema suggestions come from loaded catalogs on shared connections.
+They use `describe_table` and `list_tables`. The editor and grid use
+`read_editor` and `read_results`. The plan and history shortcuts attach data
+only when you select them. They add no MCP tools.
+
+### Review SQL edits
+
+Select a query and ask “Use `read_editor` and `propose_edit` to simplify this
+query while keeping the same columns.” Kuery checks the original SQL against
+your active selection or statement before opening the comparison. You can
+also choose **Review edit** on a SQL code block in a reply, in either chat
+mode. That compares the block with the active editor at the time you click.
+
+Check the tab name and the removed (−) and added (+) lines. Clear **Include
+change** for any blocks you want to leave alone. Choose **Apply selected**
+to update the editor or **Reject** to discard the proposal. Kuery checks
+that the original tab is active and its text is unchanged. Each side of
+the comparison can contain up to 32 KiB.
+
+Applying an edit leaves the SQL unexecuted. Check the combined query before
+running it. A single **Undo** restores the previous text.
 
 ### Kuery tools (MCP)
 
@@ -1134,6 +1176,7 @@ describe the orders table and open a query to count orders by month.”
 | --- | --- |
 | `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
+| `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |

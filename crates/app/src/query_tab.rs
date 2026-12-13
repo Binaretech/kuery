@@ -458,21 +458,41 @@ impl QueryTab {
     /// cursor, or the whole text when it holds a single statement (or cannot
     /// be split).
     pub(crate) fn sql_to_run(&self, cx: &App) -> String {
+        let text = self.editor.read(cx).text().to_string();
+        let range = self.sql_range(&text, cx);
+        if range.len() == text.len() {
+            text
+        } else {
+            text[range].to_owned()
+        }
+    }
+
+    pub(crate) fn agent_target(&self, cx: &App) -> crate::agent_panel::Target {
+        let text = self.editor.read(cx).text().to_string();
+        crate::agent_panel::Target {
+            editor: self.editor.downgrade(),
+            range: self.sql_range(&text, cx),
+            text,
+            title: self.title().to_string(),
+        }
+    }
+
+    fn sql_range(&self, text: &str, cx: &App) -> std::ops::Range<usize> {
         let editor = self.editor.read(cx);
-        let selected = editor.selected_text().to_string();
-        if !selected.trim().is_empty() {
-            return selected;
+        let range = editor.selected_range();
+        if !text[range.clone()].trim().is_empty() {
+            return range;
         }
-        let text = editor.text().to_string();
         let dialect = self.db.session.dialect();
-        match script::statements_in(dialect, &text) {
-            Some(ranges) if ranges.len() > 1 => {
-                script::statement_at_in(dialect, &text, editor.cursor())
-                    .map(|range| text[range].to_string())
-                    .unwrap_or(text)
-            }
-            _ => text,
+        if script::statements_in(dialect, text).is_some_and(|ranges| ranges.len() > 1) {
+            return script::statement_at_in(dialect, text, editor.cursor())
+                .unwrap_or(0..text.len());
         }
+        0..text.len()
+    }
+
+    pub(crate) fn agent_plan<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.plan.read(cx).agent_text()
     }
 
     /// Formats the selection, or the whole text; undo brings it back.

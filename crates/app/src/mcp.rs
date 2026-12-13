@@ -141,7 +141,10 @@ impl Handler {
     pub fn new(disabled: std::collections::BTreeSet<String>) -> Self {
         let enabled = tools()
             .into_iter()
-            .filter(|tool| !disabled.contains(tool.name.as_ref()))
+            .filter(|tool| {
+                !disabled.contains(tool.name.as_ref())
+                    && !(tool.name == "propose_edit" && disabled.contains("read_editor"))
+            })
             .collect();
         Self {
             enabled: Arc::new(enabled),
@@ -196,7 +199,7 @@ pub struct Call {
     pub reply: oneshot::Sender<Answer>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -207,6 +210,11 @@ pub enum Operation {
     /// Internal ACP request. Not a callable MCP tool.
     #[serde(skip)]
     AgentPermission(String),
+    // Explicit user attachments. Never available as MCP calls.
+    #[serde(skip)]
+    AttachPlan,
+    #[serde(skip)]
+    AttachHistory,
     ListConnections {},
     ListSchemas {
         connection: String,
@@ -222,6 +230,10 @@ pub enum Operation {
     },
     ReadEditor {},
     ReadResults {},
+    ProposeEdit {
+        original_sql: String,
+        sql: String,
+    },
     OpenQuery {
         connection: String,
         sql: String,
@@ -297,6 +309,12 @@ pub fn tools() -> Vec<Tool> {
             "Read a sample of the last completed result grid in the active SQL tab.",
             &[],
             true,
+        ),
+        tool(
+            "propose_edit",
+            "Propose a replacement for the active SQL selection or statement. Copy original_sql exactly from read_editor. The user reviews the diff. This never executes SQL.",
+            &["original_sql", "sql"],
+            false,
         ),
         tool(
             "open_query",
@@ -379,5 +397,28 @@ impl ServerHandler for Handler {
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_proposals_require_editor_access_and_attachments_are_private() {
+        let advertised = |handler: &Handler| {
+            handler
+                .enabled
+                .iter()
+                .any(|tool| tool.name == "propose_edit")
+        };
+        assert!(advertised(&Handler::new(Default::default())));
+        for disabled in ["read_editor", "propose_edit"] {
+            assert!(!advertised(&Handler::new([disabled.to_string()].into())));
+        }
+        for name in ["attach_history", "attach_plan"] {
+            let call = serde_json::json!({"name":name,"arguments":{}});
+            assert!(serde_json::from_value::<Operation>(call).is_err());
+        }
     }
 }

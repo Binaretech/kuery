@@ -409,9 +409,8 @@ impl Explorer {
         }
     }
 
-    /// Tables and views of every connection whose catalog is loaded, for the
-    /// command palette.
-    pub fn open_tables(&self) -> Vec<(Db, TableInfo)> {
+    /// Borrow the loaded catalogs so a mention search can stop after a page of matches.
+    pub fn open_tables(&self) -> impl Iterator<Item = (&Db, &TableInfo)> {
         self.connections
             .iter()
             .filter_map(|node| match &node.state {
@@ -421,13 +420,11 @@ impl Explorer {
                 } => Some((db, overview)),
                 _ => None,
             })
-            .flat_map(|(db, overview)| {
-                overview
-                    .tables
-                    .iter()
-                    .map(move |info| (db.clone(), info.clone()))
-            })
-            .collect()
+            .flat_map(|(db, overview)| overview.tables.iter().map(move |info| (db, info)))
+    }
+
+    pub(crate) fn recent_sql(&self) -> &[HistoryEntry] {
+        &self.history
     }
 
     pub fn record(&mut self, entry: HistoryEntry, cx: &mut Context<Self>) {

@@ -9,12 +9,13 @@ use crate::mcp;
 use acp::schema::ProtocolVersion;
 use acp::schema::v1::{
     CancelNotification, ContentBlock, Implementation, InitializeRequest, ListSessionsRequest,
-    LoadSessionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
+    LoadSessionRequest, NewSessionRequest, PermissionOptionKind, Plan, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOptions,
-    SessionConfigValueId, SessionId, SessionInfo, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, StopReason, TextContent,
+    SessionConfigValueId, SessionId, SessionInfo, SessionModeId, SessionModeState,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason, TextContent, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol as acp;
 use async_channel::{Receiver, Sender};
@@ -30,50 +31,77 @@ pub struct Options {
 
 pub enum Command {
     Prompt(Prompt),
-    SetModel(SessionConfigId, SessionConfigValueId),
+    Configure(Option<SessionConfigId>, SessionConfigValueId),
     Resume(SessionId),
     More,
 }
 
 #[derive(Debug)]
-pub struct Models {
-    pub config: SessionConfigId,
+pub struct Selector {
+    pub label: &'static str,
+    // An absent config ID indicates the older session/set_mode API.
+    pub config: Option<SessionConfigId>,
     pub current: SessionConfigValueId,
     pub choices: Vec<(SessionConfigValueId, String)>,
 }
 
-fn models(options: Vec<SessionConfigOption>) -> Option<Models> {
-    options.into_iter().find_map(|option| {
-        if !matches!(option.category, Some(SessionConfigOptionCategory::Model))
-            && !(option.category.is_none() && option.id.0.as_ref() == "model")
-        {
-            return None;
-        }
-        let SessionConfigKind::Select(select) = option.kind else {
-            return None;
-        };
-        let choices = match select.options {
-            SessionConfigSelectOptions::Ungrouped(list) => list
-                .into_iter()
-                .map(|item| (item.value, item.name))
-                .collect::<Vec<_>>(),
-            SessionConfigSelectOptions::Grouped(groups) => groups
-                .into_iter()
-                .flat_map(|group| {
-                    group
-                        .options
-                        .into_iter()
-                        .map(move |item| (item.value, format!("{} · {}", group.name, item.name)))
-                })
-                .collect(),
-            _ => return None,
-        };
-        (!choices.is_empty()).then_some(Models {
-            config: option.id,
-            current: select.current_value,
-            choices,
+fn selectors(options: Vec<SessionConfigOption>) -> Vec<Selector> {
+    use SessionConfigOptionCategory as Category;
+    options
+        .into_iter()
+        .filter_map(|option| {
+            let label = match option.category {
+                Some(Category::Model) => "Model",
+                Some(Category::Mode) => "Mode",
+                Some(Category::ThoughtLevel) => "Reasoning",
+                _ => match option.id.0.as_ref() {
+                    "model" => "Model",
+                    "mode" => "Mode",
+                    "thought_level" | "reasoning_effort" | "reasoningEffort" | "thoughtLevel" => {
+                        "Reasoning"
+                    }
+                    _ => return None,
+                },
+            };
+            let SessionConfigKind::Select(select) = option.kind else {
+                return None;
+            };
+            let choices = match select.options {
+                SessionConfigSelectOptions::Ungrouped(list) => list
+                    .into_iter()
+                    .map(|item| (item.value, item.name))
+                    .collect::<Vec<_>>(),
+                SessionConfigSelectOptions::Grouped(groups) => groups
+                    .into_iter()
+                    .flat_map(|group| {
+                        group.options.into_iter().map(move |item| {
+                            (item.value, format!("{} · {}", group.name, item.name))
+                        })
+                    })
+                    .collect(),
+                _ => return None,
+            };
+            (!choices.is_empty()).then_some(Selector {
+                label,
+                config: Some(option.id),
+                current: select.current_value,
+                choices,
+            })
         })
-    })
+        .collect()
+}
+
+fn legacy_mode(modes: SessionModeState) -> Selector {
+    Selector {
+        label: "Mode",
+        config: None,
+        current: modes.current_mode_id.0.to_string().into(),
+        choices: modes
+            .available_modes
+            .into_iter()
+            .map(|mode| (mode.id.0.to_string().into(), mode.name))
+            .collect(),
+    }
 }
 
 pub struct Prompt {
@@ -87,8 +115,13 @@ pub enum Event {
     Ready(String),
     History(Vec<SessionInfo>, bool),
     UserText(String),
-    Models(Option<Models>),
-    ModelChanged(Result<Option<Models>, String>),
+    Selectors(Vec<Selector>),
+    LegacyMode(Selector),
+    ModeChanged(SessionModeId),
+    Configured(Result<Vec<Selector>, String>),
+    LegacyConfigured(Result<SessionModeId, String>),
+    Tool(Box<ToolCallUpdate>),
+    Plan(Plan),
     McpConnected(bool),
     Text(String),
     PermissionDenied,
@@ -152,7 +185,22 @@ async fn connect(
                         Event::UserText(text.text)
                     }
                     SessionUpdate::ConfigOptionUpdate(update) => {
-                        Event::Models(models(update.config_options))
+                        Event::Selectors(selectors(update.config_options))
+                    }
+                    SessionUpdate::CurrentModeUpdate(update) => {
+                        Event::ModeChanged(update.current_mode_id)
+                    }
+                    SessionUpdate::Plan(plan) => Event::Plan(plan),
+                    SessionUpdate::ToolCallUpdate(call) => Event::Tool(Box::new(call)),
+                    SessionUpdate::ToolCall(call) => {
+                        let mut fields = ToolCallUpdateFields::new();
+                        fields.title = Some(call.title);
+                        fields.name = call.name;
+                        fields.status = Some(call.status);
+                        fields.raw_input = call.raw_input;
+                        fields.raw_output = call.raw_output;
+                        fields.content = Some(call.content);
+                        Event::Tool(Box::new(ToolCallUpdate::new(call.tool_call_id, fields)))
                     }
                     _ => return Ok(()),
                 };
@@ -256,24 +304,27 @@ async fn connect(
                 .transpose()
                 .map_err(acp::Error::into_internal_error)?;
             let servers = server.iter().map(|server| server.config.clone()).collect();
-            let (id, config) = if let Some(id) = resume {
+            let (id, config, modes) = if let Some(id) = resume {
                 // session/load replays chunks before its response.
                 let _ = session.set(id.clone());
                 let loaded = connection
                     .send_request(LoadSessionRequest::new(id.clone(), root).mcp_servers(servers))
                     .block_task()
                     .await?;
-                (id, loaded.config_options)
+                (id, loaded.config_options, loaded.modes)
             } else {
                 let new = connection
                     .send_request(NewSessionRequest::new(root).mcp_servers(servers))
                     .block_task()
                     .await?;
                 let _ = session.set(new.session_id.clone());
-                (new.session_id, new.config_options)
+                (new.session_id, new.config_options, new.modes)
             };
+            if let Some(modes) = modes {
+                let _ = events.send(Event::LegacyMode(legacy_mode(modes))).await;
+            }
             if let Some(config) = config {
-                let _ = events.send(Event::Models(models(config))).await;
+                let _ = events.send(Event::Selectors(selectors(config))).await;
             }
             let _ = events.send(Event::Ready(name)).await;
             while let Either::Left((Ok(command), _)) = select(
@@ -284,7 +335,18 @@ async fn connect(
             {
                 let prompt = match command {
                     Command::Prompt(prompt) => prompt,
-                    Command::SetModel(config, value) => {
+                    Command::Configure(None, value) => {
+                        let mode = SessionModeId::new(value.0);
+                        let result = connection
+                            .send_request(SetSessionModeRequest::new(id.clone(), mode.clone()))
+                            .block_task()
+                            .await
+                            .map(|_| mode)
+                            .map_err(|error| format!("Could not change mode. {error}"));
+                        let _ = events.send(Event::LegacyConfigured(result)).await;
+                        continue;
+                    }
+                    Command::Configure(Some(config), value) => {
                         let result = connection
                             .send_request(SetSessionConfigOptionRequest::new(
                                 id.clone(),
@@ -293,9 +355,9 @@ async fn connect(
                             ))
                             .block_task()
                             .await
-                            .map(|response| models(response.config_options))
-                            .map_err(|error| format!("Could not change model. {error}"));
-                        let _ = events.send(Event::ModelChanged(result)).await;
+                            .map(|response| selectors(response.config_options))
+                            .map_err(|error| format!("Could not change session settings. {error}"));
+                        let _ = events.send(Event::Configured(result)).await;
                         continue;
                     }
                     Command::Resume(_) | Command::More => continue,
@@ -355,7 +417,7 @@ mod tests {
             while !ready || !mcp {
                 match events.recv().await.unwrap() {
                     Event::Ready(_) => ready = true,
-                    Event::Models(_) => {}
+                    Event::Selectors(_) | Event::LegacyMode(_) | Event::ModeChanged(_) => {}
                     Event::McpConnected(connected) => mcp = connected,
                     other => panic!("{other:?}"),
                 }
@@ -385,12 +447,21 @@ send(id=init["id"], result=dict(protocolVersion=1, agentCapabilities={},
 new = read()
 assert new["method"] == "session/new" and new["params"]["cwd"] == "/tmp"
 assert not new["params"]["mcpServers"]
-send(id=new["id"], result=dict(sessionId="chat"))
+send(id=new["id"], result=dict(sessionId="chat", modes=dict(currentModeId="ask", availableModes=[
+    dict(id="ask",name="Ask"),dict(id="plan",name="Plan")])))
+mode = read()
+assert mode["method"] == "session/set_mode" and mode["params"]["modeId"] == "plan"
+send(id=mode["id"], result={})
 first = read()
 assert first["method"] == "session/prompt"
 assert first["params"]["prompt"] == [dict(type="text", text="SQL?")]
 chunk("private", kind="agent_thought_chunk")
 chunk("other", session="elsewhere")
+def update(kind,**fields):
+    send(method="session/update",params=dict(sessionId="chat",update=dict(sessionUpdate=kind,**fields)))
+update("plan",entries=[dict(content="Inspect schema",priority="high",status="in_progress")])
+update("tool_call",toolCallId="abc",title="Inspect",status="in_progress", rawInput=dict(table="orders"))
+update("tool_call_update",toolCallId="abc",status="completed", rawOutput=dict(rows=2))
 chunk("SELECT ")
 send(id=99, method="session/request_permission", params=dict(sessionId="chat",
     toolCall=dict(toolCallId="tool", title="Write"), options=[]))
@@ -450,7 +521,7 @@ init = rpc("initialize", 1, protocolVersion="2025-11-25", capabilities={}, clien
 assert "tools" in init["capabilities"]
 rpc("notifications/initialized")
 tools = rpc("tools/list", 2)["tools"]
-assert {t["name"] for t in tools} >= {"query_sql", "read_editor", "request_write", "explain_query", "explain_analyze"}
+assert {t["name"] for t in tools} >= {"query_sql", "read_editor", "propose_edit", "request_write", "explain_query", "explain_analyze"}
 assert "read_results" not in {t["name"] for t in tools}
 assert rpc("tools/call", 3, name="list_connections", arguments={})["isError"]
 respond(new, sessionId="chat")
@@ -534,7 +605,11 @@ for role,text in [("user","SQL?"),("agent","SELECT 1;")]:
         sessionUpdate=role+"_message_chunk",content=dict(type="text",text=text))))
 models = dict(id="llm",name="Model",category="model",type="select",currentValue="a",
     options=[dict(group="provider",name="Local",options=[dict(value="a",name="A"), dict(value="b", name="B")])])
-reply(load, configOptions=[models])
+mode = dict(id="mode",name="Mode",category="mode",type="select",currentValue="chat",
+            options=[dict(value="chat",name="Chat")])
+thought = dict(id="level",name="Level",category="thought_level",type="select",currentValue="low",
+            options=[dict(value="low",name="Low")])
+reply(load, configOptions=[models,mode,thought])
 change = take("session/set_config_option")
 assert change["params"]["configId"] == "llm" and change["params"]["value"] == "b"
 assert change["params"]["sessionId"] == "previous"
@@ -582,13 +657,18 @@ input()
             .unwrap();
         assert!(matches!(next().await,Event::UserText(text) if text=="SQL?"));
         assert!(matches!(next().await,Event::Text(text) if text=="SELECT 1;"));
-        let Event::Models(Some(models)) = next().await else {
+        let Event::Selectors(mut settings) = next().await else {
             panic!()
         };
+        assert_eq!(
+            settings.iter().map(|s| s.label).collect::<Vec<_>>(),
+            ["Model", "Mode", "Reasoning"]
+        );
+        let models = settings.remove(0);
         assert_eq!(models.choices[1].1, "Local · B");
         assert!(matches!(next().await, Event::Ready(_)));
         input
-            .send(Command::SetModel(
+            .send(Command::Configure(
                 models.config.clone(),
                 models.choices[1].0.clone(),
             ))
@@ -596,14 +676,14 @@ input()
             .unwrap();
         let result = next().await;
         assert!(
-            matches!(&result,Event::ModelChanged(Ok(Some(m))) if m.current.0.as_ref()=="b"),
+            matches!(&result,Event::Configured(Ok(m)) if m[0].current.0.as_ref()=="b"),
             "{result:?}"
         );
         input
-            .send(Command::SetModel(models.config, "a".into()))
+            .send(Command::Configure(models.config, "a".into()))
             .await
             .unwrap();
-        assert!(matches!(next().await, Event::ModelChanged(Err(_))));
+        assert!(matches!(next().await, Event::Configured(Err(_))));
         let (_stop, cancel) = oneshot::channel();
         input
             .send(Command::Prompt(Prompt {
@@ -646,12 +726,25 @@ input()
                 .unwrap();
             stop
         };
+        assert!(matches!(next().await,Event::LegacyMode(mode) if mode.choices.len()==2));
         let ready = next().await;
         assert!(
             matches!(&ready, Event::Ready(name) if name == "demo"),
             "{ready:?}"
         );
+        input
+            .send(Command::Configure(None, "plan".into()))
+            .await
+            .unwrap();
+        assert!(matches!(next().await,Event::LegacyConfigured(Ok(mode)) if &*mode.0=="plan"));
         let _first = ask("SQL?");
+        assert!(matches!(next().await,Event::Plan(plan) if plan.entries.len()==1));
+        assert!(
+            matches!(next().await,Event::Tool(call) if call.fields.raw_input.as_ref().unwrap()["table"]=="orders")
+        );
+        assert!(
+            matches!(next().await,Event::Tool(call) if call.fields.raw_output.as_ref().unwrap()["rows"]==2)
+        );
         assert!(matches!(next().await, Event::Text(text) if text == "SELECT "));
         assert!(matches!(next().await, Event::PermissionDenied));
         assert!(matches!(next().await, Event::Text(text) if text == "1;"));

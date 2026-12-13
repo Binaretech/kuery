@@ -1659,7 +1659,12 @@ impl WorkspaceView {
             return;
         }
         self.focus_before_palette = window.focused(cx);
-        let tables = self.explorer.read(cx).open_tables();
+        let tables = self
+            .explorer
+            .read(cx)
+            .open_tables()
+            .map(|(db, table)| (db.clone(), table.clone()))
+            .collect();
         let projects = recent_projects_except(&self.model.read(cx).project.root);
         let palette = cx.new(|cx| CommandPalette::new(tables, projects, window, cx));
         cx.subscribe_in(
@@ -2835,6 +2840,87 @@ mod tests {
             assert_eq!(workspace.read(cx).agent.as_ref(), Some(&panel));
             assert_eq!(query.read(cx).text(cx), "select 2;\n");
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn agent_proposals_are_reviewed_and_undoable(cx: &mut TestAppContext) {
+        use crate::mcp::Operation::ProposeEdit;
+        let dir = temp_dir("proposal");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.run_until_parked();
+        let panel = workspace.read_with(cx, |ws, _| ws.agent.clone().unwrap());
+        let editor = workspace.read_with(cx, |ws, cx| {
+            ws.agent_target(cx).unwrap().editor.upgrade().unwrap()
+        });
+        let key = query.read_with(cx, |q, _| q.db().session_key());
+        let run = |cx: &mut TestAppContext, original: &str, allowed: bool| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    let permissions = if allowed {
+                        std::slice::from_ref(&key)
+                    } else {
+                        &[]
+                    };
+                    ws.agent_operation(
+                        ProposeEdit {
+                            original_sql: original.into(),
+                            sql: "SELECT 3\nFROM items\nLIMIT 5;\n".into(),
+                        },
+                        permissions,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        };
+        let before = "-- café\nSELECT 2\nFROM items\nLIMIT 1;\nSELECT 4;";
+        let statement = "SELECT 2\nFROM items\nLIMIT 1";
+        let start = before.find(statement).unwrap();
+        let prepare = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.replace_all(before, window, cx);
+                    editor.set_selected_range(start..start + statement.len(), cx);
+                })
+            })
+            .unwrap();
+        };
+        prepare(cx);
+        assert!(run(cx, statement, false).await.is_err());
+        assert!(run(cx, "stale", true).await.is_err());
+        assert_eq!(run(cx, statement, true).await.unwrap()["applied"], false);
+        cx.run_until_parked();
+        assert_eq!(query.read_with(cx, |q, cx| q.text(cx)), before);
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| editor.replace_all("SELECT 7", window, cx));
+            panel.update(cx, |panel, cx| panel.test_review(window, cx, false));
+        })
+        .unwrap();
+        assert_eq!(query.read_with(cx, |q, cx| q.text(cx)), "SELECT 7");
+        prepare(cx);
+        assert!(run(cx, statement, true).await.is_ok());
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.test_review(window, cx, true))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            query.read_with(cx, |q, cx| q.text(cx)),
+            before.replace("SELECT 2", "SELECT 3")
+        );
+        cx.simulate_keystrokes(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(query.read_with(cx, |q, cx| q.text(cx)), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
