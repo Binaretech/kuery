@@ -4453,7 +4453,7 @@ dependencies = [
 
 [[package]]
 name = "kuery"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -4494,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arrow-array",
  "async-channel",
@@ -4509,7 +4509,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-files"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4524,7 +4524,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-mongo"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-mssql"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "futures",
@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-mysql"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "futures",
@@ -4563,7 +4563,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-pg"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4579,7 +4579,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-redis"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "kuery-core",
  "redis",
@@ -4590,7 +4590,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-sqlite"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "futures",
@@ -4600,7 +4600,7 @@ dependencies = [
 
 [[package]]
 name = "kuery-update"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "minisign",
  "minisign-verify",

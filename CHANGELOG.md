@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/Binaretech/kuery/compare/v0.7.0...v0.8.0) - 2026-12-13
+
+### Added
+
+- *(app)* inspect tables, compare schemas and review migration drafts with MCP
+- *(app)* ask agents about SQL, errors, plans and selected rows from the editor
+- *(app)* attach SQL context, review edits and follow ACP agent activity
+- *(app)* choose ACP models, resume chats and control access to SQL tools
+- *(app)* chat with ACP agents and use Kuery’s SQL tools over MCP
+- watch and stop running MongoDB operations
+- query MongoDB with read-only SQL and see the native query it runs
+- show MongoDB schemas, indexes and query plans
+- edit, insert and delete MongoDB documents with review
+- write to MongoDB from the console with review and audit
+- query MongoDB in a console with completion
+- connect to MongoDB and browse its databases and collections
+
+### Changed
+
+- *(mongo)* keep one check for database names and plain names
+
+### Fixed
+
+- *(mongo)* refuse SQL numbers too large for a Double
+- *(mongo)* keep a script's transaction when a read in it stops early
+- *(mongo)* refuse a pasted connection string whose password holds a bare ?
+
 ## [0.7.0](https://github.com/Binaretech/kuery/compare/v0.6.0...v0.7.0) - 2026-11-26
 
 ### Added
