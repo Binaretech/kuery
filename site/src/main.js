@@ -66,23 +66,6 @@
     return out;
   }
 
-  // Opening the unbuilt page skips the release substitutions and asset copy.
-  if (location.protocol === 'file:' && $('.meta').textContent.startsWith('%')) {
-    $$('.shot').forEach(link => {
-      link.href = '../docs/screenshots/' + link.getAttribute('href').split('/').pop();
-    });
-    $('#people')?.remove();
-    $('.meta').firstChild.textContent = 'Available for ';
-    $('.dlg-h span').textContent = 'Latest release';
-    const intro = $('.cta-l p');
-    intro.textContent = intro.textContent.replace(/ %[^%]+%/, '');
-    $$('.dfile').forEach(el => { el.hidden = true; });
-    $$('#download a[href*="%"]').forEach(link => {
-      link.href = 'https://github.com/Binaretech/kuery/releases/latest';
-      if (link.classList.contains('d-btn')) link.textContent = 'View latest release';
-    });
-  }
-
   // Older webviews can play the entrance once without a continuous scroll handler.
   if (!CSS.supports('animation-timeline: view()') && !reduced.matches && 'IntersectionObserver' in window) {
     const entrances = new IntersectionObserver(entries => {

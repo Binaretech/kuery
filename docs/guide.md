@@ -2,7 +2,10 @@
 
 [← Back to the README](../README.md)
 
-Detailed workflows, file-reader behavior, connection configuration and development notes.
+Start with [your first SQL query](quickstart.md) or browse the
+[documentation by topic](https://binaretech.github.io/kuery/docs/).
+This guide follows the current source tree. Some features may be newer than
+the latest release.
 
 ## Layout
 
@@ -189,6 +192,8 @@ actions, and before a script that writes runs, a review dialog lists its
 statements, flags the risky ones, and fills in the rows each one would
 change when you click Preview Impact.
 
+### Inspect cell values
+
 Result grids (query, File SQL and data file tabs) select cells and columns.
 Selecting one shows a bar under the grid with the column's kind, its values
 and NULLs and, for numbers, their sum, average, minimum and maximum over every
@@ -238,6 +243,11 @@ window asks whether it takes over that window (after confirming if tabs have
 unsaved changes) or gets a new one; a project that is already open is just
 brought to the front.
 
+See the [project settings reference](configuration.md#project-settings) for
+connection fields, driver IDs, ports, SSH and MongoDB options.
+
+### Recent projects
+
 Recent projects are listed in the welcome window (where each can be removed
 from the list or revealed in the file manager, and missing folders are marked),
 under File › Open Recent, in the project switcher on the title bar (click the
@@ -248,7 +258,7 @@ directory.
 Connections are added and edited from the sidebar (`+` and the pencil next to
 each one) in a dialog, with "Test Connection" before saving. Passwords go to the system
 keychain (Keychain on macOS, Credential Manager on Windows, Secret Service on
-Linux) under the connection's id, never into `project.toml`. A connection's
+Linux) under the connection's ID and destination, never into `project.toml`. A connection's
 `environment` (development, staging or production) is detected from the host
 if not set; production connections open read-only (the session also sets
 `default_transaction_read_only`) and the explorer offers no row editing.
@@ -290,6 +300,8 @@ connection stores the driver's id (`driver = "redis"` in `project.toml`;
 connections without one are Postgres), and the rest of the form follows the
 driver: its default port, what its database and user fields mean and whether
 they are required, and how it asks about TLS.
+
+### Driver architecture
 
 A SQL driver is an adapter: everything that differs between databases,
 and nothing else. Everything that must work the same lives once, in core:
@@ -340,6 +352,22 @@ sidebar and tabs. [MongoDB](#mongodb) is the document family: a
 `DocumentAdapter` (`kuery_core::document`) driven by a `DocumentSession`
 that owns its rules the same way, so a second document database is a crate
 and one line in `drivers.rs`, checked by `kuery_core::document::conformance`.
+
+### PostgreSQL
+
+Choose **PostgreSQL** in **New Connection…**. You can also find the driver by
+searching for `pg` or `psql`. Enter the host, port (5432 by default), database
+and user. Choose the [TLS mode](#tls) required by your server and use
+**Test Connection** before saving.
+
+Open a query tab on the connection and check where the session landed.
+
+```sql
+SELECT current_database(), current_user;
+```
+
+To inspect a slow query, start with the estimated [query plan](#query-plans).
+For active sessions and locks, open [Server Activity](#server-activity).
 
 ### MySQL and MariaDB
 
@@ -757,13 +785,16 @@ Each query tab has three modes, chosen in the toolbar's Read / Write / Full
 control or from the command palette ("Read-only Mode", "Write Mode (Transactional)", "Full Write
 Mode"):
 
-- **Read-only** (the default): nothing can change, as described above.
+- **Read-only** (the default) restricts queries to reads. See the
+  [SQL Server limitations](#sql-server) before relying on this mode.
 - **Write**: changes stay in a transaction until you commit them (below).
 - **Full write**: each script is applied as soon as it finishes, all of it or
   nothing (PostgreSQL runs a multi-statement script as one implicit
   transaction), with no Roll Back. A single statement may be one that cannot
   run in a transaction block, such as `VACUUM`. Switching to it with a
   transaction open asks to commit or roll back first.
+
+### Transactions and review
 
 In both write modes:
 
@@ -835,6 +866,8 @@ selection or the whole script (one clause per line, keyword case and function
 bodies left as written; undo brings the old text back). Command shortcuts are also bound
 inside text fields, so a field's own keys never shadow them.
 
+### Completions and results
+
 The editor completes as you type: keywords (in the case you type them), tables
 and views after `FROM`, `JOIN`, `UPDATE` and `INTO` (those outside the
 `search_path` schema-qualified), and columns of the tables the statement reads,
@@ -847,6 +880,8 @@ drag (double-click it to reset). The panel has a Results tab with the grid, a
 Profile tab, a Plan tab and an Output tab that logs each run (SQL, rows and
 time, or the error); it collapses to its tab strip with `secondary-j`, its
 button or a double-click on the strip, and running a query brings it back.
+
+### Query plans
 
 Plan shows how PostgreSQL runs the statement under the cursor (or the
 selection), made readable:
@@ -890,6 +925,8 @@ on each table (or estimated cost, when either plan is an estimate), and the
 insights that went away, appeared or are still there. Steps are paired by
 table, index and step type, from the strictest match to the loosest.
 Clicking a changed step shows it in the plan.
+
+### Profiling results
 
 Profile opens on a table of every column: its share of NULLs, its distinct
 values, what it holds (the median and range of numbers, the most frequent of
@@ -969,6 +1006,8 @@ cells then align right in the grid); otherwise they are inferred from the
 first thousand values, and the result says so. Everything runs in the
 background over the rows the grid holds.
 
+### Export, history and saved queries
+
 The download icon in the panel (or `secondary-shift-e`, the palette or the editor's
 menu) saves the results to a file: the extension picks CSV (RFC 4180), TSV
 (tabs and line breaks escaped) or JSON (an array of objects; values as text,
@@ -1011,6 +1050,8 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    it in the editor. **Disconnect** stops the agent, even if it is waiting
    for a response. Connecting again starts a fresh conversation.
 
+### Agent commands
+
 Use the command for the agent or adapter installed on your machine.
 
 | Agent | ACP command | Kuery tools |
@@ -1025,8 +1066,10 @@ runs locally with your OS permissions. It can access files independently,
 send data to a provider and retain its own history. Kuery keeps the chat in
 memory for this window.
 
+### Default agent
+
 To prefill the command across projects, add this optional section to
-`settings.toml` in the [user config directory](#commands-and-shortcuts).
+`settings.toml` in the [user config directory](configuration.md#file-locations).
 Opening a project never launches the command.
 
 ```toml
@@ -1078,9 +1121,10 @@ The command palette (`secondary-k` or `secondary-shift-p`) searches them, plus
 the tables of the open connections and the recent projects, and runs the same
 action a shortcut would.
 
-Shortcuts can be changed in `keymap.toml` in the user config directory
-(`~/Library/Application Support/kuery` on macOS, `~/.config/kuery` on
-Linux, `%APPDATA%\kuery` on Windows; `KUERY_KEYMAP` overrides the path).
+### Customize the keymap
+
+Change shortcuts in `keymap.toml` in the [user config directory](configuration.md#file-locations).
+`KUERY_KEYMAP` overrides the file path.
 "Open Keymap File" creates it with every command listed, and "Reload Keymap"
 applies changes without restarting:
 

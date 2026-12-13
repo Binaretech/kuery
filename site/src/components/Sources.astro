@@ -1,0 +1,132 @@
+---
+const labels = { file: 'File', db: 'Database', kv: 'Key-value', doc: 'Document' };
+const sources = [
+  {
+    name: 'CSV / TSV',
+    features: ['Inferred schema', 'Polars SQL', 'Comma, semicolon, tab'],
+    kind: 'file',
+    description: [
+      'Header and NULL options, preview limits up to 100,000 rows, and a clear marker for preview versus complete file.',
+      'Queries read the whole file; the grid shows up to 10,000 output rows.',
+    ],
+  },
+  {
+    name: 'JSON / JSONL',
+    features: ['Object records', 'Polars SQL', 'Up to 32 MiB'],
+    kind: 'file',
+    description: [
+      'JSON is an array of objects; JSONL and NDJSON hold one object per nonblank line.',
+      'Schema conflicts raise an error instead of silently dropping values.',
+    ],
+  },
+  {
+    name: 'Parquet',
+    features: ['Native schema', 'Polars SQL', 'Lazy scans'],
+    kind: 'file',
+    description: [
+      'Keeps native schema metadata; nested and binary values get readable representations.',
+      'Join it with a CSV or a JSON file in the same File SQL tab.',
+    ],
+  },
+  {
+    name: 'PostgreSQL',
+    features: ['Schemas to enums', 'SQL editor', 'TLS and SSH'],
+    kind: 'db',
+    description: [
+      'Streaming results, cancellation, timeouts and plans with timing, row-estimate comparisons and insights.',
+      'Routines, triggers, enums and definitions sit in the explorer beside your files.',
+    ],
+  },
+  {
+    name: 'MySQL / MariaDB',
+    features: ['Databases as schemas', 'SQL editor', 'TLS and SSH'],
+    kind: 'db',
+    description: [
+      'Tables, views and routines, with explicit write modes when you need them.',
+      'DDL that commits implicitly is refused wherever rollback is promised.',
+    ],
+  },
+  {
+    name: 'SQL Server',
+    features: ['Schemas, routines', 'GO batches', 'Query plans'],
+    kind: 'db',
+    description: [
+      'Databases, schemas, tables, views and routines, plus query plans and server activity.',
+      'SQL Server logins, with a documented read-only guarantee.',
+    ],
+  },
+  {
+    name: 'SQLite',
+    features: ['Local file', 'Query-only reads', 'Existing files only'],
+    kind: 'db',
+    description: [
+      'Opens existing database files; a missing path never creates an empty database.',
+      'Explicit write modes when you decide to change something.',
+    ],
+  },
+  {
+    name: 'Redis',
+    features: ['Keys via SCAN', 'Command console', 'Streams'],
+    kind: 'kv',
+    description: [
+      'Strings, JSON, hashes, lists, sets, sorted sets and streams, each in its own inspector.',
+      'Read-only by default; writes apply at once and have no rollback.',
+    ],
+  },
+  {
+    name: 'MongoDB',
+    features: ['Collections, indexes', 'mongosh and SQL', 'Atlas, DocumentDB'],
+    kind: 'doc',
+    description: [
+      'Documents a page at a time with a filter bar, sampled schemas, plans, typed edits and running operations.',
+      'A mongosh console that never evaluates JavaScript, and read-only SQL shown as the aggregate it runs.',
+    ],
+  },
+] as const;
+const files = sources.filter((s) => s.kind === 'file').length;
+---
+
+<section class="sec" id="sources">
+  <noscript>
+    <style is:inline>
+      #sources .brow {
+        height: auto;
+        padding-bottom: 22px;
+      }
+      #sources .bd {
+        display: flex;
+      }
+    </style>
+  </noscript>
+  <div class="wrap g12 sec-head">
+    <h2 class="h2">Supported data sources</h2>
+    <div class="source-counts" data-moment="counter-rolls">
+      <span>
+        <strong data-count>{sources.length - files}</strong> database engines
+      </span>
+      <span>
+        <strong data-count>{files}</strong> file families
+      </span>
+    </div>
+  </div>
+  <div class="board" data-ui>
+    {sources.map(({ name, features, kind, description }) => (
+      <button
+        class:list={['brow', { open: name === 'PostgreSQL' }]}
+        type="button"
+        aria-expanded={name === 'PostgreSQL'}
+      >
+        <span class="bn">{name}</span>
+        {features.map((feature, i) => (
+          <span class={`bf b${i + 1}`}>{feature}</span>
+        ))}
+        <span class={`bs ${kind}`}>{labels[kind]}</span>
+        <span class="bd">
+          {description.map((text) => (
+            <span>{text}</span>
+          ))}
+        </span>
+      </button>
+    ))}
+  </div>
+</section>

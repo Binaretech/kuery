@@ -1,0 +1,40 @@
+---
+import Screenshot from './Screenshot.astro';
+const steps = [
+  {
+    title: 'Browse a database',
+    body: 'Open a project folder and pick a table in the explorer. Filter and sort on the server, or inspect the keys and indexes.',
+    file: 'database-browser.jpg',
+  },
+  {
+    title: 'Open a local file',
+    body: 'Open a CSV, JSON or Parquet file alongside your tables. Check the column types and see whether the grid shows a preview or the complete file.',
+    file: 'file-data.jpg',
+  },
+  {
+    title: 'Check the data quality',
+    body: 'Profile flags missing values, outliers and correlations. Here, 57% of orders have no discount value. Select a column to inspect its distribution.',
+    file: 'profile-overview.jpg',
+  },
+] as const;
+---
+
+<section class="sec" id="workflow" data-moment="pinned-chapters">
+  <div class="wrap mo-pc__grid">
+    <div class="mo-pc__text">
+      <h2 class="h2">Tables, files and profiles</h2>
+      <ol class="mo-pc__steps">
+        {steps.map(({ title, body, file }) => (
+          <li class="mo-pc__step">
+            <h3>{title}</h3>
+            <p>{body}</p>
+            <figure class="mo-pc__visual">
+              <Screenshot file={file} />
+            </figure>
+          </li>
+        ))}
+      </ol>
+    </div>
+    <div class="mo-pc__visuals"></div>
+  </div>
+</section>

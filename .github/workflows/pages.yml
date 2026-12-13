@@ -8,8 +8,9 @@ on:
     branches: [main]
     paths:
       - site/**
+      - README.md
+      - docs/*.md
       - docs/screenshots/**
-      - crates/app/assets/branding/kuery.png
       - .github/scripts/build-site.sh
       - .github/workflows/pages.yml
   release:
@@ -33,7 +34,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Assemble
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        run: npm ci --prefix site
+
+      - name: Build static site with Astro
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/build-site.sh _site

@@ -1,0 +1,102 @@
+<section class="sec wrap g12 demo" id="demo">
+  <div class="demo-intro">
+    <h2 class="h2">Try a SQL query</h2>
+    <p class="muted">
+      Choose a sample query and press <strong>Run</strong> to see the example results. This demo uses
+      simulated data.
+    </p>
+  </div>
+  <noscript>
+    Enable JavaScript for the interactive demo or{' '}
+    <a href={import.meta.env.BASE_URL + 'assets/screenshots/file-sql.jpg'}>open the File SQL screenshot</a>.
+  </noscript>
+  <div class="frag" hidden data-ui>
+    <div class="f-tabs" role="tablist" aria-label="Example sources">
+      <button class="f-tab on" type="button" role="tab" aria-selected="true" data-src="0">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m8 7-5 5 5 5" />
+          <path d="m16 7 5 5-5 5" />
+        </svg>
+        File SQL
+      </button>
+      <button class="f-tab" type="button" role="tab" aria-selected="false" data-src="1">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m8 7-5 5 5 5" />
+          <path d="m16 7 5 5-5 5" />
+        </svg>
+        local-dev · PostgreSQL
+      </button>
+      <button class="f-tab" type="button" role="tab" aria-selected="false" data-src="2">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m8 7-5 5 5 5" />
+          <path d="m16 7 5 5-5 5" />
+        </svg>
+        events.parquet
+      </button>
+      <span class="f-plus" aria-hidden="true">
+        +
+      </span>
+    </div>
+    <div class="f-bar">
+      <button class="f-run" type="button" data-run>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M7 4v16l13-8z" />
+        </svg>
+        Run <span class="f-k">⌘↵</span>
+      </button>
+      <button class="f-ghost" type="button" data-cancel disabled>
+        Cancel
+      </button>
+      <button class="f-ghost" type="button" data-format>
+        Format
+      </button>
+      <span class="f-eng">
+        <span class="dot"></span>
+        <span data-engine>Polars SQL · read only</span>
+      </span>
+    </div>
+    <div class="f-ed">
+      <pre class="f-gut" aria-hidden="true" data-gutter></pre>
+      <pre class="f-code" aria-label="SQL statement" data-code></pre>
+    </div>
+    <div class="f-rh">
+      <span class="f-rt on">Results</span>
+      <span class="f-rt">Profile</span>
+      <span class="f-st" data-status></span>
+    </div>
+    <div class="results" tabindex="0" role="region" aria-label="Sample results">
+      <div class="f-row f-head" data-head></div>
+      <div data-out aria-live="polite"></div>
+    </div>
+  </div>
+</section>

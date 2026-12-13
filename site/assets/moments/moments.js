@@ -1,48 +1,11 @@
-/*
-  moments.js - the loader for the page's one or two creative moments (taste-skill, references/moments.md).
-
-    <section data-moment="pinned-chapters" data-moment-opts='{"hold": 2.4}'>…</section>
-
-    in system.js:   const m = await import(new URL('moments/moments.js', HERE).href); await m.ready;
-    on its own:     <script type="module" src="assets/moments/moments.js"></script>
-
-  It finds every [data-moment], links <id>/moment.css, imports <id>/moment.js and calls its default
-  export mount(root, opts, lib) -> { destroy }. The page keeps scrolling natively; every moment shows
-  its finished state under prefers-reduced-motion, without script, and when its module fails.
-
-  Mounting is idempotent: an element mounts once however many times mount() or mountAll() is called
-  (the mount promise is kept on the element as __momentP, before any await), mountAll(document) is
-  one cached promise, and `ready` is that promise: it resolves with the mounted elements. Importing
-  this module starts mountAll(document) on its own unless window.__momentsManual is set first.
-
-  Marks on <html>: .mo-js as soon as this runs (a moment's CSS may hide what it will reveal only under
-  .mo-js, and .mo-safe arrives 2.5 s later as a fallback that shows everything); data-moments-ready="n"
-  when every moment is mounted (shoot scripts wait for it); data-moments-over="n" when a page holds
-  more than two, and data-moments-repeat when an id is used twice (both are faults: one or two a page,
-  an id once). A moment whose module fails gets data-moment-failed and the class mo-safe on its own
-  element (its CSS shows the finished state at once). The 2.5 s timer and .mo-js can also be set
-  earlier by one line in <head>, with modulepreload links for this file, lib.js and the dealt moment:
-    <script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
-    <link rel="modulepreload" href="assets/moments/moments.js"><link rel="modulepreload" href="assets/moments/lib.js">
-*/
+// Astro bundles these modules and their styles at build time. Keep the
+// original mount lifecycle for reduced motion and responsive layout changes.
 import * as lib from './lib.js';
+import * as counterRolls from './counter-rolls/moment.js';
+import * as pinnedChapters from './pinned-chapters/moment.js';
 
-const BASE = new URL('./', import.meta.url);
+const moments = { 'counter-rolls': counterRolls, 'pinned-chapters': pinnedChapters };
 const html = document.documentElement;
-const linked = new Map();
-function css(href) {
-  if (!linked.has(href)) {
-    const done = [...document.querySelectorAll('link[rel="stylesheet"]')].some(l => l.href === href);
-    linked.set(href, done ? Promise.resolve() : new Promise(res => {
-      const l = document.createElement('link');
-      l.rel = 'stylesheet';
-      l.href = href;
-      l.onload = l.onerror = () => res();
-      document.head.appendChild(l);
-    }));
-  }
-  return linked.get(href);
-}
 
 export function mount(el) {
   if (el.__momentP) return el.__momentP;
@@ -52,7 +15,7 @@ export function mount(el) {
     let opts = {};
     try { opts = JSON.parse(el.dataset.momentOpts || '{}'); } catch { console.warn(`moments: bad data-moment-opts on ${id}`); }
     const card = lib.inCard(el);
-    const [, mod] = await Promise.all([css(new URL(`${id}/moment.css`, BASE).href), import(new URL(`${id}/moment.js`, BASE).href)]);
+    const mod = moments[id];
     // a moment light enough for a phone says so in its module (export const phone = true: one picture
     // or one line of words, transform, filter or colour, nothing pinned that a phone cannot hold): it runs
     // there too, and only reduced motion and a card keep it still. Every other moment is still on a phone

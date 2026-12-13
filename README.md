@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://binaretech.github.io/kuery/">Website</a> ·
+  <a href="https://binaretech.github.io/kuery/docs/">Documentation</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#getting-started">Getting started</a> ·
@@ -124,6 +125,10 @@ SQL features and functions are not interchangeable across engines.
 
 ## Getting started
 
+[Run your first SQL query](docs/quickstart.md) with a six-row CSV and check the results without a database.
+See the [configuration reference](docs/configuration.md) for app preferences,
+keyboard shortcuts and project connection settings.
+
 ### Install a release
 
 Download the build for your platform from the
@@ -139,7 +144,7 @@ Download the build for your platform from the
 Each release lists the archives' SHA-256 checksums in `SHA256SUMS`. Once
 installed, Kuery updates itself: it only installs archives whose checksum and
 minisign signature match the release's `latest.json`. The automatic check can
-also be turned off in `settings.toml` in the user config directory:
+also be turned off in [the `settings.toml` file](docs/configuration.md#app-preferences).
 
 ```toml
 [updates]
@@ -288,6 +293,7 @@ modifier used by Kuery's keymap.
 | Save a database SQL query | ⌘S | Ctrl+S |
 | Close tab | ⌘W | Ctrl+W |
 | Toggle sidebar | ⌘B | Ctrl+B |
+| Toggle agent chat | ⌘⇧A | Ctrl+Shift+A |
 
 Shortcuts are configurable in `keymap.toml`. Open it from the command palette
 with **Open Keymap File**, then apply edits with **Reload Keymap**.
@@ -402,21 +408,39 @@ approve pull requests" (Settings → Actions → General).
 
 ### Website
 
-The [website](https://binaretech.github.io/kuery/) is plain HTML, CSS and
-JavaScript in [`site/`](site). The [Pages workflow](.github/workflows/pages.yml)
-assembles it with [`build-site.sh`](.github/scripts/build-site.sh), which adds
-the screenshots from `docs/screenshots` and the app icon, and fills in the
-latest release's version and download links; it refuses to publish links to
-files the release does not have. The site deploys on every push to `main` that
-touches it, and the release workflow redeploys it after publishing a release.
-To preview it locally, build it with a tag and serve the output:
+The [website](https://binaretech.github.io/kuery/) is a static Astro project
+in [`site/`](site). With Node.js 24 and npm installed, run these commands
+from the repository root for local development.
 
 ```bash
-.github/scripts/build-site.sh /tmp/kuery-site/kuery v0.3.0
+npm ci --prefix site
+npm run dev --prefix site
+```
+
+Open `http://localhost:4321/kuery/`. Local development links to the latest
+release on GitHub. To preview a specific tag offline, run the following
+commands and open `http://localhost:8000/kuery/`.
+
+```bash
+.github/scripts/build-site.sh /tmp/kuery-site/kuery v0.7.0
 python3 -m http.server 8000 --directory /tmp/kuery-site
 ```
 
-Then open `http://localhost:8000/kuery/`.
+The [Pages workflow](.github/workflows/pages.yml) runs
+[`build-site.sh`](.github/scripts/build-site.sh) without a tag. It fetches the
+latest release and contributors from GitHub. Astro validates the download
+filenames, renders the page and copies full-size images from `docs/screenshots`
+into the static output. Only `_site/` is deployed. Changes to the site on
+`main` and new releases trigger deployment. A weekly build refreshes the
+contributors list.
+
+The [documentation](https://binaretech.github.io/kuery/docs/) uses
+[`docs/quickstart.md`](docs/quickstart.md), [`docs/guide.md`](docs/guide.md),
+[`docs/configuration.md`](docs/configuration.md),
+[`docs/sql-for-documents.md`](docs/sql-for-documents.md) and sections of this
+README. Edit the Markdown at its source. When adding or renaming guide
+headings, update the chapter list in [`site/src/docs.ts`](site/src/docs.ts).
+Astro builds the pages and search index together.
 
 ### Reporting bugs
 
