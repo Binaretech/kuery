@@ -256,20 +256,29 @@ impl FileQueryTab {
     pub fn status(&self) -> &str {
         &self.status
     }
+    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
+        (!self.running
+            && self.error.is_none()
+            && !self.table.read(cx).delegate().shown().columns().is_empty())
+        .then(|| self.table.read(cx).delegate().shown().clone())
+    }
+    pub(crate) fn sql_to_run(&self, cx: &App) -> String {
+        let editor = self.editor.read(cx);
+        let selected = editor.selected_text().to_string();
+        if !selected.trim().is_empty() {
+            return selected;
+        }
+        let text = editor.text().to_string();
+        script::statement_at(&text, editor.cursor())
+            .map(|r| text[r].to_owned())
+            .unwrap_or(text)
+    }
+
     fn run(&mut self, _: &RunQuery, _: &mut Window, cx: &mut Context<Self>) {
         if self.running {
             return;
         }
-        let editor = self.editor.read(cx);
-        let selected = editor.selected_text().to_string();
-        let text = editor.text().to_string();
-        let sql = if !selected.trim().is_empty() {
-            selected
-        } else {
-            script::statement_at(&text, editor.cursor())
-                .map(|r| text[r].to_owned())
-                .unwrap_or(text)
-        };
+        let sql = self.sql_to_run(cx);
         if sql.trim().is_empty() {
             return;
         }

@@ -218,6 +218,11 @@ impl Db {
         self.session.access() == Access::ReadWrite
     }
 
+    /// A reconnect under the same name invalidates a pending approval.
+    pub fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.writes_allowed, &other.writes_allowed)
+    }
+
     /// Whether writes of this kind can run without allowing them first. Full
     /// writes need writes allowed too.
     pub fn allows(&self, kind: WriteKind) -> bool {

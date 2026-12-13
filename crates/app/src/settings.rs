@@ -25,6 +25,14 @@ struct File {
     sidebar: Sidebar,
     #[serde(default)]
     updates: Updates,
+    #[serde(default)]
+    acp: Acp,
+}
+
+#[derive(Default, Deserialize)]
+struct Acp {
+    #[serde(default)]
+    command: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -76,6 +84,12 @@ pub fn set_check_updates_automatically(on: bool) -> std::io::Result<()> {
 
 fn path() -> PathBuf {
     crate::paths::config_dir().join("settings.toml")
+}
+
+/// Only a user preference can prefill an executable. Never take it from a
+/// project that someone else may have authored.
+pub fn agent_command() -> String {
+    read(&path()).acp.command
 }
 
 fn sidebar_width_in(path: &Path) -> f32 {
@@ -144,6 +158,16 @@ mod tests {
                 crate::project::new_id()
             ))
             .join("settings.toml")
+    }
+
+    #[test]
+    fn acp_command_is_optional_and_survives_a_sidebar_change() {
+        let file = temp_file("acp");
+        assert!(read(&file).acp.command.is_empty());
+        set_in(&file, "acp", "command", "opencode acp".into()).unwrap();
+        set_sidebar_width_in(&file, 312.).unwrap();
+        assert_eq!(read(&file).acp.command, "opencode acp");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]

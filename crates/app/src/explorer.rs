@@ -2179,6 +2179,18 @@ mod tests {
     use crate::connection::{Environment, RedisDb};
     use crate::project::Project;
 
+    impl Explorer {
+        pub(crate) fn add_test_database(&mut self, db: Db) {
+            self.connections.push(ConnectionNode {
+                spec: spec(&db.name, "sqlite", 0),
+                state: ConnectionState::Ready {
+                    db,
+                    catalog: CatalogState::Loading,
+                },
+            });
+        }
+    }
+
     fn spec(id: &str, driver: &str, port: u16) -> ConnectionSpec {
         ConnectionSpec {
             id: id.into(),

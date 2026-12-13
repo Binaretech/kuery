@@ -457,7 +457,7 @@ impl QueryTab {
     /// The selection if there is one; otherwise the statement under the
     /// cursor, or the whole text when it holds a single statement (or cannot
     /// be split).
-    fn sql_to_run(&self, cx: &App) -> String {
+    pub(crate) fn sql_to_run(&self, cx: &App) -> String {
         let editor = self.editor.read(cx);
         let selected = editor.selected_text().to_string();
         if !selected.trim().is_empty() {
@@ -648,6 +648,36 @@ impl QueryTab {
     /// away, depending on the write mode; otherwise read-only (on the write
     /// connection when write mode is on, so it sees uncommitted changes).
     fn execute(&mut self, sql: String, writes: bool, cx: &mut Context<Self>) {
+        self.execute_reporting(sql, writes, None, cx);
+    }
+
+    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
+        matches!(self.run, RunState::Done { .. })
+            .then(|| self.table.read(cx).delegate().shown().clone())
+    }
+
+    /// Only for a fresh tab after explicit confirmation in the project window.
+    /// The query tab owns the write, its audit entry, and its uncommitted state
+    /// even when the agent disconnects before it finishes.
+    pub(crate) fn run_approved_write(
+        &mut self,
+        session: Session,
+        cx: &mut Context<Self>,
+    ) -> futures::channel::oneshot::Receiver<Result<u64, String>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.write = WriteState::On(WriteSession::new(session, WriteKind::Transactional));
+        self.watch_idle(cx);
+        self.execute_reporting(self.text(cx), true, Some(tx), cx);
+        rx
+    }
+
+    fn execute_reporting(
+        &mut self,
+        sql: String,
+        writes: bool,
+        mut report: Option<futures::channel::oneshot::Sender<Result<u64, String>>>,
+        cx: &mut Context<Self>,
+    ) {
         // A write goes on when its receiver is dropped (it sends no rows to
         // notice), and its outcome and audit record would be lost with it.
         if self.is_running() && self.run_writes {
@@ -694,7 +724,23 @@ impl QueryTab {
         self.run_task = Some(cx.spawn(async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this
-                    .update(cx, |this, cx| this.on_event(event, cx))
+                    .update(cx, |this, cx| {
+                        if report.is_some() {
+                            let outcome = match &event {
+                                Event::Finished(summary) => Some(Ok(summary.affected)),
+                                Event::Failed(_) => {
+                                    Some(Err("Write failed. Check the query tab in Kuery.".into()))
+                                }
+                                _ => None,
+                            };
+                            if let Some(outcome) = outcome
+                                && let Some(tx) = report.take()
+                            {
+                                let _ = tx.send(outcome);
+                            }
+                        }
+                        this.on_event(event, cx);
+                    })
                     .is_err()
                 {
                     break;

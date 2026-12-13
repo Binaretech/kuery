@@ -988,6 +988,88 @@ The repository is itself a project: `cargo run -p kuery -- .` opens it with
 connections to the dev Postgres (which trusts local connections, so no
 password is needed) and a couple of saved queries.
 
+## Agent chat (ACP)
+
+Open a project and choose **View → Toggle Agent Chat (ACP)** or press
+`Cmd+Shift+A` on macOS or `Ctrl+Shift+A` elsewhere. The command palette
+and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
+
+1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
+   agent that supports v1 over stdio. Enter its command and arguments, for
+   example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
+   Choose **Connect with Kuery tools** to give it access to this window or
+   **Chat only** to share just your messages and the project path. Enter in
+   the command field starts chat only. If Kuery cannot find the executable,
+   use its full path. Quote paths that contain spaces.
+2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
+   dialect and the text that **Run** would use to your editable draft.
+   Select the exact fragment you want to share first. With no selection,
+   review the draft carefully because the editor can fall back to the whole
+   script. Remove any sensitive values.
+3. Press Enter to send or Shift+Enter for a new line. **Stop** requests
+   cancellation. **Copy** copies the reply. Review any SQL before running
+   it in the editor. **Disconnect** stops the agent, even if it is waiting
+   for a response. Connecting again starts a fresh conversation.
+
+Use the command for the agent or adapter installed on your machine.
+
+| Agent | ACP command | Kuery tools |
+| --- | --- | --- |
+| [Codex adapter](https://github.com/zed-industries/codex-acp) | `codex-acp` | Supports client-provided MCP servers. |
+| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | `claude-agent-acp` | Supports client-provided MCP servers when allowed by organizational settings. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | `agy acp` | Check the MCP indicator in Kuery. ACP chat can work even if the agent ignores client-provided servers. |
+| [OpenCode](https://opencode.ai/docs/cli/acp/) | `opencode acp` | Supports client-provided MCP servers. |
+
+Kuery passes the project directory to the agent when connecting. The agent
+runs locally with your OS permissions. It can access files independently,
+send data to a provider and retain its own history. Kuery keeps the chat in
+memory for this window.
+
+To prefill the command across projects, add this optional section to
+`settings.toml` in the [user config directory](#commands-and-shortcuts).
+Opening a project never launches the command.
+
+```toml
+[acp]
+command = "opencode acp"
+```
+
+### Kuery tools (MCP)
+
+**Connect with Kuery tools** registers a session-specific stdio server in
+the [ACP session](https://agentclientprotocol.com/protocol/v1/session-setup).
+The agent must support MCP servers supplied by its client. Kuery starts a
+local relay with a temporary token. There is no server to install or port
+to configure. **MCP pending** changes to **MCP** when the agent connects
+to the server. The chat lists the tools requested for each message.
+**Disconnect** ends access. Hiding the panel keeps the
+conversation running.
+
+Open a SQL connection and try “List the tables on the active connection,
+describe the orders table and open a query to count orders by month.”
+
+| Tools | Scope |
+| --- | --- |
+| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | SQL connections already open in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
+| `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
+| `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
+| `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
+| `request_write` | Ask to run one INSERT, UPDATE or DELETE. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
+
+While answering a message, the agent can read **all open SQL connections**
+in the project, including production, without asking for each read. The
+editor and data may contain secrets. Use **Chat only** for sensitive
+projects. Query and grid samples include at most 100 rows and 128 columns,
+with a 64 KiB budget for column names and values. Check `truncated` before
+drawing conclusions from a sample.
+
+Some agents ask for permission before forwarding a tool call. **Allow Once**
+applies to that call. Kuery still asks separately before each write.
+Production also requires the usual session unlock. Approved writes run in
+a new **Agent write** tab. Only you can **Commit** or **Roll Back** there.
+Stopping the chat does not undo an approved operation. Check the tab for
+its outcome. Use the editor for scripts, schema changes and larger writes.
+
 ## Commands and shortcuts
 
 Every command lives in one registry (`crates/app/src/commands.rs`) with a

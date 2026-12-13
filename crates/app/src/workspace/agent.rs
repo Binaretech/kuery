@@ -1,0 +1,335 @@
+//! Resolve names through this window's explorer on every call. Never open a
+//! saved connection or serialize its settings for an agent.
+
+use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
+use crate::history::HistoryEntry;
+use crate::mcp::{Answer, Operation};
+use crate::write_mode::{self, Review};
+use gpui_kit::{AppContext as _, Context, PromptLevel, Task, Window};
+use kuery_core::catalog::TableRef;
+use kuery_core::result_set::ResultSet;
+use kuery_core::session::{Access, Event, QueryError, RunOptions};
+use serde_json::json;
+use sqlparser::ast::Statement;
+use sqlparser::parser::Parser;
+
+const MAX_ROWS: usize = 100;
+const MAX_BYTES: usize = 64 * 1024;
+const MAX_SQL: usize = 32 * 1024;
+
+impl WorkspaceView {
+    pub(crate) fn agent_operation(
+        &mut self,
+        operation: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Answer> {
+        self.dispatch_agent(operation, window, cx)
+            .unwrap_or_else(|message| Task::ready(Err(message)))
+    }
+
+    fn dispatch_agent(
+        &mut self,
+        operation: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        use Operation::*;
+        let explorer = self.explorer.read(cx);
+        let resolve = |connection: &str| {
+            explorer
+                .db_by_name(connection)
+                .ok_or_else(|| "Choose a connected SQL database from list_connections.".to_owned())
+        };
+        let value = match operation {
+            AgentPermission(detail) => {
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Allow this agent tool call once?",
+                    Some(&detail),
+                    &["Deny", "Allow Once"],
+                    cx,
+                );
+                return Ok(cx.spawn(async move |_, _| {
+                    if matches!(answer.await, Ok(1)) {
+                        Ok(json!({}))
+                    } else {
+                        Err("The user declined the tool call.".into())
+                    }
+                }));
+            }
+            ListConnections {} => {
+                let active = self.active_db(cx);
+                let connections: Vec<_> = explorer.open_connections().into_iter()
+                    .filter_map(|name| explorer.db_by_name(&name))
+                    .map(|db| json!({
+                        "connection": db.name.as_str(),
+                        "dialect": db.session.dialect().name,
+                        "environment": db.environment.name(),
+                        "active": active.as_ref().is_some_and(|current| db.same_session(current)),
+                    })).collect();
+                json!({"connections":connections})
+            }
+            ReadEditor {} => {
+                let (dialect, sql) = self
+                    .agent_sql(cx)
+                    .ok_or("Open an SQL editor in Kuery first.")?;
+                if sql.len() > MAX_SQL {
+                    return Err("Select a smaller SQL fragment in Kuery.".into());
+                }
+                json!({"dialect": dialect, "sql":sql, "connection":self.active_db(cx).map(|db| db.name.to_string())})
+            }
+            ReadResults {} => {
+                let set = match self.tabs.get(self.active) {
+                    Some(Tab::Query(tab)) => tab.read(cx).agent_results(cx),
+                    Some(Tab::FileQuery(tab)) => tab.read(cx).agent_results(cx),
+                    _ => None,
+                }
+                .ok_or("No completed SQL result in the active tab.")?;
+                return Ok(cx.background_spawn(async move { sample(&set) }));
+            }
+            ListSchemas { connection } => {
+                let db = resolve(&connection)?;
+                return Ok(cx.background_spawn(async move {
+                    let catalog = db.session.overview().await.map_err(database_error)?;
+                    Ok(json!({"schemas":catalog.schemas}))
+                }));
+            }
+            ListTables { connection, schema } => {
+                let db = resolve(&connection)?;
+                return Ok(cx.background_spawn(async move {
+                    let catalog = db.session.overview().await.map_err(database_error)?;
+                    let tables: Vec<_> = catalog.tables.iter().filter(|t| t.table.schema == schema)
+                        .map(|t| json!({"name":t.table.name,"kind":t.kind.label(),"estimated_rows":t.estimated_rows})).collect();
+                    Ok(json!({"schema":schema, "tables":tables}))
+                }));
+            }
+            DescribeTable {
+                connection,
+                schema,
+                table,
+            } => {
+                let db = resolve(&connection)?;
+                return Ok(cx.background_spawn(async move {
+                    let definition = db.session.definition(TableRef::new(schema, table)).await.map_err(database_error)?;
+                    let columns: Vec<_> = definition.columns.iter().map(|col| json!({
+                        "name":col.name, "type":col.data_type, "nullable":col.nullable,
+                        "primary_key":col.primary_key,
+                        "references":col.foreign_key.as_ref().map(|fk| json!({
+                            "schema":fk.table.schema, "table":fk.table.name, "column":fk.column
+                        })),
+                    })).collect();
+                    let indexes: Vec<_> = definition.indexes.iter().map(|idx| json!({
+                        "name":idx.name, "unique":idx.unique, "primary":idx.primary, "definition":idx.definition
+                    })).collect();
+                    Ok(json!({"columns":columns, "indexes":indexes}))
+                }));
+            }
+            OpenDiagram { connection, schema } => {
+                let db = resolve(&connection)?;
+                self.open_diagram(db, schema, window, cx);
+                json!({"opened":true})
+            }
+            OpenQuery { connection, sql } => {
+                check_size(&sql)?;
+                let db = resolve(&connection)?;
+                self.open_query(db, None, Some(sql), None, window, cx);
+                json!({"opened":true,"executed":false})
+            }
+            QuerySql { connection, sql } => {
+                check_size(&sql)?;
+                let db = resolve(&connection)?;
+                return Ok(cx.spawn(async move |this, cx| {
+                    let statement = sql.clone();
+                    let answer = cx
+                        .background_spawn(async move { read(&db, statement).await })
+                        .await;
+                    let outcome = match &answer {
+                        Ok(value) => format!(
+                            "MCP · {} rows shared",
+                            value["rows"].as_array().map_or(0, Vec::len)
+                        ),
+                        Err(message) => format!("MCP · {message}"),
+                    };
+                    let entry = HistoryEntry::now(&connection, &sql, outcome, answer.is_err());
+                    this.update(cx, |view, cx| {
+                        view.explorer
+                            .update(cx, |explorer, cx| explorer.record(entry, cx))
+                    })
+                    .ok();
+                    answer
+                }));
+            }
+            RequestWrite { connection, sql } => {
+                let db = resolve(&connection)?;
+                return self.request_agent_write(db, sql, window, cx);
+            }
+        };
+        Ok(Task::ready(Ok(value)))
+    }
+
+    fn request_agent_write(
+        &mut self,
+        db: Db,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        let warning = review_write(&db, &sql)?;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Run an agent write on {} ({})?", db.name, db.environment.label()),
+            Some(&format!("{}\n{warning}\n{sql}\n\nKuery will open a new transaction. Review the changes before you commit.", db.target)),
+            &["Cancel", "Run in Transaction"], cx,
+        );
+        Ok(cx.spawn_in(window, async move |this, cx| {
+            if !matches!(answer.await, Ok(1)) {
+                return Err("The user declined the write.".into());
+            }
+            let session = db.session.reopen(Access::ReadWrite).await
+                .map_err(|_| "Could not open the write session.".to_owned())?;
+            this.update_in(cx, |view, window, cx| {
+                let current = view.explorer.read(cx).db_by_name(&db.name);
+                if !current.is_some_and(|current| current.same_session(&db)) || !db.allows(WriteKind::Transactional) {
+                    return Err("Connection or write permissions changed. Request approval again.".to_owned());
+                }
+                let tab = view.new_query_tab(db, Some("Agent write".into()), Some(sql.clone()), None, window, cx);
+                let Tab::Query(query) = &tab else { unreachable!() };
+                if query.read(cx).text(cx) != sql {
+                    return Err("The editor changed the approved SQL. Nothing ran.".into());
+                }
+                let report = query.update(cx, |query, cx| query.run_approved_write(session, cx));
+                view.tabs.push(tab);
+                view.activate(view.tabs.len() - 1, window, cx);
+                Ok(report)
+            }).map_err(|_| "Project closed.")??.await
+                .map_err(|_| "Check the write outcome in Kuery.")?
+                .map(|affected| json!({"affected":affected, "committed":false, "next":"User must commit or roll back in Kuery."}))
+        }))
+    }
+}
+
+fn check_size(sql: &str) -> Result<(), String> {
+    if sql.trim().is_empty() || sql.len() > MAX_SQL || sql.contains('\0') {
+        return Err("Supply non-empty SQL up to 32 KiB without NUL characters.".into());
+    }
+    Ok(())
+}
+
+fn review_write(db: &Db, sql: &str) -> Result<String, String> {
+    check_size(sql)?;
+    if !db.allows(WriteKind::Transactional) {
+        return Err(
+            "The user must first allow transactional writes on this connection in Kuery.".into(),
+        );
+    }
+    // No DDL, transaction control, scripts or opaque commands. Restrict
+    // the size and bidirectional controls so the entire approval is readable.
+    if sql.len() > 2000
+        || sql.lines().count() > 30
+        || sql.contains([
+            '\u{202a}', '\u{202b}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
+        ])
+    {
+        return Err("Open this SQL in a query tab for manual review.".into());
+    }
+    let dialect = db.session.dialect();
+    let statements =
+        Parser::parse_sql(&*dialect.parser(), sql).map_err(|_| "Cannot parse the write.")?;
+    if !matches!(
+        statements.as_slice(),
+        [Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)]
+    ) {
+        return Err("Request one INSERT, UPDATE or DELETE.".into());
+    }
+    match write_mode::review(dialect, sql, db.environment, WriteKind::Transactional) {
+        Review::Refuse(message) => Err(message),
+        Review::Run { writes: false } => Err("Use query_sql for reads.".into()),
+        Review::Run { writes: true } => Ok(String::new()),
+        Review::Confirm(review) if review.warning.is_some() => {
+            Err("Kuery cannot analyze this write. Review it in the SQL editor.".into())
+        }
+        Review::Confirm(review) => Ok(review
+            .rows
+            .into_iter()
+            .filter_map(|row| match row.check {
+                write_mode::Check::Risky(reason) => Some(reason),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+// Connection and driver errors may contain addresses, paths or credentials.
+fn database_error(error: QueryError) -> String {
+    match error {
+        QueryError::Rejected(reason) => reason.to_string(),
+        QueryError::Cancelled => "Query cancelled.".into(),
+        QueryError::Database { code, .. } => {
+            format!("Database rejected the operation ({code}). Check SQL in Kuery.")
+        }
+        _ => "Database operation failed. Check the connection in Kuery.".into(),
+    }
+}
+
+async fn read(db: &Db, sql: String) -> Answer {
+    let dialect = db.session.dialect();
+    let statements =
+        Parser::parse_sql(&*dialect.parser(), &sql).map_err(|_| "Cannot parse the query.")?;
+    if !matches!(statements.as_slice(), [Statement::Query(_)]) {
+        return Err("Only a single SELECT or WITH query is allowed.".into());
+    }
+    // The driver's own read-only checks still apply, including side effects
+    // inside SELECT. Drop the stream after the first extra row.
+    let events = db.session.run_read_only(
+        sql,
+        RunOptions {
+            first_batch_rows: MAX_ROWS + 1,
+            max_batch_rows: MAX_ROWS + 1,
+            ..Default::default()
+        },
+    );
+    let mut set = ResultSet::default();
+    while let Ok(event) = events.recv().await {
+        match event {
+            Event::Columns(columns) => set = ResultSet::new(columns),
+            Event::Types(kinds) => set.set_kinds(kinds),
+            Event::Batch(batch) => {
+                set.push(batch);
+                if set.rows() > MAX_ROWS {
+                    return sample(&set);
+                }
+            }
+            Event::Finished(_) => return sample(&set),
+            Event::Failed(error) => return Err(database_error(error)),
+        }
+    }
+    Err("Query interrupted.".into())
+}
+
+fn sample(set: &ResultSet) -> Answer {
+    let columns = set.columns();
+    if columns.is_empty() || columns.len() > 128 {
+        return Err("Choose a query returning between 1 and 128 columns.".into());
+    }
+    let mut bytes = serde_json::to_vec(columns).unwrap().len();
+    let mut rows = Vec::new();
+    for row in 0..set.rows().min(MAX_ROWS) {
+        let values: Vec<_> = (0..columns.len())
+            .map(|column| set.cell(row, column).flatten())
+            .collect();
+        if values.iter().flatten().map(|s| s.len()).sum::<usize>() > MAX_BYTES {
+            break;
+        }
+        bytes += serde_json::to_vec(&values).unwrap().len() + 1;
+        if bytes > MAX_BYTES {
+            break;
+        }
+        rows.push(values);
+    }
+    if (bytes > MAX_BYTES || set.rows() > 0) && rows.is_empty() {
+        return Err("Result too wide. Select fewer or smaller values.".into());
+    }
+    Ok(json!({"columns":columns, "rows":rows, "truncated":rows.len() < set.rows()}))
+}

@@ -2,6 +2,8 @@
 //! and table tabs. Query and table tabs belong to the connection
 //! they were opened on.
 
+mod agent;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,6 +27,7 @@ use kuery_core::document::catalog::ContainerKind;
 use kuery_core::document::value::CollectionRef;
 
 use crate::activity_tab::{ActivityEvent, ActivitySource, ActivityTab};
+use crate::agent_panel::AgentPanel;
 use crate::assets::AppIcon;
 use crate::audit::OpenAuditLog;
 use crate::chrome;
@@ -32,7 +35,7 @@ use crate::collection_tab::CollectionTab;
 use crate::commands::{
     ClearRecentProjects, CloseTab, FindInSidebar, NewConnection, NewQuery, OpenCommandPalette,
     OpenDataFile, OpenKeymapFile, OpenProject, OpenSchemaDiagram, ShowServerActivity,
-    ToggleSidebar,
+    ToggleAgentChat, ToggleSidebar,
 };
 use crate::connection::{
     ConnMeta, Db, DocDb, Environment, ReconnectConnection, RedisDb, WriteKind, status_tone,
@@ -305,6 +308,8 @@ pub struct WorkspaceView {
     active: usize,
     queries_opened: usize,
     sidebar_visible: bool,
+    agent: Option<Entity<AgentPanel>>,
+    agent_visible: bool,
     /// Kept while the sidebar is hidden, so showing it again restores it.
     sidebar_width: Pixels,
     /// The pending save of the width; a new width replaces it, so a drag is
@@ -467,6 +472,8 @@ impl WorkspaceView {
             active: 0,
             queries_opened: 0,
             sidebar_visible: true,
+            agent: None,
+            agent_visible: false,
             sidebar_width: px(settings::sidebar_width()),
             sidebar_width_save: None,
             palette: None,
@@ -1555,6 +1562,40 @@ impl WorkspaceView {
         self.set_sidebar_visible(!self.sidebar_visible, window, cx);
     }
 
+    fn toggle_agent_chat(
+        &mut self,
+        _: &ToggleAgentChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_visible = !self.agent_visible;
+        if self.agent_visible {
+            let panel = self.agent.get_or_insert_with(|| {
+                let root = self.model.read(cx).project.root.clone();
+                let workspace = cx.weak_entity();
+                cx.new(|cx| AgentPanel::new(root, workspace, window, cx))
+            });
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            tab.focus(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Use the same selection for Attach SQL and the read_editor tool.
+    pub(crate) fn agent_sql(&self, cx: &App) -> Option<(&'static str, String)> {
+        match self.tabs.get(self.active)? {
+            Tab::Query(tab) => {
+                let query = tab.read(cx);
+                Some((query.db().session.dialect().name, query.sql_to_run(cx)))
+            }
+            Tab::FileQuery(tab) => Some(("Polars SQL", tab.read(cx).sql_to_run(cx))),
+            _ => None,
+        }
+    }
+
     /// Shows or hides the sidebar. Hiding it takes the focus out of it, or
     /// the window's shortcuts would be left with nowhere to go.
     fn set_sidebar_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1846,6 +1887,20 @@ impl WorkspaceView {
                                     }
                                 }))
                             }),
+                        )
+                        .child(
+                            chrome::icon_button(
+                                "title-toggle-agent",
+                                IconName::PanelRight,
+                                "Toggle Agent Chat (ACP)",
+                                true,
+                            )
+                            .when(self.agent_visible, |b| b.bg(color(theme::ACTIVE)))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_agent_chat(&ToggleAgentChat, window, cx);
+                                },
+                            )),
                         ),
                 ),
         )
@@ -2575,6 +2630,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::new_query))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_agent_chat))
             .on_action(cx.listener(Self::find_in_sidebar))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::new_connection))
@@ -2609,7 +2665,8 @@ impl Render for WorkspaceView {
                             .min_w_0()
                             .child(self.render_tab_strip(cx))
                             .child(div().flex_1().min_h_0().child(self.render_content(cx))),
-                    ),
+                    )
+                    .when(self.agent_visible, |row| row.children(self.agent.clone())),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.palette.clone(), |root, palette| {
@@ -2749,6 +2806,145 @@ mod tests {
     fn the_status_bar_says_whether_a_console_writes() {
         assert_eq!(mode_label(true).1, "Write");
         assert_eq!(mode_label(false).1, "Read-only");
+    }
+
+    #[gpui::test]
+    fn acp_panel_toggles_without_changing_the_active_query(cx: &mut TestAppContext) {
+        let dir = temp_dir("acp");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.run_until_parked();
+        let panel = cx.update(|cx| {
+            let workspace = workspace.read(cx);
+            assert!(workspace.agent_visible);
+            let (dialect, sql) = workspace.agent_sql(cx).unwrap();
+            assert_eq!(dialect, "SQLite");
+            assert_eq!(sql.trim(), "select 2;");
+            workspace.agent.clone().unwrap()
+        });
+        crate::agent_panel::check_draft(&panel, window, cx);
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.update(|cx| assert!(!workspace.read(cx).agent_visible));
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.update(|cx| {
+            assert_eq!(workspace.read(cx).agent.as_ref(), Some(&panel));
+            assert_eq!(query.read(cx).text(cx), "select 2;\n");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn mcp_respects_the_project_read_boundary_and_write_approval(cx: &mut TestAppContext) {
+        use crate::mcp::Operation::*;
+        use kuery_core::session::{RunOptions, collect};
+
+        let dir = temp_dir("mcp");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let db = query.read_with(cx, |tab, _| tab.db().clone());
+        let run = |cx: &mut TestAppContext, operation| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| view.agent_operation(operation, window, cx))
+            })
+            .unwrap()
+        };
+        let select = |sql: &str| QuerySql {
+            connection: "local".into(),
+            sql: sql.into(),
+        };
+        assert!(run(cx, select("select 1")).await.is_err());
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, _| tree.add_test_database(db.clone()))
+        });
+        let list = run(cx, ListConnections {}).await.unwrap();
+        assert_eq!(list["connections"][0]["connection"], "local");
+        assert!(!list.to_string().contains("test.sqlite"));
+        let create = "create table items (id integer primary key, name text)";
+        collect(
+            db.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        let schema = run(
+            cx,
+            ListSchemas {
+                connection: "local".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            schema["schemas"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("main"))
+        );
+        let table = run(
+            cx,
+            DescribeTable {
+                connection: "local".into(),
+                schema: "main".into(),
+                table: "items".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(table["columns"][0]["primary_key"], true);
+        assert_eq!(run(cx, ReadEditor {}).await.unwrap()["sql"], "select 2;\n");
+        assert!(run(cx, ReadResults {}).await.is_err());
+        for sql in [
+            "delete from items",
+            "select 1; select 2",
+            "begin",
+            "select load_extension('missing')",
+        ] {
+            assert!(run(cx, select(sql)).await.is_err(), "{sql}");
+        }
+        let sample = run(cx, select("with recursive n(i) as (select 1 union all select i+1 from n where i<150) select i,null from n")).await.unwrap();
+        assert_eq!(sample["rows"].as_array().unwrap().len(), 100);
+        assert_eq!(sample["rows"][0], serde_json::json!(["1", null]));
+        assert_eq!(sample["truncated"], true);
+
+        let write = |sql: &str| RequestWrite {
+            connection: "local".into(),
+            sql: sql.into(),
+        };
+        for sql in ["drop table items", "commit", "delete from items; commit"] {
+            assert!(run(cx, write(sql)).await.is_err());
+            assert!(!cx.has_pending_prompt());
+        }
+        let insert = "insert into items values (1, 'test')";
+        let denied = run(cx, write(insert));
+        cx.simulate_prompt_answer("Cancel");
+        assert!(denied.await.is_err());
+        let confirmed = run(cx, write(insert));
+        cx.simulate_prompt_answer("Run in Transaction");
+        let outcome = confirmed.await.unwrap();
+        assert_eq!(outcome["affected"], 1);
+        assert_eq!(outcome["committed"], false);
+        let rollback = workspace.update(cx, |view, cx| {
+            let Tab::Query(tab) = &view.tabs[view.active] else {
+                panic!()
+            };
+            assert!(tab.read(cx).in_transaction());
+            tab.update(cx, |tab, cx| tab.end_transaction(false, cx))
+        });
+        rollback.await.unwrap();
+        let count = "select count(*) from items";
+        assert_eq!(run(cx, select(count)).await.unwrap()["rows"][0][0], "0");
+        run(
+            cx,
+            OpenQuery {
+                connection: "local".into(),
+                sql: insert.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(run(cx, ReadEditor {}).await.unwrap()["sql"], insert);
+        assert_eq!(run(cx, select(count)).await.unwrap()["rows"][0][0], "0");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

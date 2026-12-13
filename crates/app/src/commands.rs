@@ -32,6 +32,7 @@ actions!(
         PreviousTab,
         NewQuery,
         ToggleSidebar,
+        ToggleAgentChat,
         FindInSidebar,
         OpenKeymapFile,
         ReloadKeymap,
@@ -175,6 +176,14 @@ pub const COMMANDS: &[Command] = &[
         action: action!(PreviousTab),
         defaults: &["ctrl-shift-tab", "secondary-shift-["],
         context: None,
+    },
+    Command {
+        id: "agent.toggle",
+        title: "Toggle Agent Chat (ACP)",
+        category: "View",
+        action: action!(ToggleAgentChat),
+        defaults: &["secondary-shift-a"],
+        context: Some("Workspace"),
     },
     Command {
         id: "sidebar.toggle",

@@ -40,6 +40,7 @@ Windows and Linux.
 | Area | What you can do |
 | --- | --- |
 | **SQL workspace** | Open multiple query tabs; use syntax highlighting, table/column completion and formatting; run a selection or the statement under the cursor. Database queries also support scripts, cancellation, timeouts and an output log. |
+| **[Agent chat](docs/guide.md#agent-chat-acp)** | Chat with an ACP agent. Connect with Kuery’s MCP tools to explore schemas, open diagrams and query tabs, inspect results and run read-only SQL. Approve individual changes and review them before committing. |
 | **Database explorer** | Browse connections, schemas, tables, views and driver-supported routines, triggers and types. Filter, sort and page table data on the server; inspect columns, keys, indexes and definitions. |
 | **Local files** | Open CSV/TSV, JSON arrays, JSONL/NDJSON and Parquet. Inspect native/inferred types, adjust CSV options and distinguish a complete file from a limited preview. |
 | **SQL over files** | Use Polars SQL for SELECT, WITH, filters, aggregations, unions and joins across the files registered in a File SQL tab. Queries read complete inputs; the grid limits the displayed output. |
