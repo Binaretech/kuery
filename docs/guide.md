@@ -1199,6 +1199,12 @@ describe the orders table and open a query to count orders by month.”
 | Tools | Scope |
 | --- | --- |
 | `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
+| `list_indexes`, `list_constraints` | Index definitions and sizes when available, plus the constraints reported by the driver. |
+| `get_relationships` | Incoming and outgoing foreign keys within a schema, including column pairs and delete rules. |
+| `get_table_stats` | Estimated rows, storage and structural counts. A null value means the engine did not provide it. |
+| `get_table_ddl` | Native CREATE TABLE text for SQLite and MySQL. PostgreSQL and SQL Server return an approximate reconstruction for reference. |
+| `compare_schemas` | Compare objects, columns, constraints and indexes in two shared schemas, 20 names per page. No data rows are read. |
+| `propose_migration` | Ask to open a migration script of up to 32 KiB in a new read-only query tab for inspection. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
 | `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
@@ -1206,6 +1212,18 @@ describe the orders table and open a query to count orders by month.”
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
 | `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |
 | `request_write` | Ask to run one INSERT, UPDATE or DELETE. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
+
+For example, ask “Compare the public schema on staging with development.
+Summarize the differences and propose a migration for staging.” Share both
+connections first. The agent can pass `next_after_table` as `after_table`
+to continue a comparison. Definition text can vary by dialect and schema.
+The comparison covers catalog metadata and excludes view bodies and triggers.
+Reconstructed DDL can omit identity and generated expressions, partitioning,
+storage options, separate indexes and triggers.
+
+For a migration proposal, choose **Cancel** or **Open Draft**. Opening the
+draft leaves the database unchanged. Inspect the SQL and target connection
+before deciding whether to save it or switch write modes.
 
 Try “Estimate the plan for my current query and explain the most expensive
 step.” Both plan tools accept one read-only SELECT or WITH. A measured plan

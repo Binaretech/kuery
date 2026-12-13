@@ -3057,6 +3057,124 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn mcp_catalog_and_migration_drafts_are_scoped_to_shared_connections(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::mcp::{Operation::*, TableArgs};
+        use kuery_core::session::{RunOptions, collect};
+        let dir = temp_dir("mcp-catalog");
+        let other = temp_dir("mcp-target");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let source = query.read_with(cx, |tab, _| tab.db().clone());
+        let mut target = db(&other);
+        target.name = "target".into();
+        for (db, sql) in [
+            (
+                &source,
+                "create table items (id integer primary key, name text)",
+            ),
+            (
+                &source,
+                "create table orders (item integer references items(id) on delete cascade)",
+            ),
+            (&source, "create index ix_orders on orders(item)"),
+            (
+                &target,
+                "create table items (id integer primary key, price real)",
+            ),
+        ] {
+            collect(db.session.run_autocommit(sql.into(), RunOptions::default()))
+                .await
+                .unwrap();
+        }
+        workspace.update(cx, |view, cx| {
+            view.explorer.update(cx, |tree, _| {
+                tree.add_test_database(source.clone());
+                tree.add_test_database(target.clone());
+            })
+        });
+        let run = |cx: &mut TestAppContext, op, access: usize| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    view.agent_operation(
+                        op,
+                        &[source.session_key(), target.session_key()][..access],
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        };
+        let args = TableArgs {
+            connection: "local".into(),
+            schema: "main".into(),
+            table: "orders".into(),
+        };
+        let compare = CompareSchemas {
+            source_connection: "local".into(),
+            source_schema: "main".into(),
+            target_connection: "target".into(),
+            target_schema: "main".into(),
+            after_table: None,
+        };
+        let script = "alter table orders add column qty integer;";
+        let migration = ProposeMigration {
+            connection: "local".into(),
+            sql: script.into(),
+        };
+        for op in [
+            ListIndexes(args.clone()),
+            ListConstraints(args.clone()),
+            GetRelationships(args.clone()),
+            GetTableStats(args.clone()),
+            GetTableDdl(args.clone()),
+            migration.clone(),
+        ] {
+            assert!(run(cx, op, 0).await.is_err());
+        }
+        assert!(!cx.has_pending_prompt());
+        assert!(run(cx, compare.clone(), 1).await.is_err());
+        let result = run(cx, compare, 2).await.unwrap();
+        assert_eq!(
+            result["differences"][0]["changed"]["columns"]["source"][1]["name"],
+            "name"
+        );
+        assert_eq!(result["differences"][1]["table"], "orders");
+        assert!(result["differences"][1]["target_kind"].is_null());
+        let indexes = run(cx, ListIndexes(args.clone()), 1).await.unwrap();
+        assert_eq!(indexes["indexes"][0]["name"], "ix_orders");
+        let constraints = run(cx, ListConstraints(args.clone()), 1).await.unwrap();
+        assert_eq!(constraints["constraints"][0]["kind"], "FOREIGN KEY");
+        let keys = run(cx, GetRelationships(args.clone()), 1).await.unwrap();
+        assert_eq!(keys["relationships"][0]["to_table"], "items");
+        assert_eq!(keys["relationships"][0]["on_delete"], "CASCADE");
+        let stats = run(cx, GetTableStats(args.clone()), 1).await.unwrap();
+        assert_eq!(stats["columns"], 1);
+        assert_eq!(stats["indexes"], 1);
+        let ddl = run(cx, GetTableDdl(args.clone()), 1).await.unwrap();
+        assert!(ddl["ddl"].as_str().unwrap().contains("references items"));
+        assert_eq!(ddl["source"], "native");
+        let cancel = run(cx, migration.clone(), 1);
+        cx.simulate_prompt_answer("Cancel");
+        assert!(cancel.await.is_err());
+        assert_eq!(workspace.read_with(cx, |ws, _| ws.tabs.len()), 1);
+        let open = run(cx, migration, 1);
+        cx.simulate_prompt_answer("Open Draft");
+        assert_eq!(open.await.unwrap()["executed"], false);
+        workspace.read_with(cx, |ws, cx| {
+            let Tab::Query(tab) = &ws.tabs[ws.active] else {
+                panic!()
+            };
+            assert_eq!(tab.read(cx).text(cx), script);
+            assert!(tab.read(cx).mode_status().starts_with("Read-only"));
+        });
+        assert_eq!(run(cx, GetTableStats(args), 1).await.unwrap()["columns"], 1);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    #[gpui::test]
     async fn mcp_respects_the_project_read_boundary_and_write_approval(cx: &mut TestAppContext) {
         use crate::mcp::Operation::*;
         use kuery_core::session::{RunOptions, collect};

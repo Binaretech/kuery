@@ -200,6 +200,14 @@ pub struct Call {
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableArgs {
+    pub connection: String,
+    pub schema: String,
+    pub table: String,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -227,6 +235,23 @@ pub enum Operation {
         connection: String,
         schema: String,
         table: String,
+    },
+    ListIndexes(TableArgs),
+    ListConstraints(TableArgs),
+    GetRelationships(TableArgs),
+    GetTableStats(TableArgs),
+    GetTableDdl(TableArgs),
+    CompareSchemas {
+        source_connection: String,
+        source_schema: String,
+        target_connection: String,
+        target_schema: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_table: Option<String>,
+    },
+    ProposeMigration {
+        connection: String,
+        sql: String,
     },
     ReadEditor {},
     ReadResults {},
@@ -266,6 +291,9 @@ pub fn tools() -> Vec<Tool> {
         for field in fields {
             properties.insert((*field).into(), json!({"type":"string"}));
         }
+        if name == "compare_schemas" {
+            properties.insert("after_table".into(), json!({"type":"string","description":"Use next_after_table from the previous page."}));
+        }
         let schema = json!({"type":"object", "properties":properties, "required":fields, "additionalProperties":false});
         Tool::new(name, description, schema.as_object().unwrap().clone()).with_annotations(
             ToolAnnotations::new()
@@ -297,6 +325,53 @@ pub fn tools() -> Vec<Tool> {
             "Show columns, types, keys and indexes.",
             &["connection", "schema", "table"],
             true,
+        ),
+        tool(
+            "list_indexes",
+            "List indexes, definitions, primary and unique flags, and available byte sizes.",
+            &["connection", "schema", "table"],
+            true,
+        ),
+        tool(
+            "list_constraints",
+            "List table constraints including primary keys, foreign keys and checks.",
+            &["connection", "schema", "table"],
+            true,
+        ),
+        tool(
+            "get_relationships",
+            "Show incoming and outgoing foreign keys for a table within its schema, with column pairs and delete rules.",
+            &["connection", "schema", "table"],
+            true,
+        ),
+        tool(
+            "get_table_stats",
+            "Return catalog row estimates, storage sizes when available, and structural counts. Null means unavailable.",
+            &["connection", "schema", "table"],
+            true,
+        ),
+        tool(
+            "get_table_ddl",
+            "Read CREATE TABLE SQL. SQLite and MySQL return native SQL. PostgreSQL and SQL Server return a limited reconstruction for reference only.",
+            &["connection", "schema", "table"],
+            true,
+        ),
+        tool(
+            "compare_schemas",
+            "Compare table and view names, columns, constraints and indexes on two shared connections. Follow next_after_table until null. No data rows.",
+            &[
+                "source_connection",
+                "source_schema",
+                "target_connection",
+                "target_schema",
+            ],
+            true,
+        ),
+        tool(
+            "propose_migration",
+            "Ask the user to open a migration script in a new read-only SQL editor for review. Never executes or saves SQL.",
+            &["connection", "sql"],
+            false,
         ),
         tool(
             "read_editor",
@@ -403,6 +478,25 @@ impl ServerHandler for Handler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advertised_tool_arguments_match_the_wire_format() {
+        for tool in tools() {
+            let mut args = serde_json::Map::new();
+            for field in tool.input_schema["required"].as_array().unwrap() {
+                args.insert(field.as_str().unwrap().to_owned(), json!("test"));
+            }
+            let wire = json!({"name":tool.name,"arguments":args});
+            let operation: Operation = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(operation).unwrap(), wire);
+            assert!(
+                !Handler::new([tool.name.to_string()].into())
+                    .enabled
+                    .iter()
+                    .any(|t| t.name == tool.name)
+            );
+        }
+    }
 
     #[test]
     fn edit_proposals_require_editor_access_and_attachments_are_private() {

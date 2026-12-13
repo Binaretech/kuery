@@ -1,6 +1,8 @@
 //! Resolve names through this window's explorer on every call. Never open a
 //! saved connection or serialize its settings for an agent.
 
+mod catalog;
+
 use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
 use crate::connection::SessionKey;
 use crate::history::HistoryEntry;
@@ -196,6 +198,66 @@ impl WorkspaceView {
                         "name":idx.name, "unique":idx.unique, "primary":idx.primary, "definition":idx.definition
                     })).collect();
                     Ok(json!({"columns":columns, "indexes":indexes}))
+                }));
+            }
+            ListIndexes(ref args)
+            | ListConstraints(ref args)
+            | GetRelationships(ref args)
+            | GetTableStats(ref args)
+            | GetTableDdl(ref args) => {
+                let db = resolve(&args.connection)?;
+                let table = TableRef::new(&args.schema, &args.table);
+                return Ok(cx.background_spawn(async move {
+                    catalog::inspect(&db, table, operation).await
+                }));
+            }
+            CompareSchemas {
+                source_connection,
+                source_schema,
+                target_connection,
+                target_schema,
+                after_table,
+            } => {
+                let source = resolve(&source_connection)?;
+                let target = resolve(&target_connection)?;
+                return Ok(cx.background_spawn(async move {
+                    catalog::compare(&source, source_schema, &target, target_schema, after_table)
+                        .await
+                }));
+            }
+            ProposeMigration { connection, sql } => {
+                let db = resolve(&connection)?;
+                check_size(&sql)?;
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Review a migration for {} ({})?", db.name, db.environment.label()),
+                    Some("Opens a new read-only SQL tab. Nothing will be executed or saved. Inspect the entire script before choosing whether to run it."),
+                    &["Cancel", "Open Draft"], cx,
+                );
+                return Ok(cx.spawn_in(window, async move |this, cx| {
+                    if !matches!(answer.await, Ok(1)) {
+                        return Err("The user declined the migration draft.".into());
+                    }
+                    this.update_in(cx, |view, window, cx| {
+                        if !view
+                            .explorer
+                            .read(cx)
+                            .db_by_name(&connection)
+                            .is_some_and(|current| current.same_session(&db))
+                        {
+                            return Err("The connection changed. Request review again.".into());
+                        }
+                        view.open_query(
+                            db,
+                            Some("Migration review".into()),
+                            Some(sql),
+                            None,
+                            window,
+                            cx,
+                        );
+                        Ok(json!({"opened":true,"executed":false,"saved":false}))
+                    })
+                    .map_err(|_| "Project closed.")?
                 }));
             }
             OpenDiagram { connection, schema } => {

@@ -522,6 +522,7 @@ assert "tools" in init["capabilities"]
 rpc("notifications/initialized")
 tools = rpc("tools/list", 2)["tools"]
 assert {t["name"] for t in tools} >= {"query_sql", "read_editor", "propose_edit", "request_write", "explain_query", "explain_analyze"}
+assert {t["name"] for t in tools} >= {"list_indexes", "list_constraints", "get_relationships", "get_table_stats", "get_table_ddl", "compare_schemas", "propose_migration"}
 assert "read_results" not in {t["name"] for t in tools}
 assert rpc("tools/call", 3, name="list_connections", arguments={})["isError"]
 respond(new, sessionId="chat")
