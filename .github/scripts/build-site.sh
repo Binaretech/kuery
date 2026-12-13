@@ -2,7 +2,7 @@
 # Usage: build-site.sh <output-dir> [tag]
 #
 # Assembles the GitHub Pages site: the files in site/, the README screenshots
-# and the app icon, with %TAG% and %VERSION% replaced by the latest release
+# and the chat screenshot, with %TAG% and %VERSION% replaced by the latest release
 # (or the given tag) and %CONTRIBUTORS% by the repository's contributors.
 # Needs gh with a token unless a tag is passed; without one, the page leaves
 # out its contributors section.
@@ -31,9 +31,8 @@ rm -rf "$out"
 mkdir -p "$out/assets/screenshots"
 cp -R site/. "$out/"
 cp docs/screenshots/{file-sql,file-data,profile-overview,database-browser}.jpg \
-  docs/screenshots/{plan-graph,write-review,redis-console}.png \
+  docs/screenshots/{plan-graph,write-review,redis-console,agent-chat}.png \
   "$out/assets/screenshots/"
-cp crates/app/assets/branding/kuery.png "$out/assets/kuery.png"
 touch "$out/.nojekyll"
 
 # People with commits, most first, as avatars. Bots and AI coding agents are

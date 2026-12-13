@@ -1,13 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software" data-motion data-buttons="solid" data-radius="sharp">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kuery — databases and files, one query</title>
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<title>Kuery — SQL for databases and local files</title>
 <meta name="description" content="Kuery is a native desktop app, written in Rust, for browsing PostgreSQL, MySQL, SQL Server, SQLite, Redis and MongoDB, and for running SQL over CSV, JSON and Parquet.">
 <meta name="theme-color" content="#0b0b0d">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Kuery — databases and files, one query">
+<meta property="og:title" content="Kuery — SQL for databases and local files">
 <meta property="og:description" content="A native workspace for databases, SQL and local data exploration. macOS, Windows and Linux.">
 <meta property="og:url" content="https://binaretech.github.io/kuery/">
 <meta property="og:image" content="https://binaretech.github.io/kuery/assets/screenshots/file-sql.jpg">
@@ -16,7 +18,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/moments/counter-rolls/moment.css">
+<link rel="stylesheet" href="assets/moments/pinned-chapters/moment.css">
 <link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/site-motion.js" defer></script>
 <script src="main.js" defer></script>
 </head>
 <body>
@@ -26,29 +33,131 @@
 <header class="nav wrap">
 <a class="brand" href="#top"><img src="assets/kuery.png" width="32" height="32" alt=""><span>Kuery</span></a>
 <nav class="links" aria-label="Main">
+<a href="#workflow">Workflow</a>
 <a href="#features">Features</a>
 <a href="#sources">Sources</a>
-<a href="#workflow">Workflow</a>
+<a href="#agents">Agent chat</a>
 <a href="https://github.com/Binaretech/kuery">GitHub</a>
 <a class="btn btn-sm" href="#download">Download</a>
 </nav>
 </header>
 
 <main id="main">
-<section class="hero wrap" id="top">
-<h1 class="h1"><span class="l1">Databases and files.</span><span class="l2">One query.</span></h1>
-<div class="hero-row g12">
+<section class="hero wrap" id="top" data-enter>
+<div class="hero-row">
+<h1 class="h1"><span class="l1">SQL for databases</span> <span class="l2">and local files.</span></h1>
 <div class="hero-copy">
-<p class="lead">Kuery is a native desktop app, written in Rust, for browsing PostgreSQL, MySQL, SQL Server, SQLite, Redis and MongoDB, and for running SQL over CSV, JSON and Parquet without importing anything.</p>
+<p class="lead">Browse databases and run SQL across CSV, JSON and Parquet files in a native desktop app.</p>
 <div class="acts">
 <a class="btn" href="#download" data-dl><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="m6 11 6 6 6-6"/><path d="M4 20h16"/></svg><span>Download for <span data-os-name>macOS</span></span></a>
-<a class="tlink" href="https://github.com/Binaretech/kuery">View the source<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a>
+<a class="tlink" href="#demo">Try a query<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a>
 </div>
-<p class="meta">%TAG% for <a href="#download">macOS, Windows and Linux</a>. Built with GPUI, Apache Arrow and Polars. Try the editor on the right: pick a source and press Run.</p>
+<p class="meta">%TAG% for <a href="#download">macOS, Windows and Linux</a></p>
 </div>
+</div>
+<div class="hero-art" data-enter-media>
+<a class="shot" href="assets/screenshots/file-sql.jpg" aria-label="Enlarge screenshot. File SQL joining orders.csv with targets.json to compare monthly revenue against regional targets.">
+<img src="assets/previews/file-sql.webp" srcset="assets/previews/file-sql-small.webp 800w, assets/previews/file-sql.webp 2080w"
+  sizes="(max-width: 960px) 94vw, min(58vw, 900px)" width="2440" height="1580" fetchpriority="high" decoding="async" alt="File SQL joining orders.csv with targets.json to compare monthly revenue against regional targets.">
+</a>
+</div>
+</section>
 
-<div class="stage">
-<div class="frag" data-ui>
+<section class="sec" id="workflow" data-moment="pinned-chapters">
+<div class="wrap mo-pc__grid">
+<div class="mo-pc__text">
+<h2 class="h2">Tables, files and profiles</h2>
+<ol class="mo-pc__steps">
+<li class="mo-pc__step">
+<h3>Browse a database</h3>
+<p>Open a project folder and pick a table in the explorer. Filter and sort on the server, or inspect the keys and indexes.</p>
+<figure class="mo-pc__visual">
+<a class="shot" href="assets/screenshots/database-browser.jpg" aria-label="Enlarge screenshot. SQLite orders table in the project explorer beside a PostgreSQL connection.">
+<img src="assets/previews/database-browser.webp" srcset="assets/previews/database-browser-small.webp 800w, assets/previews/database-browser.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="SQLite orders table in the project explorer beside a PostgreSQL connection.">
+</a>
+</figure>
+</li>
+<li class="mo-pc__step">
+<h3>Open a local file</h3>
+<p>Open a CSV, JSON or Parquet file alongside your tables. Check the column types and see whether the grid shows a preview or the complete file.</p>
+<figure class="mo-pc__visual">
+<a class="shot" href="assets/screenshots/file-data.jpg" aria-label="Enlarge screenshot. Kuery showing all 8,400 rows of orders.csv with typed column headers.">
+<img src="assets/previews/file-data.webp" srcset="assets/previews/file-data-small.webp 800w, assets/previews/file-data.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="Kuery showing all 8,400 rows of orders.csv with typed column headers.">
+</a>
+</figure>
+</li>
+<li class="mo-pc__step">
+<h3>Check the data quality</h3>
+<p>Profile flags missing values, outliers and correlations. Here, 57% of orders have no discount value. Select a column to inspect its distribution.</p>
+<figure class="mo-pc__visual">
+<a class="shot" href="assets/screenshots/profile-overview.jpg" aria-label="Enlarge screenshot. Profile view showing the discount column with 57% nulls and distributions for all 12 columns.">
+<img src="assets/previews/profile-overview.webp" srcset="assets/previews/profile-overview-small.webp 800w, assets/previews/profile-overview.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="Profile view showing the discount column with 57% nulls and distributions for all 12 columns.">
+</a>
+</figure>
+</li>
+</ol>
+</div>
+<div class="mo-pc__visuals"></div>
+</div>
+</section>
+
+<section class="sec wrap" id="features">
+<h2 class="h2">Database tools</h2>
+<div class="gallery" data-gallery>
+<div class="gallery-controls" role="group" aria-label="Choose a database tool" hidden>
+<button type="button" aria-controls="plan" aria-pressed="true">Query plans</button>
+<button type="button" aria-controls="review" aria-pressed="false">Write review</button>
+<button type="button" aria-controls="redis" aria-pressed="false">Redis console</button>
+</div>
+<article class="gallery-item g12" id="plan">
+<div>
+<h3 class="h3">Find the slowest step</h3>
+<p class="muted">In this PostgreSQL plan, scanning orders takes 39% of the execution time. Select any step to compare row estimates with measured counts.</p>
+</div>
+<div class="gallery-art">
+<a class="shot" href="assets/screenshots/plan-graph.png" aria-label="Enlarge screenshot. PostgreSQL EXPLAIN graph with the sequential scan of orders selected.">
+<img src="assets/previews/plan-graph.webp" srcset="assets/previews/plan-graph-small.webp 800w, assets/previews/plan-graph.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="PostgreSQL EXPLAIN graph with the sequential scan of orders selected.">
+</a>
+</div>
+</article>
+<article class="gallery-item g12" id="review">
+<div>
+<h3 class="h3">Check how many rows will change</h3>
+<p class="muted">Review each statement before running it. Here, one UPDATE affects a single order. The next one has no WHERE clause and would change all 120,000.</p>
+</div>
+<div class="gallery-art">
+<a class="shot" href="assets/screenshots/write-review.png" aria-label="Enlarge screenshot. Write review flagging an UPDATE without a WHERE clause as risky.">
+<img src="assets/previews/write-review.webp" srcset="assets/previews/write-review-small.webp 800w, assets/previews/write-review.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="Write review flagging an UPDATE without a WHERE clause as risky.">
+</a>
+</div>
+</article>
+<article class="gallery-item g12" id="redis">
+<div>
+<h3 class="h3">Inspect a Redis hash</h3>
+<p class="muted">Browse keys with SCAN or run commands in the console. Redis starts in read-only mode because writes take effect immediately and cannot be rolled back.</p>
+</div>
+<div class="gallery-art">
+<a class="shot" href="assets/screenshots/redis-console.png" aria-label="Enlarge screenshot. Redis console showing product name, price, category and stock returned by HGETALL.">
+<img src="assets/previews/redis-console.webp" srcset="assets/previews/redis-console-small.webp 800w, assets/previews/redis-console.webp 1560w"
+  sizes="(max-width: 760px) 94vw, 60vw" width="2440" height="1580" loading="lazy" decoding="async" alt="Redis console showing product name, price, category and stock returned by HGETALL.">
+</a>
+</div>
+</article>
+</div>
+</section>
+
+<section class="sec wrap g12 demo" id="demo">
+<div class="demo-intro">
+<h2 class="h2">Try a SQL query</h2>
+<p class="muted">Choose a sample query and press <strong>Run</strong> to see the example results. This demo uses simulated data.</p>
+</div>
+<noscript>Enable JavaScript for the interactive demo or <a href="assets/screenshots/file-sql.jpg">open the File SQL screenshot</a>.</noscript>
+<div class="frag" hidden data-ui>
 <div class="f-tabs" role="tablist" aria-label="Example sources">
 <button class="f-tab on" type="button" role="tab" aria-selected="true" data-src="0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/></svg>File SQL</button>
 <button class="f-tab" type="button" role="tab" aria-selected="false" data-src="1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/></svg>local-dev · PostgreSQL</button>
@@ -66,19 +175,23 @@
 <pre class="f-code" aria-label="SQL statement" data-code></pre>
 </div>
 <div class="f-rh"><span class="f-rt on">Results</span><span class="f-rt">Profile</span><span class="f-st" data-status></span></div>
+<div class="results" tabindex="0" role="region" aria-label="Sample results">
 <div class="f-row f-head" data-head></div>
 <div data-out aria-live="polite"></div>
-</div>
 </div>
 </div>
 </section>
 
 <section class="sec" id="sources">
+<noscript><style>#sources .brow{height:auto;padding-bottom:22px}#sources .bd{display:flex}</style></noscript>
 <div class="wrap g12 sec-head">
-<h2 class="h2 rv">Eight sources. One grid.</h2>
-<p class="muted rv d1">Database SQL speaks each engine's own dialect. File SQL runs Polars over complete inputs. Every result lands in the same virtualized grid, with the same Profile view. Open a row to see what each source supports.</p>
+<h2 class="h2">Supported data sources</h2>
+<div class="source-counts" data-moment="counter-rolls">
+<span><strong data-count>6</strong> database engines</span>
+<span><strong data-count>3</strong> file families</span>
 </div>
-<div class="board rv d1" data-ui>
+</div>
+<div class="board" data-ui>
 <button class="brow" type="button" aria-expanded="false"><span class="bn">CSV / TSV</span><span class="bf b1">Inferred schema</span><span class="bf b2">Polars SQL</span><span class="bf b3">Comma, semicolon, tab</span><span class="bs file">File</span><span class="bd"><span>Header and NULL options, preview limits up to 100,000 rows, and a clear marker for preview versus complete file.</span><span>Queries read the whole file; the grid shows up to 10,000 output rows.</span></span></button>
 <button class="brow" type="button" aria-expanded="false"><span class="bn">JSON / JSONL</span><span class="bf b1">Object records</span><span class="bf b2">Polars SQL</span><span class="bf b3">Up to 32 MiB</span><span class="bs file">File</span><span class="bd"><span>JSON is an array of objects; JSONL and NDJSON hold one object per nonblank line.</span><span>Schema conflicts raise an error instead of silently dropping values.</span></span></button>
 <button class="brow" type="button" aria-expanded="false"><span class="bn">Parquet</span><span class="bf b1">Native schema</span><span class="bf b2">Polars SQL</span><span class="bf b3">Lazy scans</span><span class="bs file">File</span><span class="bd"><span>Keeps native schema metadata; nested and binary values get readable representations.</span><span>Join it with a CSV or a JSON file in the same File SQL tab.</span></span></button>
@@ -91,159 +204,59 @@
 </div>
 </section>
 
-<section class="sec wrap" id="features">
-<div class="g12 sec-head">
-<h2 class="h2 rv">Everything after the first query</h2>
-<p class="muted rv d1">Kuery is built for the part that comes next: reading the data, explaining it, and changing it without surprises. Each view below is a real capture of the app with synthetic data.</p>
+<section id="agents" class="sec wrap g12 agent-layout" aria-labelledby="agents-title">
+<div class="agent-intro">
+<h2 class="h2" id="agents-title">Agent chat for SQL</h2>
+<p>In a project, press <kbd class="kbd" data-mac="⌘⇧A" data-pc="Ctrl+Shift+A">⌘⇧A</kbd> to open Agent Chat. Paste the command for a trusted ACP agent or adapter you’ve installed.</p>
+<h3 class="h3">Chat only</h3>
+<p>Ask a question or use <strong>Attach SQL</strong> to share a selection. Kuery leaves its database tools off.</p>
+<h3 class="h3">Connect with Kuery tools</h3>
+<p>Kuery’s 10 MCP tools let the agent query all open SQL connections, read the editor and results, and open diagrams. You approve each write, then choose <strong>Commit</strong> or <strong>Roll Back</strong> in Kuery.</p>
+<a class="tlink" href="https://github.com/Binaretech/kuery/blob/main/docs/guide.md#agent-chat-acp">Read the agent guide<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a>
+<a class="shot" href="assets/screenshots/agent-chat.png" aria-label="Enlarge screenshot. Agent Chat with the OpenCode ACP command and the choice to connect with Kuery tools or chat only.">
+<img src="assets/previews/agent-chat.webp" srcset="assets/previews/agent-chat-small.webp 800w, assets/previews/agent-chat.webp 1560w"
+  sizes="(max-width: 900px) 94vw, (max-width: 1100px) 46vw, 39vw" width="2440" height="1580" loading="lazy" decoding="async" alt="Agent Chat with the OpenCode ACP command and the choice to connect with Kuery tools or chat only.">
+</a>
 </div>
-<div class="mods">
-
-<article class="mod g12">
-<figure class="mod-fig f1 rv" role="img" aria-label="A CSV file open in Kuery with typed columns and a complete-file row count" style="height: 340px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">Open the file. Skip the import.</h3>
-<p>CSV and TSV, JSON arrays, JSONL and Parquet open in the same grid you use for query results, with native or inferred types for every column.</p>
-<p class="muted">Change the delimiter, header and NULL options, then reload. The grid always says whether you are looking at a preview or the complete file.</p>
-</div>
-</article>
-
-<article class="mod g12">
-<figure class="mod-fig f2 rv" role="img" aria-label="Kuery Profile listing every column of an orders file with its nulls, distinct values and distribution, under a line that names repeated rows, outliers and values off their format" style="height: 520px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">Understand the result, not only the rows</h3>
-<p>Profile opens on every column at once: its nulls, distinct values, range and distribution. A line above names what stands out: constant and mostly empty columns, outliers, repeated rows, values off their format, columns that move together.</p>
-<p class="muted">Open a column for its histogram and percentiles, or set two side by side with box plots, cross tabs and correlations. Click a bar to see its rows in the grid.</p>
-</div>
-</article>
-
-<article class="mod g12">
-<figure class="mod-fig f3 rv" role="img" aria-label="A PostgreSQL query plan drawn as a graph with timing for each step" style="height: 420px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">See where the time went</h3>
-<p>Read EXPLAIN output as a tree or a graph. Every step shows its rows, cost and share of the total time; PostgreSQL adds measured timings, row-estimate checks and plain-language insights.</p>
-<p class="muted">Compare two plans before you ship the index.</p>
-</div>
-</article>
-
-<article class="mod g12">
-<figure class="mod-fig f4 rv" role="img" aria-label="Kuery asking to review two changes, flagging an UPDATE without WHERE as risky" style="height: 360px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">Writes you read before they run</h3>
-<p>Every project starts read-only. Choose an explicit write mode and Kuery previews the impact, flags an UPDATE with no WHERE, and keeps the changes in a transaction until you commit.</p>
-<p class="muted">Environment policies decide what development, staging and production allow. Table edits are staged and checked before they are saved.</p>
-</div>
-</article>
-
-<article class="mod g12">
-<figure class="mod-fig f5 rv" role="img" aria-label="A SQLite orders table open in the Kuery database browser" style="height: 400px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">Browse without writing a query</h3>
-<p>Connections, schemas, tables, views, routines, triggers and types in one explorer. Filter, sort and page on the server, then inspect columns, keys, indexes and definitions.</p>
-<p class="muted">Schema diagrams draw foreign keys with crow's-foot relationships and remember where you put each card.</p>
-</div>
-</article>
-
-<article class="mod g12">
-<figure class="mod-fig f6 rv" role="img" aria-label="The Kuery Redis console running HGETALL and ZRANGE against a local cache" style="height: 300px"></figure>
-<div class="mod-txt rv d1">
-<h3 class="h3">Redis, with the same care</h3>
-<p>Browse keys with SCAN and inspect strings, JSON, hashes, lists, sets, sorted sets and streams. Run commands in a console built for it.</p>
-<p class="muted">Read-only by default. Redis writes apply at once and cannot be rolled back, so Kuery makes you choose them on purpose.</p>
-</div>
-</article>
-
-</div>
-</section>
-
-<section class="sec wrap g12 pin" id="workflow">
-<h2 class="h2 pin-h rv">From folder to answer</h2>
-<div class="pin-l">
-<div class="step on" data-step="0">
-<h3 class="h3">First, open a folder.</h3>
-<p>A Kuery project is a plain folder with a small .kuery directory: connection definitions, saved SQL and diagram positions. Passwords go to your system's credential store, never into the project.</p>
-</div>
-<div class="step" data-step="1">
-<h3 class="h3">Then open a file or a connection.</h3>
-<p>Press ⌘⇧O for CSV, JSON or Parquet, or add PostgreSQL, MySQL, SQL Server, SQLite, Redis or MongoDB with TLS and an OpenSSH tunnel.</p>
-</div>
-<div class="step" data-step="2">
-<h3 class="h3">Finally, ask it in SQL.</h3>
-<p>Join files with Polars SQL or query the database in its own dialect. Copy cells and rows as text, TSV or JSON, or export to a file.</p>
-</div>
-</div>
-<div class="pin-r">
-<div class="pin-stage">
-<div class="ps on" data-ui data-pane="0">
-<div class="win">
-<div class="win-bar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Open project<span class="r">⌘O</span></div>
-<pre class="tree">retail-analytics/
-├── orders.csv
-├── regional_targets.json
-├── events.parquet
-└── .kuery/
-    ├── project.toml   <span class="c"># connections, no passwords</span>
-    ├── queries/       <span class="c"># saved SQL</span>
-    └── diagrams/      <span class="c"># card positions</span></pre>
-</div>
-</div>
-<div class="ps" data-ui data-pane="1">
-<div class="win">
-<div class="win-bar">orders.csv<span class="chip on">Data</span><span class="chip">Columns</span><span class="chip">Profile</span><span class="r">618 rows · complete file</span></div>
-<div class="fr h"><span><b>order_id</b>i64</span><span><b>month</b>str</span><span><b>region</b>str</span><span><b>status</b>str</span><span class="n"><b>revenue</b>f64</span></div>
-<div class="fr"><samp>10421</samp><samp>2026-06</samp><samp>Europe</samp><samp>completed</samp><samp class="n">342.79</samp></div>
-<div class="fr"><samp>10422</samp><samp>2026-06</samp><samp>Latin America</samp><samp>completed</samp><samp class="n">399.16</samp></div>
-<div class="fr"><samp>10423</samp><samp>2026-06</samp><samp>North America</samp><samp>refunded</samp><samp class="n">298.50</samp></div>
-<div class="fr"><samp>10424</samp><samp>2026-06</samp><samp>Europe</samp><samp>completed</samp><samp class="n">618.32</samp></div>
-<div class="fr"><samp>10425</samp><samp>2026-05</samp><samp>Latin America</samp><samp>completed</samp><samp class="n">705.84</samp></div>
-<div class="fr"><samp>10426</samp><samp>2026-05</samp><samp>North America</samp><samp>completed</samp><samp class="n">524.00</samp></div>
-<div class="fr"><samp>10427</samp><samp>2026-05</samp><samp>Europe</samp><samp>pending</samp><samp class="n">76.70</samp></div>
-</div>
-</div>
-<div class="ps" data-ui data-pane="2">
-<div class="win">
-<div class="win-bar">File SQL<span class="r">Polars SQL · read only</span></div>
-<pre class="tree"><span class="kw">SELECT</span> region, <span class="kw">COUNT</span>(*) <span class="kw">AS</span> orders,
-  <span class="kw">ROUND</span>(<span class="kw">SUM</span>(revenue), <span class="nu">2</span>) <span class="kw">AS</span> revenue
-<span class="kw">FROM</span> <span class="tb">orders</span>
-<span class="kw">WHERE</span> status = <span class="st">'completed'</span>
-<span class="kw">GROUP BY</span> region <span class="kw">ORDER BY</span> revenue <span class="kw">DESC</span>;</pre>
-<div class="f-row f-head" style="grid-template-columns: 1.4fr 0.8fr 1fr"><span>region</span><span class="n">orders</span><span class="n">revenue</span></div>
-<div class="f-row" style="grid-template-columns: 1.4fr 0.8fr 1fr"><samp>Latin America</samp><samp class="n">206</samp><samp class="n">82226.96</samp></div>
-<div class="f-row" style="grid-template-columns: 1.4fr 0.8fr 1fr"><samp>Europe</samp><samp class="n">206</samp><samp class="n">70713.87</samp></div>
-<div class="f-row" style="grid-template-columns: 1.4fr 0.8fr 1fr"><samp>North America</samp><samp class="n">206</samp><samp class="n">61915.01</samp></div>
-<div class="win-bar" style="border-bottom: 0; border-top: 1px solid #24242b">3 result rows · 19 ms · full file inputs</div>
-</div>
-</div>
-</div>
+<div class="agent-commands">
+<h3 class="h3">ACP commands</h3>
+<ul>
+<li><a href="https://github.com/zed-industries/codex-acp">Codex</a><code class="mono">codex-acp</code><button type="button" class="btn btn-sm" data-copy-agent aria-label="Copy Codex command" hidden>Copy</button></li>
+<li><a href="https://github.com/agentclientprotocol/claude-agent-acp">Claude Code</a><code class="mono">claude-agent-acp</code><button type="button" class="btn btn-sm" data-copy-agent aria-label="Copy Claude Code command" hidden>Copy</button></li>
+<li><a href="https://antigravity.google/docs/cli/acp/">Antigravity CLI</a><code class="mono">agy acp</code><button type="button" class="btn btn-sm" data-copy-agent aria-label="Copy Antigravity command" hidden>Copy</button></li>
+<li><a href="https://opencode.ai/docs/cli/acp/">OpenCode</a><code class="mono">opencode acp</code><button type="button" class="btn btn-sm" data-copy-agent aria-label="Copy OpenCode command" hidden>Copy</button></li>
+</ul>
+<p class="muted" role="status" data-agent-status>Check the chat header for <strong>MCP</strong>. If it says <strong>MCP pending</strong>, the agent hasn’t connected to Kuery’s tools yet.</p>
 </div>
 </section>
 
 <section class="sec wrap g12 two" id="more">
 <div class="lcol">
-<h2 class="h2 rv">Also in the box</h2>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Schema diagrams</span><span class="v">Crow's-foot</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #3ecf8e"></span>SSH tunnels</span><span class="v">OpenSSH</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #3ecf8e"></span>TLS</span><span class="v">Per driver</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #f5a524"></span>Passwords</span><span class="v">OS credential store</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Export results</span><span class="v">CSV, TSV, JSON</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Copy cells and rows</span><span class="v">Text, TSV, JSON</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #ff7a6b"></span>Environment policies</span><span class="v">dev, staging, prod</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #f5a524"></span>Query cancellation</span><span class="v">Timeouts too</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #a6a6b0"></span>Saved SQL and history</span><span class="v">Per project</span></div>
-<div class="lrow rv"><span class="nm"><span class="sw" style="background: #a6a6b0"></span>Recent projects</span><span class="v">Welcome window</span></div>
+<h2 class="h2">Also in the box</h2>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Schema diagrams</span><span class="v">Crow's-foot</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #3ecf8e"></span>SSH tunnels</span><span class="v">OpenSSH</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #3ecf8e"></span>TLS</span><span class="v">Per driver</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #f5a524"></span>Passwords</span><span class="v">OS credential store</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Export results</span><span class="v">CSV, TSV, JSON</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #2f86ff"></span>Copy cells and rows</span><span class="v">Text, TSV, JSON</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #ff7a6b"></span>Environment policies</span><span class="v">dev, staging, prod</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #f5a524"></span>Query cancellation</span><span class="v">Timeouts too</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #a6a6b0"></span>Saved SQL and history</span><span class="v">Per project</span></div>
+<div class="lrow"><span class="nm"><span class="sw" style="background: #a6a6b0"></span>Recent projects</span><span class="v">Welcome window</span></div>
 </div>
 <div class="lcol">
-<h2 class="h2 rv">Keys you will use daily</h2>
+<h2 class="h2">Keys you will use daily</h2>
 <div class="seg" role="group" aria-label="Keyboard layout"><button class="on" type="button" aria-pressed="true" data-keys="mac">macOS</button><button type="button" aria-pressed="false" data-keys="pc">Windows and Linux</button></div>
-<div class="lrow rv"><span class="nm">Command palette</span><kbd class="kbd" data-mac="⌘K" data-pc="Ctrl+K">⌘K</kbd></div>
-<div class="lrow rv"><span class="nm">Open project</span><kbd class="kbd" data-mac="⌘O" data-pc="Ctrl+O">⌘O</kbd></div>
-<div class="lrow rv"><span class="nm">Open data file</span><kbd class="kbd" data-mac="⌘⇧O" data-pc="Ctrl+Shift+O">⌘⇧O</kbd></div>
-<div class="lrow rv"><span class="nm">Run statement or selection</span><kbd class="kbd" data-mac="⌘↵" data-pc="Ctrl+Enter">⌘↵</kbd></div>
-<div class="lrow rv"><span class="nm">Format SQL</span><kbd class="kbd" data-mac="⌘⇧F" data-pc="Ctrl+Shift+F">⌘⇧F</kbd></div>
-<div class="lrow rv"><span class="nm">Cancel query</span><kbd class="kbd" data-mac="⌘." data-pc="Ctrl+.">⌘.</kbd></div>
-<div class="lrow rv"><span class="nm">Save query</span><kbd class="kbd" data-mac="⌘S" data-pc="Ctrl+S">⌘S</kbd></div>
-<div class="lrow rv"><span class="nm">Toggle sidebar</span><kbd class="kbd" data-mac="⌘B" data-pc="Ctrl+B">⌘B</kbd></div>
-<div class="lrow rv"><span class="nm">Close tab</span><kbd class="kbd" data-mac="⌘W" data-pc="Ctrl+W">⌘W</kbd></div>
+<div class="lrow"><span class="nm">Command palette</span><kbd class="kbd" data-mac="⌘K" data-pc="Ctrl+K">⌘K</kbd></div>
+<div class="lrow"><span class="nm">Open project</span><kbd class="kbd" data-mac="⌘O" data-pc="Ctrl+O">⌘O</kbd></div>
+<div class="lrow"><span class="nm">Open data file</span><kbd class="kbd" data-mac="⌘⇧O" data-pc="Ctrl+Shift+O">⌘⇧O</kbd></div>
+<div class="lrow"><span class="nm">Run statement or selection</span><kbd class="kbd" data-mac="⌘↵" data-pc="Ctrl+Enter">⌘↵</kbd></div>
+<div class="lrow"><span class="nm">Format SQL</span><kbd class="kbd" data-mac="⌘⇧F" data-pc="Ctrl+Shift+F">⌘⇧F</kbd></div>
+<div class="lrow"><span class="nm">Cancel query</span><kbd class="kbd" data-mac="⌘." data-pc="Ctrl+.">⌘.</kbd></div>
+<div class="lrow"><span class="nm">Save query</span><kbd class="kbd" data-mac="⌘S" data-pc="Ctrl+S">⌘S</kbd></div>
+<div class="lrow"><span class="nm">Toggle sidebar</span><kbd class="kbd" data-mac="⌘B" data-pc="Ctrl+B">⌘B</kbd></div>
+<div class="lrow"><span class="nm">Toggle agent chat</span><kbd class="kbd" data-mac="⌘⇧A" data-pc="Ctrl+Shift+A">⌘⇧A</kbd></div>
+<div class="lrow"><span class="nm">Close tab</span><kbd class="kbd" data-mac="⌘W" data-pc="Ctrl+W">⌘W</kbd></div>
 <p class="muted" style="margin-top: 20px; font-size: 15px">Every shortcut is configurable in keymap.toml.</p>
 </div>
 </section>
@@ -251,9 +264,9 @@
 <!-- contributors -->
 <section class="sec wrap" id="people">
 <div class="g12 sec-head">
-<h2 class="h2 rv">Contributors</h2>
+<h2 class="h2">Contributors</h2>
 </div>
-<ul class="people rv d1">
+<ul class="people">
 %CONTRIBUTORS%
 </ul>
 </section>
@@ -261,11 +274,11 @@
 
 <section class="cta wrap g12" id="download">
 <div class="cta-l">
-<h2 class="h2 rv">Run your first query.</h2>
-<p class="rv d1">Download Kuery %VERSION%, open a folder, and press ⌘↵. Every release ships with SHA256 checksums. Kuery is an early prototype under active development, so expect it to move fast.</p>
+<h2 class="h2">Run your first query.</h2>
+<p>Download Kuery %VERSION%, open a folder, and press ⌘↵. Every release ships with SHA256 checksums. Kuery is an early prototype under active development, so expect it to move fast.</p>
 </div>
 <div class="cta-r">
-<div class="dlg rv d1" data-ui role="group" aria-label="Download Kuery">
+<div class="dlg" data-ui role="group" aria-label="Download Kuery">
 <div class="dlg-h"><strong>Download Kuery</strong><span>%TAG% · latest release</span></div>
 <div class="dseg" role="group" aria-label="Platform">
 <button class="on" type="button" aria-pressed="true" data-plat="0">macOS</button>
@@ -304,12 +317,22 @@ cargo run --locked -p kuery</pre>
 </section>
 </main>
 
+<dialog class="viewer" aria-label="Full resolution screenshot">
+<form method="dialog">
+<button type="button" data-zoom aria-controls="full-screen">Actual size</button>
+<button type="submit" autofocus aria-label="Close screenshot">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+</button></form>
+<div class="viewer-frame" id="full-screen" tabindex="0" role="region" aria-label="Screenshot">
+</div>
+</dialog>
+
 <footer class="foot">
 <div class="tile t1"><p>Kuery keeps UI, results and data engines apart: Arrow-backed results, Polars for files, one adapter per database.</p><p class="muted" style="font-size: 14px">© 2026 Ángel Afonso</p></div>
-<nav class="tile t2" aria-label="Footer"><ul><li><a href="#features">Features</a></li><li><a href="#sources">Sources</a></li><li><a href="#workflow">Workflow</a></li><li><a href="#download">Download</a></li><li><a href="https://github.com/Binaretech/kuery/blob/main/docs/guide.md">User guide</a></li></ul></nav>
+<nav class="tile t2" aria-label="Footer"><ul><li><a href="#features">Features</a></li><li><a href="#sources">Sources</a></li><li><a href="#workflow">Workflow</a></li><li><a href="#agents">Agent chat</a></li><li><a href="#download">Download</a></li><li><a href="https://github.com/Binaretech/kuery/blob/main/docs/guide.md">User guide</a></li></ul></nav>
 <div class="tile t3"><p>Early prototype, in active development.</p><p class="muted" style="font-size: 14px">macOS · Windows · Linux</p></div>
 <div class="tile t4"><p class="muted" style="font-size: 14px">Source, issues and releases</p><a href="https://github.com/Binaretech/kuery">github.com/Binaretech/kuery</a></div>
-<div class="tile t5"><img src="assets/kuery.png" width="120" height="120" alt=""><span>kuery</span></div>
+<div class="tile t5"><img src="assets/kuery.png" width="120" height="120" alt="" loading="lazy"><span>kuery</span></div>
 <a class="tile t6" href="https://github.com/Binaretech/kuery">Star it on GitHub<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M6 18 18 6"/><path d="M8 6h10v10"/></svg></a>
 </footer>
 </div>
