@@ -43,7 +43,7 @@ After editing the file, restart Kuery to apply all three preferences. If Kuery c
 
 **Toggle Automatic Update Checks** changes the saved preference. **Check for Updates…** still works with automatic checks off on supported release builds.
 
-Kuery reads the agent command only from your user settings. Opening a project never starts the agent. Choose **Connect with Kuery tools** to offer MCP tools for that session. Kuery manages the port and token automatically.
+Kuery reads the agent command only from your user settings. Opening a project never starts the agent. Choose connections and tools in **Permissions** before selecting **Connect with Kuery tools**. Production access lasts for one chat. Model selection and history depend on the agent. Kuery manages the port and token automatically.
 
 ## Keyboard shortcuts
 

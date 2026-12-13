@@ -1036,7 +1036,8 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
    agent that supports v1 over stdio. Enter its command and arguments, for
    example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
-   Choose **Connect with Kuery tools** to give it access to this window or
+   Open **Permissions** to choose SQL connections and tools.
+   Choose **Connect with Kuery tools** to share them or
    **Chat only** to share just your messages and the project path. Enter in
    the command field starts chat only. If Kuery cannot find the executable,
    use its full path. Quote paths that contain spaces.
@@ -1048,7 +1049,8 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 3. Press Enter to send or Shift+Enter for a new line. **Stop** requests
    cancellation. **Copy** copies the reply. Review any SQL before running
    it in the editor. **Disconnect** stops the agent, even if it is waiting
-   for a response. Connecting again starts a fresh conversation.
+   for a response. Connecting again starts a fresh conversation unless you
+   select **Resume from history**.
 
 ### Agent commands
 
@@ -1077,6 +1079,43 @@ Opening a project never launches the command.
 command = "opencode acp"
 ```
 
+### Models and history
+
+When the agent offers a model selector through ACP configuration options,
+Kuery shows the current model above the conversation. Choose **Change model**
+between messages. The agent confirms the new selection. If the agent
+declines, the chat stays open. Agents without a model selector use their own
+defaults.
+
+To continue an earlier chat, disconnect first. Enter the same agent command,
+check **Resume from history** and choose **Chat only** or **Connect with Kuery
+tools**. Choose a conversation for this project folder. **Load more** requests
+the next page when available. The agent must support both `session/list`
+and `session/load`. If it doesn't, start a new chat.
+
+The agent stores the history and decides which messages to replay. Kuery
+keeps the displayed conversation in memory. Changing permissions limits
+future calls. The agent may still remember content shared earlier.
+
+### Tool permissions
+
+Open your SQL connections before connecting the agent. In **Permissions**,
+choose the connections to share and uncheck any individual tools you want
+to disable. Click **Done**, then **Connect with Kuery tools**.
+
+- Open development and staging connections start selected. Production
+  connections require an explicit selection for each chat.
+- A new or reconnected database is outside the current chat's permissions,
+  even if its name matches a previously shared connection. Disconnect and
+  reconnect the agent to update access.
+- Tool choices apply across the selected connections and stay in this
+  window. Disabled tools are hidden from the agent and Kuery rejects direct
+  calls to them. For example, turn off `request_write` to prevent write
+  requests or `explain_analyze` to allow only estimates through the plan tools.
+- `read_editor` and `read_results` also cover File SQL. Turn them off to
+  keep local file queries and results out of automatic reads. **Attach SQL**
+  still lets you share a fragment manually in either chat mode.
+
 ### Kuery tools (MCP)
 
 **Connect with Kuery tools** registers a session-specific stdio server in
@@ -1088,21 +1127,29 @@ to the server. The chat lists the tools requested for each message.
 **Disconnect** ends access. Hiding the panel keeps the
 conversation running.
 
-Open a SQL connection and try “List the tables on the active connection,
+With a shared SQL connection, try “List the tables on the active connection,
 describe the orders table and open a query to count orders by month.”
 
 | Tools | Scope |
 | --- | --- |
-| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | SQL connections already open in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
+| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
+| `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
+| `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |
 | `request_write` | Ask to run one INSERT, UPDATE or DELETE. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
 
-While answering a message, the agent can read **all open SQL connections**
-in the project, including production, without asking for each read. The
-editor and data may contain secrets. Use **Chat only** for sensitive
-projects. Query and grid samples include at most 100 rows and 128 columns,
+Try “Estimate the plan for my current query and explain the most expensive
+step.” Both plan tools accept one read-only SELECT or WITH. A measured plan
+executes the query and may put load on the server. The plan can include
+literal values. Kuery returns up to 64 KiB of plan text and marks longer
+plans as `truncated`.
+
+While answering a message, the agent can read shared connections without
+asking for each read. The editor and data may contain secrets. Use **Chat
+only** for sensitive projects. Query and grid samples include at most
+100 rows and 128 columns,
 with a 64 KiB budget for column names and values. Check `truncated` before
 drawing conclusions from a sample.
 

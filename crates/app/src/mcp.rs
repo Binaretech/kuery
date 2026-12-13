@@ -131,12 +131,24 @@ async fn serve(
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Handler {
+    enabled: Arc<Vec<Tool>>,
     turn: Arc<Mutex<Option<Sender<Call>>>>,
 }
 
 impl Handler {
+    pub fn new(disabled: std::collections::BTreeSet<String>) -> Self {
+        let enabled = tools()
+            .into_iter()
+            .filter(|tool| !disabled.contains(tool.name.as_ref()))
+            .collect();
+        Self {
+            enabled: Arc::new(enabled),
+            turn: Arc::default(),
+        }
+    }
+
     async fn dispatch(&self, operation: Operation, tool: Option<String>) -> Answer {
         let turn = self
             .turn
@@ -158,7 +170,7 @@ impl Handler {
     /// approve an agent-side action automatically or for future calls.
     pub async fn ask_permission(&self, name: &str, input: Option<&Value>) -> bool {
         let name = name.trim();
-        let known = tools().iter().any(|tool| {
+        let known = self.enabled.iter().any(|tool| {
             ["mcp__kuery__", "kuery_", "kuery.", "kuery/"]
                 .iter()
                 .any(|prefix| name.strip_prefix(prefix) == Some(tool.name.as_ref()))
@@ -222,13 +234,21 @@ pub enum Operation {
         connection: String,
         sql: String,
     },
+    ExplainQuery {
+        connection: String,
+        sql: String,
+    },
+    ExplainAnalyze {
+        connection: String,
+        sql: String,
+    },
     RequestWrite {
         connection: String,
         sql: String,
     },
 }
 
-fn tools() -> Vec<Tool> {
+pub fn tools() -> Vec<Tool> {
     let tool = |name: &'static str, description: &'static str, fields: &[&str], read_only| {
         let mut properties = serde_json::Map::new();
         for field in fields {
@@ -297,6 +317,18 @@ fn tools() -> Vec<Tool> {
             true,
         ),
         tool(
+            "explain_query",
+            "Estimate the plan for one read-only SELECT or WITH on PostgreSQL or SQL Server without executing it.",
+            &["connection", "sql"],
+            true,
+        ),
+        tool(
+            "explain_analyze",
+            "Ask permission to execute one read-only SELECT or WITH and measure its plan on PostgreSQL or SQL Server.",
+            &["connection", "sql"],
+            true,
+        ),
+        tool(
             "request_write",
             "Only for an explicit user request. Ask the user to approve one INSERT, UPDATE or DELETE in a new transaction. Only the user can commit it.",
             &["connection", "sql"],
@@ -318,7 +350,7 @@ impl ServerHandler for Handler {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult {
-            tools: tools(),
+            tools: self.enabled.as_ref().clone(),
             ..Default::default()
         })
     }
@@ -328,6 +360,13 @@ impl ServerHandler for Handler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // Enforce the same allowlist for direct calls, even if the agent skipped tools/list.
+        if !self.enabled.iter().any(|tool| tool.name == request.name) {
+            return Err(ErrorData::invalid_params(
+                "Tool unavailable in this session.",
+                None,
+            ));
+        }
         let args = request.arguments.unwrap_or_default();
         let operation = serde_json::from_value(json!({"name":request.name,"arguments":args}))
             .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?;

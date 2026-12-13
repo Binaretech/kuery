@@ -86,7 +86,14 @@ export const groups = [
       chapter(
         'agents',
         'Agent chat (ACP)',
-        [take('Agent chat (ACP)'), take('Agent commands'), take('Default agent'), take('Kuery tools (MCP)')],
+        [
+          take('Agent chat (ACP)'),
+          take('Agent commands'),
+          take('Default agent'),
+          take('Models and history'),
+          take('Tool permissions'),
+          take('Kuery tools (MCP)'),
+        ],
         'agent-chat.png',
       ),
     ],

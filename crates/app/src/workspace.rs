@@ -2812,6 +2812,11 @@ mod tests {
     fn acp_panel_toggles_without_changing_the_active_query(cx: &mut TestAppContext) {
         let dir = temp_dir("acp");
         let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let db = query.read_with(cx, |tab, _| tab.db().clone());
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, _| tree.add_test_database(db))
+        });
         cx.dispatch_action(window, ToggleAgentChat);
         cx.run_until_parked();
         let panel = cx.update(|cx| {
@@ -2834,6 +2839,78 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "requires KUERY_TEST_PLAN_DATABASE_URL pointing to a test PostgreSQL server"]
+    async fn mcp_plans_ask_before_measuring(cx: &mut TestAppContext) {
+        use crate::mcp::Operation::{ExplainAnalyze, ExplainQuery};
+        let url = std::env::var("KUERY_TEST_PLAN_DATABASE_URL").unwrap();
+        let dir = temp_dir("mcp-plan");
+        let (window, workspace, _) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let opener: Opener = Arc::new(move |access| kuery_pg::open(&url, access));
+        let db = Db::new(
+            "pg".into(),
+            Environment::Development,
+            Session::open(opener, Access::ReadOnly).await.unwrap(),
+            "test".into(),
+            None,
+        );
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, _| tree.add_test_database(db.clone()))
+        });
+        let run = |cx: &mut TestAppContext, operation| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    view.agent_operation(operation, &[db.session_key()], window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let estimate = run(
+            cx,
+            ExplainQuery {
+                connection: "pg".into(),
+                sql: "SELECT 42".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(estimate["plan"].as_str().unwrap().contains("Node Type"));
+        assert_eq!(estimate["analyzed"], false);
+        assert!(!cx.has_pending_prompt());
+        let measure = || ExplainAnalyze {
+            connection: "pg".into(),
+            sql: "SELECT 42".into(),
+        };
+        let refused = run(cx, measure());
+        cx.simulate_prompt_answer("Cancel");
+        assert!(refused.await.is_err());
+        let approved = run(cx, measure());
+        cx.simulate_prompt_answer("Run and Measure");
+        let result = approved.await.unwrap();
+        assert!(result["plan"].as_str().unwrap().contains("Actual Rows"));
+        assert_eq!(result["analyzed"], true);
+        for sql in [
+            "SELECT 1; SELECT 2",
+            "DELETE FROM test",
+            "WITH deleted AS (DELETE FROM test RETURNING *) SELECT * FROM deleted",
+        ] {
+            assert!(
+                run(
+                    cx,
+                    ExplainAnalyze {
+                        connection: "pg".into(),
+                        sql: sql.into()
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert!(!cx.has_pending_prompt());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     async fn mcp_respects_the_project_read_boundary_and_write_approval(cx: &mut TestAppContext) {
         use crate::mcp::Operation::*;
         use kuery_core::session::{RunOptions, collect};
@@ -2843,7 +2920,9 @@ mod tests {
         let db = query.read_with(cx, |tab, _| tab.db().clone());
         let run = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
-                workspace.update(cx, |view, cx| view.agent_operation(operation, window, cx))
+                workspace.update(cx, |view, cx| {
+                    view.agent_operation(operation, &[db.session_key()], window, cx)
+                })
             })
             .unwrap()
         };
@@ -2856,9 +2935,69 @@ mod tests {
             view.explorer
                 .update(cx, |tree, _| tree.add_test_database(db.clone()))
         });
+        let restricted = |cx: &mut TestAppContext, operation| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    view.agent_operation(operation, &[], window, cx)
+                })
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            restricted(cx, ListConnections {}).await.unwrap()["connections"],
+            serde_json::json!([])
+        );
+        for operation in [
+            ReadEditor {},
+            ReadResults {},
+            select("select 1"),
+            OpenQuery {
+                connection: "local".into(),
+                sql: "select 1".into(),
+            },
+            RequestWrite {
+                connection: "local".into(),
+                sql: "delete from items".into(),
+            },
+            ExplainQuery {
+                connection: "local".into(),
+                sql: "select 1".into(),
+            },
+        ] {
+            assert!(restricted(cx, operation).await.is_err());
+            assert!(!cx.has_pending_prompt());
+        }
         let list = run(cx, ListConnections {}).await.unwrap();
         assert_eq!(list["connections"][0]["connection"], "local");
         assert!(!list.to_string().contains("test.sqlite"));
+        for sql in [
+            "select 1; select 2",
+            "delete from items",
+            "select load_extension('missing')",
+        ] {
+            assert!(
+                run(
+                    cx,
+                    ExplainAnalyze {
+                        connection: "local".into(),
+                        sql: sql.into()
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert!(!cx.has_pending_prompt());
+        }
+        let unsupported = run(
+            cx,
+            ExplainQuery {
+                connection: "local".into(),
+                sql: "select 1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(unsupported.contains("PostgreSQL"));
         let create = "create table items (id integer primary key, name text)";
         collect(
             db.session

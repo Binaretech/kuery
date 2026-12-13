@@ -2,6 +2,7 @@
 //! saved connection or serialize its settings for an agent.
 
 use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
+use crate::connection::SessionKey;
 use crate::history::HistoryEntry;
 use crate::mcp::{Answer, Operation};
 use crate::write_mode::{self, Review};
@@ -18,27 +19,49 @@ const MAX_BYTES: usize = 64 * 1024;
 const MAX_SQL: usize = 32 * 1024;
 
 impl WorkspaceView {
+    pub(crate) fn agent_databases(&self, cx: &gpui_kit::App) -> Vec<Db> {
+        let explorer = self.explorer.read(cx);
+        explorer
+            .open_connections()
+            .into_iter()
+            .filter_map(|name| explorer.db_by_name(&name))
+            .collect()
+    }
+
     pub(crate) fn agent_operation(
         &mut self,
         operation: Operation,
+        allowed: &[SessionKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Answer> {
-        self.dispatch_agent(operation, window, cx)
+        self.dispatch_agent(operation, allowed, window, cx)
             .unwrap_or_else(|message| Task::ready(Err(message)))
     }
 
     fn dispatch_agent(
         &mut self,
         operation: Operation,
+        allowed: &[SessionKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
         use Operation::*;
         let explorer = self.explorer.read(cx);
+        let permitted = |db: &Db| allowed.iter().any(|key| key.matches(db));
+        if matches!(operation, ReadEditor {} | ReadResults {})
+            && self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.db(cx))
+                .is_some_and(|db| !permitted(&db))
+        {
+            return Err("The active connection is outside this session’s permissions.".into());
+        }
         let resolve = |connection: &str| {
             explorer
                 .db_by_name(connection)
+                .filter(permitted)
                 .ok_or_else(|| "Choose a connected SQL database from list_connections.".to_owned())
         };
         let value = match operation {
@@ -62,6 +85,7 @@ impl WorkspaceView {
                 let active = self.active_db(cx);
                 let connections: Vec<_> = explorer.open_connections().into_iter()
                     .filter_map(|name| explorer.db_by_name(&name))
+                    .filter(permitted)
                     .map(|db| json!({
                         "connection": db.name.as_str(),
                         "dialect": db.session.dialect().name,
@@ -160,6 +184,47 @@ impl WorkspaceView {
                     answer
                 }));
             }
+            ExplainQuery { connection, sql } => {
+                let db = resolve(&connection)?;
+                check_plan(&db, &sql)?;
+                return Ok(cx.background_spawn(async move { plan(&db, sql, false).await }));
+            }
+            ExplainAnalyze { connection, sql } => {
+                let db = resolve(&connection)?;
+                check_plan(&db, &sql)?;
+                check_reviewable(&sql)?;
+                let confirmation = window.prompt(
+                    PromptLevel::Warning,
+                    &format!(
+                        "Run EXPLAIN ANALYZE on {} ({})?",
+                        db.name,
+                        db.environment.label()
+                    ),
+                    Some(&format!(
+                        "{}\nThis executes the query and shares the measured plan.\n\n{sql}",
+                        db.target
+                    )),
+                    &["Cancel", "Run and Measure"],
+                    cx,
+                );
+                return Ok(cx.spawn(async move |this, cx| {
+                    if !matches!(confirmation.await, Ok(1)) {
+                        return Err("The user declined EXPLAIN ANALYZE.".into());
+                    }
+                    let unchanged = this
+                        .read_with(cx, |view, cx| {
+                            view.explorer
+                                .read(cx)
+                                .db_by_name(&connection)
+                                .is_some_and(|current| db.same_session(&current))
+                        })
+                        .unwrap_or(false);
+                    if !unchanged {
+                        return Err("Connection changed. Request approval again.".into());
+                    }
+                    plan(&db, sql, true).await
+                }));
+            }
             RequestWrite { connection, sql } => {
                 let db = resolve(&connection)?;
                 return self.request_agent_write(db, sql, window, cx);
@@ -216,15 +281,8 @@ fn check_size(sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn review_write(db: &Db, sql: &str) -> Result<String, String> {
-    check_size(sql)?;
-    if !db.allows(WriteKind::Transactional) {
-        return Err(
-            "The user must first allow transactional writes on this connection in Kuery.".into(),
-        );
-    }
-    // No DDL, transaction control, scripts or opaque commands. Restrict
-    // the size and bidirectional controls so the entire approval is readable.
+// Keep the complete SQL visible in approval dialogs.
+fn check_reviewable(sql: &str) -> Result<(), String> {
     if sql.len() > 2000
         || sql.lines().count() > 30
         || sql.contains([
@@ -233,6 +291,17 @@ fn review_write(db: &Db, sql: &str) -> Result<String, String> {
     {
         return Err("Open this SQL in a query tab for manual review.".into());
     }
+    Ok(())
+}
+
+fn review_write(db: &Db, sql: &str) -> Result<String, String> {
+    check_size(sql)?;
+    if !db.allows(WriteKind::Transactional) {
+        return Err(
+            "The user must first allow transactional writes on this connection in Kuery.".into(),
+        );
+    }
+    check_reviewable(sql)?;
     let dialect = db.session.dialect();
     let statements =
         Parser::parse_sql(&*dialect.parser(), sql).map_err(|_| "Cannot parse the write.")?;
@@ -273,13 +342,39 @@ fn database_error(error: QueryError) -> String {
     }
 }
 
-async fn read(db: &Db, sql: String) -> Answer {
+fn check_plan(db: &Db, sql: &str) -> Result<(), String> {
+    check_size(sql)?;
+    check_query(db, sql)?;
+    let dialect = db.session.dialect();
+    kuery_core::read_only::check_in(dialect, sql).map_err(|error| error.to_string())?;
+    if dialect.explain.is_none() {
+        return Err("Query plans are available on PostgreSQL and SQL Server.".into());
+    }
+    Ok(())
+}
+
+async fn plan(db: &Db, sql: String, analyze: bool) -> Answer {
+    let text = db
+        .session
+        .explain(sql, analyze, RunOptions::default())
+        .await
+        .map_err(database_error)?;
+    let end = text.floor_char_boundary(MAX_BYTES.min(text.len()));
+    Ok(json!({"plan":&text[..end], "analyzed":analyze, "truncated":end < text.len()}))
+}
+
+fn check_query(db: &Db, sql: &str) -> Result<(), String> {
     let dialect = db.session.dialect();
     let statements =
-        Parser::parse_sql(&*dialect.parser(), &sql).map_err(|_| "Cannot parse the query.")?;
+        Parser::parse_sql(&*dialect.parser(), sql).map_err(|_| "Cannot parse the query.")?;
     if !matches!(statements.as_slice(), [Statement::Query(_)]) {
         return Err("Only a single SELECT or WITH query is allowed.".into());
     }
+    Ok(())
+}
+
+async fn read(db: &Db, sql: String) -> Answer {
+    check_query(db, &sql)?;
     // The driver's own read-only checks still apply, including side effects
     // inside SELECT. Drop the stream after the first extra row.
     let events = db.session.run_read_only(

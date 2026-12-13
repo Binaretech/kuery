@@ -195,7 +195,21 @@ pub struct Db {
     _tunnel: Option<Arc<Tunnel>>,
 }
 
+/// Identifies one live connection without keeping it or its SSH tunnel open.
+#[derive(Clone)]
+pub struct SessionKey(std::sync::Weak<AtomicBool>);
+
+impl SessionKey {
+    pub fn matches(&self, db: &Db) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&db.writes_allowed))
+    }
+}
+
 impl Db {
+    pub fn session_key(&self) -> SessionKey {
+        SessionKey(Arc::downgrade(&self.writes_allowed))
+    }
+
     pub fn new(
         name: SharedString,
         environment: Environment,
