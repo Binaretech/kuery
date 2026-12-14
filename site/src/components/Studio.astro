@@ -1,9 +1,10 @@
 ---
-// The dashboard from public/examples/orders-dashboard.kuery.json, drawn from
-// the same orders.csv at build time so the numbers match the example files.
+// The orders dashboard (public/examples/orders-dashboard.kuery.json), drawn
+// from the same orders.csv at build time so every number matches the example.
 import orders from '../../public/examples/orders.csv?raw';
 
-const rows = orders
+type Row = { id: string; region: string; status: string; revenue: number };
+const rows: Row[] = orders
   .trim()
   .split('\n')
   .slice(1)
@@ -12,40 +13,26 @@ const rows = orders
     return { id, region, status, revenue: Number(revenue) };
   });
 
-function group(key: 'region' | 'status', value: (list: typeof rows) => number) {
-  const groups = new Map<string, typeof rows>();
-  for (const row of rows) groups.set(row[key], [...(groups.get(row[key]) ?? []), row]);
-  return [...groups].map(([label, list]) => ({ label, value: value(list) }));
-}
-const sum = (list: typeof rows) => list.reduce((total, row) => total + row.revenue, 0);
+const unique = (key: 'region' | 'status') => [...new Set(rows.map((row) => row[key]))];
+const regions = unique('region');
+const statuses = unique('status');
+const sum = (list: Row[]) => list.reduce((total, row) => total + row.revenue, 0);
+const byRegion = regions.map((region) => ({ label: region, value: sum(rows.filter((r) => r.region === region)) }));
+const byStatus = statuses.map((status) => ({ label: status, value: rows.filter((r) => r.status === status).length }));
+const peak = (list: { value: number }[]) => Math.max(...list.map((item) => item.value));
 const revenue = sum(rows);
 const orderCount = new Set(rows.map((row) => row.id)).size;
-const kpis = [
-  { label: 'sum(revenue)', value: revenue.toLocaleString('en-US') },
-  { label: 'Orders', value: String(orderCount) },
-  { label: 'Revenue per order', value: (revenue / orderCount).toFixed(2) },
-];
+const cell = (region: string, status: string) =>
+  sum(rows.filter((row) => row.region === region && row.status === status));
 
-// Bars on a 300 × 150 plot, the tallest at the top.
-function bars(values: { label: string; value: number }[]) {
-  const max = Math.max(...values.map((v) => v.value));
-  const slot = 300 / values.length;
-  const width = Math.min(56, slot * 0.6);
-  return values.map((v, i) => {
-    const height = (v.value / max) * 118;
-    return { ...v, x: slot * i + (slot - width) / 2, y: 132 - height, width, height, center: slot * (i + 0.5) };
-  });
-}
 const charts = [
-  { title: 'sum(revenue) by region', bars: bars(group('region', sum)) },
-  { title: 'Row count by status', bars: bars(group('status', (list) => list.length)) },
+  { key: 'region', title: 'sum(revenue) by region', items: byRegion, max: peak(byRegion) },
+  { key: 'status', title: 'Row count by status', items: byStatus, max: peak(byStatus) },
 ];
-const describe = (chart: (typeof charts)[number]) =>
-  `${chart.title}: ${chart.bars.map((b) => `${b.label} ${b.value}`).join(', ')}`;
-
-// The lines Kuery shows before it applies the agent's view.
+const prompt = 'Build a dashboard of revenue by region and order status.';
+const reply = 'Europe brings in 275 of the 580. Click a bar to filter the dashboard.';
 const summary = [
-  'kpi: sum(revenue), Orders, Revenue per order by region',
+  'kpi: sum(revenue), Orders, Revenue per order',
   'bars: sum(revenue) by region',
   'bars: Row count by status',
   'pivot: sum(revenue) by region, split by status',
@@ -54,18 +41,16 @@ const summary = [
 
 <section id="visualize" class="sec wrap g12 studio-layout" aria-labelledby="visualize-title">
   <div class="studio-intro">
-    <h2 class="h2" id="visualize-title">Charts and dashboards</h2>
+    <h2 class="h2" id="visualize-title">Dashboards from any result</h2>
     <p>
-      Choose <strong>Visualize</strong> on a data file or a query result. Drag fields onto a chart, add
-      formulas such as <code class="mono">SUM(revenue) / COUNT(DISTINCT order_id)</code>, and lay up to 12
-      charts over one set of filters. Save the dashboard as a <code class="mono">.kuery.json</code> file,
-      or export it as HTML, PNG, SVG, PDF or CSV.
+      Choose <strong>Visualize</strong> on a data file or a query result. Drag fields onto a chart, write
+      formulas and lay up to 12 charts over shared filters. Save the view as
+      <code class="mono">.kuery.json</code>, or export HTML, PNG, SVG, PDF or CSV.
     </p>
-    <h3 class="h3">Ask an agent for a dashboard</h3>
+    <h3 class="h3">Ask the agent for a dashboard</h3>
     <p>
-      With Kuery tools connected, the agent reads the active Visualize tab and proposes a chart or a
-      dashboard. Kuery checks it against your fields and lists each chart. Nothing changes until you
-      choose <strong>Show View</strong>.
+      The agent reads the Visualize tab and proposes a view. Kuery checks every field and changes
+      nothing until you choose <strong>Show View</strong>. Then click a bar to filter every chart.
     </p>
     <a class="tlink" href={import.meta.env.BASE_URL + 'docs/studio/'}>
       Read the Visualize guide
@@ -86,52 +71,539 @@ const summary = [
     </a>
   </div>
 
-  <figure class="studio-frame">
-    <div class="studio-bar">
-      <span class="studio-tab">Visualize · orders.csv</span>
-      <span class="studio-pages" aria-hidden="true">
-        <span>Columns</span><span>Chart</span><span class="on">Dashboard</span>
-      </span>
-    </div>
-    <div class="studio-board">
-      <dl class="studio-kpis">
-        {kpis.map(({ label, value }) => (
-          <div>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
+  <div class="studio" data-state="dashboard" data-rows={JSON.stringify(rows)} data-prompt={prompt} data-reply={reply}>
+    <div class="board">
+      <div class="top">
+        <span class="tab">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2" /></svg>
+          Visualize · orders.csv
+        </span>
+        <span class="pages" aria-hidden="true">
+          <span>Columns</span><span class="page-chart">Chart</span><span class="page-dashboard">Dashboard</span>
+        </span>
+        <button type="button" class="replay" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8" /></svg>
+          Replay
+        </button>
+      </div>
+
+      <div class="strip" role="status">
+        <span class="notice">Applied the agent’s view</span>
+        <button type="button" class="chip" data-clear hidden>
+          <span></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+        </button>
+      </div>
+
+      <div class="cards">
+        <dl class="card kpis" data-card="kpi">
+          <div><dt>sum(revenue)</dt><dd data-kpi="revenue">{revenue}</dd></div>
+          <div><dt>Orders</dt><dd data-kpi="orders">{orderCount}</dd></div>
+          <div><dt>Revenue per order</dt><dd data-kpi="average">{(revenue / orderCount).toFixed(2)}</dd></div>
+        </dl>
+        {charts.map((chart) => (
+          <div class="card" data-card={chart.key}>
+            <p class="title">{chart.title}</p>
+            <div class="plot" role="group" aria-label={chart.title} data-max={chart.max}>
+              {chart.items.map((item) => (
+                <button
+                  type="button"
+                  class="col"
+                  data-field={chart.key}
+                  data-value={item.label}
+                  aria-pressed="false"
+                  aria-label={`${item.label}: ${item.value}. Filter by ${item.label}`}
+                  style={`--h:${item.value / chart.max}`}
+                >
+                  <span class="val">{item.value}</span>
+                  <span class="well"><span class="fill"></span></span>
+                  <span class="lab">{item.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
         ))}
-      </dl>
-      {charts.map((chart) => (
-        <div class="studio-chart">
-          <p>{chart.title}</p>
-          <svg viewBox="0 0 300 160" role="img" aria-label={describe(chart)}>
-            <line x1="0" y1="132.5" x2="300" y2="132.5" />
-            {chart.bars.map((bar) => (
-              <g>
-                <rect x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="2" />
-                <text x={bar.center} y={bar.y - 6} class="value">{bar.value}</text>
-                <text x={bar.center} y="150">{bar.label}</text>
-              </g>
-            ))}
-          </svg>
+        <div class="card pivot" data-card="pivot">
+          <p class="title">sum(revenue) by region, split by status</p>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">region</th>
+                {statuses.map((status) => <th scope="col">{status}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {regions.map((region) => (
+                <tr data-region={region}>
+                  <th scope="row">{region}</th>
+                  {statuses.map((status) => (
+                    <td data-status={status}>{cell(region, status) || '—'}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      ))}
+      </div>
     </div>
-    <div class="studio-ask" role="group" aria-label="Approval Kuery shows for an agent's dashboard">
-      <p class="studio-ask-title">Show the agent’s view in Visualize · orders.csv?</p>
+
+    <aside class="chat" aria-label="Agent Chat">
+      <div class="chat-top">
+        <strong>Agent Chat</strong>
+        <span class="mcp"><i></i>MCP</span>
+      </div>
+      <ol class="log" aria-live="polite">
+        <li class="you" data-step="ask">{prompt}</li>
+        <li class="tool done" data-step="read">
+          <span class="mark" aria-hidden="true"></span>
+          <code>read_studio</code>
+          <span class="out">4 fields · 6 rows</span>
+        </li>
+        <li class="tool done" data-step="propose">
+          <span class="mark" aria-hidden="true"></span>
+          <code>propose_studio_view</code>
+          <span class="out">4 charts · shown</span>
+        </li>
+        <li class="agent" data-step="reply">{reply}</li>
+      </ol>
+      <div class="composer" aria-hidden="true">
+        <span class="draft"></span>
+        <span class="send">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
+        </span>
+      </div>
+    </aside>
+
+    <div class="ask" role="dialog" aria-labelledby="studio-ask-title" hidden>
+      <p class="ask-title" id="studio-ask-title">Show the agent’s view in Visualize · orders.csv?</p>
       <ul>
         {summary.map((line) => <li>{line}</li>)}
       </ul>
-      <p class="muted">It replaces the current chart or dashboard. Nothing is saved.</p>
-      <div class="studio-ask-actions" aria-hidden="true">
-        <span>Cancel</span>
-        <span class="on">Show View</span>
+      <p class="ask-note">It replaces the current chart or dashboard. Nothing is saved.</p>
+      <div class="ask-actions">
+        <button type="button" class="cancel">Cancel</button>
+        <button type="button" class="apply">Show View</button>
       </div>
     </div>
-    <figcaption class="muted">
-      The orders dashboard from <a href={import.meta.env.BASE_URL + 'examples/orders-dashboard.kuery.json'}>orders-dashboard.kuery.json</a>,
-      drawn from <a href={import.meta.env.BASE_URL + 'examples/orders.csv'}>orders.csv</a>.
-    </figcaption>
-  </figure>
+  </div>
 </section>
+
+<script>
+  import { once } from '../../assets/moments/lib.js';
+
+  type Row = { id: string; region: string; status: string; revenue: number };
+  type Field = 'region' | 'status';
+
+  const studio = document.querySelector<HTMLElement>('#visualize .studio')!;
+  const rows: Row[] = JSON.parse(studio.dataset.rows!);
+  const prompt = studio.dataset.prompt!;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const $ = <T extends Element = HTMLElement>(sel: string) => studio.querySelector<T>(sel)!;
+  const $$ = <T extends Element = HTMLElement>(sel: string) => [...studio.querySelectorAll<T>(sel)];
+  const step = (name: string) => $(`[data-step="${name}"]`);
+  const ask = $('.ask');
+  const draft = $('.draft');
+  const replayButton = $<HTMLButtonElement>('.replay');
+  const filters: Record<Field, string | null> = { region: null, status: null };
+  let timers: number[] = [];
+  let observer: { destroy(): void } | undefined;
+
+  const later = (ms: number, fn: () => void) => timers.push(window.setTimeout(fn, reduced.matches ? 0 : ms));
+  const stop = () => {
+    timers.forEach(clearTimeout);
+    timers = [];
+  };
+
+  // Only this sample UI changes. Nothing leaves the page.
+  function setState(state: string) {
+    studio.dataset.state = state;
+    ask.hidden = state !== 'proposal';
+  }
+
+  function toolStatus(name: string, text: string, done: boolean) {
+    const tool = step(name);
+    tool.hidden = false;
+    tool.classList.toggle('done', done);
+    tool.querySelector('.out')!.textContent = text;
+  }
+
+  const sumOf = (list: Row[]) => list.reduce((total, row) => total + row.revenue, 0);
+  const matches = (row: Row, except?: Field) =>
+    (Object.keys(filters) as Field[]).every((key) => key === except || !filters[key] || row[key] === filters[key]);
+
+  function count(el: HTMLElement, to: number, decimals = 0) {
+    const from = Number(el.textContent) || 0;
+    const text = (value: number) => (Number.isFinite(value) ? value.toFixed(decimals) : '—');
+    if (reduced.matches || from === to || !Number.isFinite(to)) {
+      el.textContent = text(to);
+      return;
+    }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / 650);
+      el.textContent = text(from + (to - from) * (1 - (1 - t) ** 3));
+      if (t < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  function render() {
+    const kept = rows.filter((row) => matches(row));
+    const orders = new Set(kept.map((row) => row.id)).size;
+    count($('[data-kpi="revenue"]'), sumOf(kept));
+    count($('[data-kpi="orders"]'), orders);
+    count($('[data-kpi="average"]'), orders ? sumOf(kept) / orders : NaN, 2);
+
+    for (const col of $$<HTMLButtonElement>('.col')) {
+      const field = col.dataset.field as Field;
+      const value = col.dataset.value!;
+      const list = rows.filter((row) => row[field] === value && matches(row, field));
+      const amount = field === 'region' ? sumOf(list) : list.length;
+      const max = Number(col.parentElement!.dataset.max);
+      const pressed = filters[field] === value;
+      col.style.setProperty('--h', String(amount / max));
+      col.querySelector('.val')!.textContent = String(amount);
+      col.setAttribute('aria-pressed', String(pressed));
+      col.classList.toggle('out', !!filters[field] && !pressed);
+      col.setAttribute('aria-label', `${value}: ${amount}. ${pressed ? 'Clear the filter' : `Filter by ${value}`}`);
+    }
+
+    for (const td of $$('.pivot td')) {
+      const region = td.closest('tr')!.dataset.region!;
+      const status = td.dataset.status!;
+      const out = (!!filters.region && filters.region !== region) || (!!filters.status && filters.status !== status);
+      td.classList.toggle('out', out);
+    }
+
+    const active = (Object.keys(filters) as Field[]).filter((key) => filters[key]);
+    const chip = $<HTMLButtonElement>('[data-clear]');
+    const label = active.map((key) => `${key} = ${filters[key]}`).join(' · ');
+    chip.hidden = !active.length;
+    chip.querySelector('span')!.textContent = label;
+    chip.setAttribute('aria-label', `Clear filters: ${label}`);
+  }
+
+  // Each card glides from where it was to where the new layout puts it.
+  function relayout(change: () => void) {
+    const cards = $$('.card');
+    const before = new Map(cards.map((card) => [card, card.getBoundingClientRect()]));
+    change();
+    if (reduced.matches) return;
+    cards.forEach((card, i) => {
+      const was = before.get(card)!;
+      const now = card.getBoundingClientRect();
+      if (!now.width) return;
+      if (!was.width) {
+        card.animate(
+          [{ opacity: 0, transform: 'translateY(14px) scale(.98)' }, { opacity: 1, transform: 'none' }],
+          { duration: 460, delay: 90 * i, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' },
+        );
+        return;
+      }
+      const dx = was.left - now.left;
+      const dy = was.top - now.top;
+      card.animate(
+        [
+          { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${was.width / now.width}, ${was.height / now.height})` },
+          { transformOrigin: 'top left', transform: 'none' },
+        ],
+        { duration: 520, easing: 'cubic-bezier(.22,1,.36,1)' },
+      );
+    });
+  }
+
+  function reset() {
+    stop();
+    filters.region = filters.status = null;
+    for (const name of ['ask', 'read', 'propose', 'reply']) step(name).hidden = true;
+    draft.textContent = '';
+    studio.classList.remove('typing');
+    render();
+    setState('chart');
+  }
+
+  function propose() {
+    step('ask').hidden = false;
+    draft.textContent = '';
+    studio.classList.remove('typing');
+    setState('reading');
+    toolStatus('read', 'reading the tab…', false);
+    later(900, () => {
+      toolStatus('read', '4 fields · 6 rows', true);
+      toolStatus('propose', 'checking fields…', false);
+      setState('proposing');
+    });
+    later(1750, () => {
+      toolStatus('propose', '4 charts · waiting for you', false);
+      setState('proposal');
+    });
+  }
+
+  function replay() {
+    reset();
+    if (reduced.matches) return propose();
+    studio.classList.add('typing');
+    [...prompt].forEach((_, i) => later(500 + i * 28, () => (draft.textContent = prompt.slice(0, i + 1))));
+    later(500 + prompt.length * 28 + 350, propose);
+  }
+
+  function apply() {
+    stop();
+    toolStatus('propose', '4 charts · shown', true);
+    step('reply').textContent = studio.dataset.reply!;
+    relayout(() => setState('dashboard'));
+    studio.classList.add('grow');
+    later(900, () => studio.classList.remove('grow'));
+    for (const kpi of $$('[data-kpi]')) kpi.textContent = '0';
+    render();
+    later(500, () => (step('reply').hidden = false));
+    $<HTMLButtonElement>('.col').focus({ preventScroll: true });
+  }
+
+  function decline() {
+    stop();
+    toolStatus('propose', 'declined', true);
+    setState('declined');
+    step('reply').textContent = 'Kept your chart. Ask again for a different view.';
+    step('reply').hidden = false;
+    replayButton.focus({ preventScroll: true });
+  }
+
+  $<HTMLButtonElement>('.apply').onclick = apply;
+  $<HTMLButtonElement>('.cancel').onclick = decline;
+  ask.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') decline();
+  });
+  for (const col of $$<HTMLButtonElement>('.col')) {
+    col.onclick = () => {
+      if (studio.dataset.state !== 'dashboard') return;
+      const field = col.dataset.field as Field;
+      filters[field] = filters[field] === col.dataset.value ? null : col.dataset.value!;
+      render();
+    };
+  }
+  $<HTMLButtonElement>('[data-clear]').onclick = () => {
+    filters.region = filters.status = null;
+    render();
+    $<HTMLButtonElement>('.col').focus({ preventScroll: true });
+  };
+
+  replayButton.hidden = false;
+  replayButton.onclick = () => {
+    observer?.destroy();
+    replay();
+  };
+
+  reset();
+  if (!reduced.matches && 'IntersectionObserver' in window) {
+    observer = once(studio, replay, { threshold: 0.6 });
+    studio.addEventListener('pointerdown', () => observer?.destroy(), { once: true });
+  } else {
+    propose();
+  }
+</script>
+
+<style>
+  .studio-layout { min-height: 100svh; align-content: center; align-items: center; row-gap: 32px; padding-block: clamp(24px, 3svh, 80px) }
+  .studio-intro { grid-column: 1 / 5 }
+  .studio-intro .h2 { text-wrap: balance }
+  .studio-intro p { color: var(--muted); margin-top: 12px; max-width: 44ch }
+  .studio-intro .h3 { margin-top: 24px }
+  .studio-intro .tlink { margin-top: 16px }
+  .studio-intro strong { font-weight: 500; color: var(--ink) }
+  .studio-intro code { font-size: .9em; color: #a4ceff }
+
+  .studio {
+    --edge: #26262c;
+    --soft: #9d9da8;
+    grid-column: 5 / -1;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 28%, 300px);
+    min-width: 0;
+    color: #ececf0;
+    background: #0d0d10;
+    border: 1px solid #2c2c33;
+    border-radius: 12px;
+    overflow: hidden;
+    font: 13px/1.4 var(--font-text);
+    letter-spacing: 0;
+    box-shadow: 0 30px 80px rgba(3, 10, 30, .45);
+  }
+  svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 12px;
+    color: inherit;
+    background: #1b1b20;
+    border: 1px solid #33333b;
+    border-radius: 7px;
+    font: 500 13px/1 var(--font-text);
+    cursor: pointer;
+    transition: filter var(--m-out, 120ms), background .2s, opacity .3s, transform var(--m-press, 90ms) var(--ease);
+  }
+  button:hover { filter: brightness(1.25) }
+  button:active { transform: scale(.97) }
+
+  .board { display: flex; flex-direction: column; min-width: 0; min-height: 560px; background: #111114 }
+  .top { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 12px 0 16px; background: #0b0b0d; border-bottom: 1px solid var(--edge) }
+  .tab { display: flex; align-items: center; gap: 8px; align-self: stretch; margin-right: auto; color: #f3f3f5; border-bottom: 2px solid var(--accent) }
+  .tab svg { color: #4da3ff }
+  .pages { display: flex; gap: 2px; padding: 3px; background: #1b1b20; border-radius: 7px; color: var(--soft) }
+  .pages span { padding: 4px 10px; border-radius: 5px; transition: background .25s, color .25s }
+  .studio:not([data-state="dashboard"]) .page-chart,
+  [data-state="dashboard"] .page-dashboard { background: #2a2a31; color: #f3f3f5 }
+  .replay { background: none; border-color: transparent; color: var(--soft) }
+
+  .strip { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 16px 0 }
+  .notice { color: var(--ok); opacity: 0; transition: opacity .3s }
+  .notice::before { content: "✓ " }
+  [data-state="dashboard"] .notice { opacity: 1 }
+  .chip { min-height: 26px; padding: 0 8px 0 10px; margin-left: auto; border-radius: 13px; background: #14243b; border-color: #24426b; color: #b8d6ff; font: 12px/1 'Geist Mono', ui-monospace, monospace }
+  .chip svg { width: 12px; height: 12px }
+
+  .cards { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 16px 16px; align-content: start }
+  .card { min-width: 0; padding: 12px 14px; background: #17171b; border: 1px solid var(--edge); border-radius: 9px }
+  .title { color: #c9c9d1 }
+  .studio:not([data-state="dashboard"]) .card:not([data-card="region"]) { display: none }
+  .studio:not([data-state="dashboard"]) [data-card="region"] { grid-column: 1 / -1 }
+
+  .kpis { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); margin: 0; padding: 0 }
+  .kpis div { padding: 12px 14px }
+  .kpis div + div { border-left: 1px solid var(--edge) }
+  .kpis dt { color: var(--soft) }
+  .kpis dd { margin: 4px 0 0; font-size: 24px; font-weight: 500; letter-spacing: -0.02em; font-variant-numeric: tabular-nums }
+
+  .plot { --plot: 118px; display: flex; gap: 6px; margin-top: 10px }
+  .studio:not([data-state="dashboard"]) .plot { --plot: 300px }
+  .col {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-rows: auto var(--plot) auto;
+    gap: 6px;
+    padding: 4px 2px 2px;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    font-weight: 400;
+  }
+  .studio:not([data-state="dashboard"]) .col { cursor: default }
+  .val { color: #e9e9ec; font-variant-numeric: tabular-nums }
+  .well { display: flex; align-items: flex-end; justify-content: center; height: 100%; border-bottom: 1px solid #33333b }
+  .fill {
+    width: min(56px, 62%);
+    height: calc(var(--h) * 100%);
+    min-height: 2px;
+    background: var(--accent);
+    border-radius: 3px 3px 0 0;
+    transform-origin: bottom;
+    transition: height .5s cubic-bezier(.22, 1, .36, 1), background .2s;
+  }
+  .lab { align-self: start; min-height: 2.5em; color: var(--soft); line-height: 1.25; text-wrap: balance }
+  [data-state="dashboard"] .col:hover { background: #1f1f25; filter: none }
+  [data-state="dashboard"] .col:hover .fill { background: #5aa2ff }
+  .col[aria-pressed="true"] .fill { background: #7cb6ff }
+  .col[aria-pressed="true"] .lab { color: #f3f3f5 }
+  .col.out { opacity: .38 }
+
+  .pivot { grid-column: 1 / -1 }
+  table { width: 100%; margin-top: 8px; border-collapse: collapse; font-variant-numeric: tabular-nums }
+  th, td { padding: 6px 8px; text-align: right; border-top: 1px solid var(--edge); transition: opacity .3s }
+  thead th { border-top: 0; color: var(--soft); font-weight: 400 }
+  th:first-child { text-align: left }
+  tbody th { font-weight: 400; color: #d6d6dc }
+  td.out { opacity: .3 }
+
+  .chat { display: flex; flex-direction: column; min-width: 0; background: #0b0b0d; border-left: 1px solid var(--edge) }
+  .chat-top { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 14px; border-bottom: 1px solid var(--edge) }
+  .chat-top strong { font-weight: 500 }
+  .mcp { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 10px; background: #10261c; color: #7fe0b3; font-size: 12px }
+  .mcp i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok) }
+  .log { flex: 1; display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 14px; list-style: none }
+  .you { align-self: flex-end; max-width: 92%; padding: 8px 11px; background: #1a2c47; color: #e3eeff; border-radius: 10px 10px 2px 10px }
+  .tool { display: grid; grid-template-columns: 16px 1fr; column-gap: 8px; row-gap: 2px; padding: 8px 10px; background: #141418; border: 1px solid var(--edge); border-radius: 8px }
+  .tool code { font: 12px/1.4 'Geist Mono', ui-monospace, monospace; color: #a4ceff; overflow-wrap: anywhere }
+  .tool .out { grid-column: 2; color: var(--soft); font-size: 12px }
+  .mark { grid-row: 1 / 3; width: 14px; height: 14px; margin-top: 1px; border: 2px solid #3a3a44; border-top-color: var(--accent); border-radius: 50% }
+  .tool.done .mark { border-color: var(--ok); background: var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2306101f' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E") center / 9px no-repeat }
+  .agent { color: #d6d6dc }
+  .composer { display: flex; align-items: center; gap: 8px; min-height: 48px; margin: 0 10px 10px; padding: 8px 8px 8px 12px; background: #141418; border: 1px solid var(--edge); border-radius: 9px; color: #e9e9ec }
+  .draft { flex: 1; min-width: 0; min-height: 1.4em }
+  .draft:empty::before { content: "Ask about this Visualize tab"; color: #8a8a95 }
+  .typing .draft::after { content: ""; display: inline-block; width: 1px; height: 1.1em; margin-left: 1px; vertical-align: -3px; background: var(--accent) }
+  .send { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; background: #26262d; color: #9d9da8; transition: background .2s, color .2s }
+  .typing .send { background: var(--accent); color: var(--on) }
+
+  .ask {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 2;
+    width: min(380px, calc(100% - 24px));
+    padding: 18px;
+    background: #1b1b20;
+    border: 1px solid #3a3a43;
+    border-radius: 12px;
+    box-shadow: 0 24px 64px #000a, 0 0 0 2000px #0006;
+    transform: translate(-50%, -50%);
+  }
+  .ask[hidden] { display: none }
+  .ask-title { font-size: 15px; font-weight: 500; color: #f3f3f5 }
+  .ask ul { margin: 12px 0; padding: 10px 12px 10px 28px; background: #121216; border-radius: 8px; color: #d6d6dc; font: 12px/1.6 'Geist Mono', ui-monospace, monospace }
+  .ask-note { color: var(--soft); font-size: 12px }
+  .ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px }
+  .cancel { background: none; border-color: transparent }
+  .apply { background: var(--accent); border-color: var(--accent); color: var(--on) }
+
+  .studio :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+  @media (max-width: 1100px) {
+    .studio-intro, .studio { grid-column: 1 / -1 }
+    .studio-intro p { max-width: 65ch }
+  }
+  @media (max-width: 760px) {
+    .studio { grid-template-columns: minmax(0, 1fr) }
+    .board { min-height: 0 }
+    .chat { border-left: 0; border-top: 1px solid var(--edge) }
+    .log { min-height: 300px }
+    .composer { min-height: 64px }
+    .pages { display: none }
+    .strip { flex-wrap: wrap }
+    .studio:not([data-state="dashboard"]) .plot { --plot: 180px }
+    .kpis dd { font-size: 19px }
+    .kpis div { padding: 10px }
+    .ask { top: 34% }
+    .ask-actions button { flex: 1 }
+    button { min-height: 44px }
+    .chip { min-height: 44px; border-radius: 22px }
+  }
+  @media (max-width: 420px) {
+    .cards { grid-template-columns: minmax(0, 1fr); padding-inline: 10px }
+    .tab { font-size: 12px }
+    .kpis dt, .lab { font-size: 12px }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .log > li:not([hidden]) { animation: rise .36s cubic-bezier(.22, 1, .36, 1) backwards }
+    .tool:not(.done) .mark { animation: spin .7s linear infinite }
+    .tool.done .mark { animation: pop .3s cubic-bezier(.3, 1.6, .5, 1) }
+    .typing .draft::after { animation: blink 1s steps(1) infinite }
+    .ask:not([hidden]) { animation: open .32s cubic-bezier(.22, 1, .36, 1) backwards }
+    .grow .fill { animation: grow .7s cubic-bezier(.22, 1, .36, 1) backwards }
+    .grow .col:nth-child(2) .fill { animation-delay: .08s }
+    .grow .col:nth-child(3) .fill { animation-delay: .16s }
+    .grow .pivot td { animation: rise .4s .3s backwards }
+    [data-state="dashboard"] .col:active { transform: scale(.97) }
+    @keyframes rise { from { opacity: 0; transform: translateY(6px) } }
+    @keyframes spin { to { transform: rotate(1turn) } }
+    @keyframes pop { from { transform: scale(.4) } }
+    @keyframes open { from { opacity: 0; transform: translate(-50%, calc(-50% + 10px)) scale(.97) } }
+    @keyframes grow { from { transform: scaleY(0) } }
+    @keyframes blink { 50% { opacity: 0 } }
+  }
+</style>
