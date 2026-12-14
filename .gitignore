@@ -3,3 +3,9 @@
 /dev/shop.sqlite
 
 .DS_Store
+
+# Local tool state and design-skill output.
+/.claude/settings.local.json
+/.taste-skill/
+/.impeccable/
+/generated_images/
