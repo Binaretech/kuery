@@ -9,6 +9,7 @@
 
 mod acp;
 mod activity_tab;
+mod agent_discovery;
 mod agent_panel;
 mod app;
 mod app_icon;

@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::acp::{self, Command, Event, Prompt};
+use crate::agent_discovery::{self, Found};
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
@@ -91,6 +92,9 @@ pub struct AgentPanel {
     root: PathBuf,
     workspace: WeakEntity<WorkspaceView>,
     command: Entity<InputState>,
+    /// Agents found on this computer; `None` while Kuery looks.
+    agents: Option<Vec<Found>>,
+    _discovery: Task<()>,
     draft: Entity<TextareaState>,
     conversation: Option<Conversation>,
     permissions: Permissions,
@@ -113,7 +117,7 @@ impl AgentPanel {
     ) -> Self {
         let command = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("ACP command and arguments")
+                .placeholder("Or enter an ACP command and arguments")
                 .default_value(settings::agent_command())
         });
         let draft = cx.new(|cx| {
@@ -125,10 +129,10 @@ impl AgentPanel {
         cx.subscribe_in(
             &command,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.connect(false, window, cx);
-                }
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.connect(false, window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         )
         .detach();
@@ -142,11 +146,14 @@ impl AgentPanel {
             cx.notify();
         })
         .detach();
+        let discovery = Self::discover_agents(window, cx);
         Self {
             inline_enabled: settings::inline_enabled(&root),
             root,
             workspace,
             command,
+            agents: None,
+            _discovery: discovery,
             draft,
             conversation: None,
             permissions: Permissions::default(),
@@ -159,6 +166,94 @@ impl AgentPanel {
             pending: None,
             error: None,
         }
+    }
+
+    /// Looks for installed agents and, when no command is set yet, picks the
+    /// first one, so connecting needs no typing.
+    fn discover_agents(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_spawn(async { agent_discovery::discover() })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.found_agents(found, window, cx));
+        })
+    }
+
+    fn found_agents(&mut self, found: Vec<Found>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command.read(cx).value().trim().is_empty()
+            && let Some(first) = found.first()
+        {
+            let command = first.command.clone();
+            self.command
+                .update(cx, |input, cx| input.set_value(command, window, cx));
+        }
+        self.agents = Some(found);
+        cx.notify();
+    }
+
+    fn agent_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.command.read(cx).value().trim().to_owned();
+        let secondary =
+            |text: &'static str| div().text_color(color(theme::TEXT_SECONDARY)).child(text);
+        let list = v_flex().gap_1();
+        let Some(found) = &self.agents else {
+            return list.child(secondary("Looking for installed agents…"));
+        };
+        if found.is_empty() {
+            let again = Button::new("agents-again")
+                .small()
+                .label("Look Again")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.agents = None;
+                    this._discovery = Self::discover_agents(window, cx);
+                    cx.notify();
+                }));
+            return list
+                .child(secondary(
+                    "No ACP agent found on this computer. Install one, such as Claude Code, Codex, Gemini CLI or OpenCode, then choose Look Again, or enter its command.",
+                ))
+                .child(h_flex().child(again));
+        }
+        list.children(found.iter().enumerate().map(|(i, agent)| {
+            let selected = agent.command == current;
+            let command = agent.command.clone();
+            v_flex()
+                .id(("agent-choice", i))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(color(if selected {
+                    theme::ACCENT
+                } else {
+                    theme::CONTROL_BORDER
+                }))
+                .when(selected, |row| row.bg(color(theme::ACTIVE)))
+                .cursor_pointer()
+                .hover(|row| row.bg(color(theme::HAIRLINE)))
+                .child(div().font_weight(FontWeight::MEDIUM).child(agent.name))
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(crate::assets::MONO_FAMILY)
+                        .text_color(color(theme::TEXT_SECONDARY))
+                        .child(agent.command.clone()),
+                )
+                .when(agent.downloads, |row| {
+                    row.child(
+                        div()
+                            .text_color(color(theme::TEXT_TERTIARY))
+                            .child("npx downloads the adapter the first time."),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let command = command.clone();
+                    this.command
+                        .update(cx, |input, cx| input.set_value(command, window, cx));
+                    this.error = None;
+                    cx.notify();
+                }))
+        }))
     }
 
     #[cfg(test)]
@@ -254,7 +349,8 @@ impl AgentPanel {
         }
         let command = self.command.read(cx).value().trim().to_owned();
         if command.is_empty() {
-            self.error = Some("Enter the command for an installed ACP agent.".into());
+            self.error =
+                Some("Choose an agent or enter the command of an installed ACP agent.".into());
             cx.notify();
             return;
         }
@@ -404,6 +500,15 @@ impl AgentPanel {
             }
             Event::Ready(name) => {
                 chat.name = Some(name);
+                // The agent that connected becomes the one to prefill.
+                // Tests never touch the user's settings file.
+                if !cfg!(test)
+                    && !chat.command.is_empty()
+                    && chat.command != settings::agent_command()
+                    && let Err(error) = settings::set_agent_command(&chat.command)
+                {
+                    eprintln!("kuery: could not remember the agent command: {error}");
+                }
                 if !chat.replaying {
                     self.turns.clear();
                 }
@@ -1026,6 +1131,7 @@ impl AgentPanel {
             .gap_2()
             .flex_shrink_0()
             .child("Run a trusted ACP agent")
+            .child(self.agent_choices(cx))
             .when(!self.draft.read(cx).value().is_empty(), |col| col.child("Draft ready. Connect to review it before sending."))
             .when(self.attachment.is_some(), |col| col.child("Preparing context…"))
             .child(Input::new(&self.command).aria_label("ACP command"))
@@ -1159,6 +1265,37 @@ pub(crate) fn check_draft(
     window: gpui_kit::AnyWindowHandle,
     cx: &mut gpui::TestAppContext,
 ) {
+    // Found agents prefill an empty command and never replace a typed one.
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            assert_eq!(panel.agents, Some(Vec::new()));
+            let found = vec![
+                Found {
+                    name: "OpenCode",
+                    command: "opencode acp".into(),
+                    downloads: false,
+                },
+                Found {
+                    name: "Codex",
+                    command: "codex-acp".into(),
+                    downloads: false,
+                },
+            ];
+            let value = |panel: &AgentPanel, cx: &App| panel.command.read(cx).value().to_string();
+            panel
+                .command
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            panel.found_agents(found.clone(), window, cx);
+            assert_eq!(value(panel, cx), "opencode acp");
+            panel
+                .command
+                .update(cx, |input, cx| input.set_value("codex-acp", window, cx));
+            panel.found_agents(found, window, cx);
+            assert_eq!(value(panel, cx), "codex-acp");
+        })
+    })
+    .unwrap();
     let (prompts, requests) = async_channel::bounded(1);
     panel.update(cx, |panel, cx| {
         panel.editing_permissions = true;
