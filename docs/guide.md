@@ -1307,13 +1307,14 @@ Open a project and choose **View → Toggle Agent Chat (ACP)** or press
 and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 
 1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
-   agent that supports v1 over stdio. Enter its command and arguments, for
-   example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
+   agent that supports v1 over stdio. Kuery lists the
+   [agents it finds](#agent-commands) and selects the last one you connected,
+   or else the first. Choose another to switch, or enter any command and
+   arguments, for example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
    Open **Permissions** to choose SQL connections and tools.
    Choose **Connect with Kuery tools** to share them or
    **Chat only** to share just your messages and the project path. Enter in
-   the command field starts chat only. If Kuery cannot find the executable,
-   use its full path. Quote paths that contain spaces.
+   the command field starts chat only. Quote paths that contain spaces.
 2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
    dialect and the text that **Run** would use to your editable draft.
    Select the exact fragment you want to share first. With no selection,
@@ -1351,14 +1352,43 @@ on its own.
 
 ### Agent commands
 
-Use the command for the agent or adapter installed on your machine.
+When Agent Chat opens, Kuery looks for these programs. It searches your
+PATH, the PATH your login shell sets up, and the folders that installers
+for Node.js, Bun and Homebrew use. Kuery starts the agent with the same
+PATH, so an agent installed with npm finds `node` even when Kuery was opened
+from the Dock. If an agent is missing from the list, install it and choose
+**Look Again**, or enter its full path.
 
-| Agent | ACP command | Kuery tools |
-| --- | --- | --- |
-| [Codex adapter](https://github.com/zed-industries/codex-acp) | `codex-acp` | Supports client-provided MCP servers. |
-| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | `claude-agent-acp` | Supports client-provided MCP servers when allowed by organizational settings. |
-| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | `agy acp` | Check the MCP indicator in Kuery. ACP chat can work even if the agent ignores client-provided servers. |
-| [OpenCode](https://opencode.ai/docs/cli/acp/) | `opencode acp` | Supports client-provided MCP servers. |
+| Agent | Kuery runs |
+| --- | --- |
+| Claude Code | `claude-agent-acp`, or with only `claude` installed, `npx -y @agentclientprotocol/claude-agent-acp@latest` |
+| Codex | `codex-acp`, or with only `codex` installed, `npx -y @agentclientprotocol/codex-acp@latest` |
+| Gemini CLI | `gemini --acp` |
+| GitHub Copilot | `copilot --acp` |
+| OpenCode | `opencode acp` |
+| Cursor | `cursor-agent acp` |
+| Google Antigravity | `agy acp` |
+| Kiro CLI | `kiro-cli acp` |
+| Qwen Code | `qwen --acp` |
+| Devin | `devin acp` |
+| Kimi CLI | `kimi acp` |
+| Mistral Vibe | `vibe-acp` |
+
+The `npx` commands need Node.js. npx downloads the adapter from npm the
+first time, so that connection takes longer. Kuery never installs or runs
+an agent until you choose **Connect with Kuery tools** or **Chat only**.
+
+Support for client-provided MCP servers, which Kuery tools need, varies:
+
+| Agent | Kuery tools |
+| --- | --- |
+| [Codex adapter](https://github.com/zed-industries/codex-acp) | Supports client-provided MCP servers. |
+| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | Supports client-provided MCP servers when allowed by organizational settings. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | Not documented. Check the MCP indicator. |
+| [OpenCode](https://opencode.ai/docs/cli/acp/) | Supports client-provided MCP servers. |
+
+Check the **MCP** indicator after connecting. ACP chat can work even if the
+agent ignores client-provided servers.
 
 Kuery passes the project directory to the agent when connecting. The agent
 runs locally with your OS permissions. It can access files independently,
@@ -1367,9 +1397,10 @@ memory for this window.
 
 ### Default agent
 
-To prefill the command across projects, add this optional section to
-`settings.toml` in the [user config directory](configuration.md#file-locations).
-Opening a project never launches the command.
+Kuery remembers the last agent that connected and selects it in every
+project. It stores the command in `settings.toml` in the
+[user config directory](configuration.md#file-locations), where you can also
+set it yourself. Opening a project never launches the command.
 
 ```toml
 [acp]
