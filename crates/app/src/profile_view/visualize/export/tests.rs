@@ -197,31 +197,3 @@ fn calculations_follow_dashboard_filters_and_roundtrip(cx: &mut gpui::TestAppCon
         );
     });
 }
-
-#[gpui::test]
-fn tmp_dump_export_png(cx: &mut gpui::TestAppContext) {
-    let (_, panel, source) = super::super::tests::open_studio(cx);
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples");
-    let file = crate::file_tab::load_source(examples.join("orders.csv")).unwrap();
-    let set = kuery_files::FileDataset::open(file)
-        .unwrap()
-        .preview(Default::default())
-        .unwrap()
-        .results;
-    cx.update(|cx| source.update(cx, |source, cx| source.load(set, cx)));
-    cx.run_until_parked();
-    cx.update(|cx| panel.update(cx, |studio, cx| studio.open_view(cx)));
-    cx.simulate_path_prompt_response(|_| Some(vec![examples.join("orders-dashboard.kuery.json")]));
-    cx.run_until_parked();
-    cx.update(|cx| {
-        panel.update(cx, |studio, _| {
-            studio.title_text = "Q3 revenue review".into()
-        })
-    });
-    let report = cx.update(|cx| panel.read(cx).snapshot().unwrap());
-    std::fs::write(
-        "/private/tmp/claude-501/s/481806959720/scratchpad/export.png",
-        report.encode(Format::Png).unwrap(),
-    )
-    .unwrap();
-}
