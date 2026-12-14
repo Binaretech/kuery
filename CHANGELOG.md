@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/Binaretech/kuery/compare/v0.8.0...v0.9.0) - 2026-12-14
+
+### Added
+
+- build charts, pivot tables and dashboards in Visualize
+- *(app)* suggest SQL inline from the connected ACP agent
+- watch and stop running MongoDB operations
+- query MongoDB with read-only SQL and see the native query it runs
+- show MongoDB schemas, indexes and query plans
+- edit, insert and delete MongoDB documents with review
+- write to MongoDB from the console with review and audit
+- query MongoDB in a console with completion
+- connect to MongoDB and browse its databases and collections
+
+### Changed
+
+- *(mongo)* keep one check for database names and plain names
+
+### Fixed
+
+- *(mongo)* refuse SQL numbers too large for a Double
+- *(mongo)* keep a script's transaction when a read in it stops early
+- *(mongo)* refuse a pasted connection string whose password holds a bare ?
+
+### Other
+
+- *(app)* upgrade gpui-kit to 1.0.0
+
 ## [0.8.0](https://github.com/Binaretech/kuery/compare/v0.7.0...v0.8.0) - 2026-12-13
 
 ### Added
