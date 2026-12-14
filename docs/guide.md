@@ -1275,6 +1275,10 @@ values. Open a compatible result and any secondary sources, then choose
 **Visualize → View → Paste view**. Visualize recalculates the charts with
 the recipient’s data. Save the resulting view to keep a separate copy.
 
+An agent in [Agent Chat](#charts-from-the-agent) can read the active
+Visualize tab and propose a chart or dashboard. Kuery shows it only after you
+choose **Show View**.
+
 ### Export, history and saved queries
 
 The download icon in the panel (or `secondary-shift-e`, the palette or the editor's
@@ -1411,7 +1415,8 @@ to disable. Click **Done**, then **Connect with Kuery tools**.
 - `read_editor` and `read_results` also cover File SQL. Turn them off to
   keep local file queries and results out of automatic reads. **Attach SQL**
   still lets you share a fragment manually in either chat mode.
-- Turning off `read_editor` also disables `propose_edit`.
+- Turning off `read_editor` also disables `propose_edit`, and turning off
+  `read_studio` also disables `propose_studio_view`.
 
 ### AI SQL completions
 
@@ -1462,10 +1467,11 @@ remove anything sensitive before pressing Enter again to send.
 | `@results` | A sample of the active result grid. |
 | `@plan` | The last database query plan in the active SQL tab. Run Explain first. |
 | `@history` | Up to five recent SQL queries from project history matching shared connection names, including failed queries. |
+| `@studio` | The fields, row count, a sample of rows and the current chart or dashboard in the active Visualize tab. |
 
 Table and schema suggestions come from loaded catalogs on shared connections.
 They use `describe_table` and `list_tables`. The editor and grid use
-`read_editor` and `read_results`. The plan and history shortcuts attach data
+`read_editor` and `read_results`, and Visualize uses `read_studio`. The plan and history shortcuts attach data
 only when you select them. They add no MCP tools.
 
 ### Review SQL edits
@@ -1484,6 +1490,30 @@ the comparison can contain up to 32 KiB.
 
 Applying an edit leaves the SQL unexecuted. Check the combined query before
 running it. A single **Undo** restores the previous text.
+
+### Charts from the agent
+
+Open a local file or a result in [Visualize](#build-a-chart-or-pivot-table-in-visualize),
+keep its tab active and connect with Kuery tools. Ask “Read the Studio and
+build a dashboard of revenue by region and order status.” The agent reads
+the tab with `read_studio`: its fields and their kinds, the row count, a
+sample of up to 100 rows and the current chart or dashboard in the saved-view
+format. Type `@studio` to attach the same snapshot to a message yourself.
+
+The agent answers with `propose_studio_view`. Kuery checks the view against
+the tab's fields before asking you, then lists each chart's measures, group
+and split, and each filter. Choose **Show View** to replace the current chart
+or dashboard, or **Cancel** to keep it. Nothing is saved: use **Save
+dashboard** or **Save view** to keep the result. A proposal holds 1 to 12 charts with
+filters, formulas and table calculations, in the format of a `.kuery.json`
+view.
+
+The agent can read a Visualize tab while the tab it came from is open and,
+for a SQL result, while its connection is shared with the chat. A Visualize
+tab that joins results from other tabs stays private, because those rows can
+come from any connection; joins with data files are allowed. Proposals use
+the current fields and cannot add relationships. If the data changes before
+you answer, Kuery rejects the view and the agent has to read the tab again.
 
 ### Kuery tools (MCP)
 
@@ -1510,6 +1540,8 @@ describe the orders table and open a query to count orders by month.”
 | `propose_migration` | Ask to open a migration script of up to 32 KiB in a new read-only query tab for inspection. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
 | `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
+| `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
+| `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
