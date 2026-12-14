@@ -30,6 +30,9 @@ sentry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar = "2.7"
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+pdf-writer = "0.15"
+miniz_oxide = "0.8"
 # Keychain entries are named after a digest of where the password goes.
 sha2.workspace = true
 toml.workspace = true
@@ -37,7 +40,7 @@ tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
 # Headless windows for the sidebar bench; gpui-kit's own test-support clashes with the lock.
-gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

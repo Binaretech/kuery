@@ -1,4 +1,4 @@
-//! Local files reuse the SQL results grid and Profile, without a database.
+//! Local files reuse the SQL results grid and Visualize, without a database.
 
 use gpui_kit::component::Disableable as _;
 use std::path::Path;
@@ -22,7 +22,7 @@ use crate::chrome;
 use crate::commands::{QueryDataFiles, ReloadDataFile};
 use crate::context_menus::item;
 use crate::file_jobs::{self, LoadState};
-use crate::profile_view::{ProfileEvent, ProfilePanel};
+use crate::profile_view::ProfilePanel;
 use crate::results::ResultsDelegate;
 use crate::results_pane::ResultsPane;
 use crate::theme::{self, color};
@@ -60,7 +60,6 @@ pub fn data_file_error(error: &str, window: &mut Window, cx: &mut App) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Data,
-    Profile,
     Schema,
 }
 
@@ -72,7 +71,7 @@ pub struct FileTab {
     null_literal: Entity<InputState>,
     table: Entity<TableState<ResultsDelegate>>,
     results: Entity<ResultsPane>,
-    profile: Entity<ProfilePanel>,
+    pub(crate) profile: Entity<ProfilePanel>,
     preview: Option<PreviewResult>,
     error: Option<String>,
     loading: bool,
@@ -89,16 +88,8 @@ impl FileTab {
             TableState::new(ResultsDelegate::default(), window, cx).cell_selectable(true)
         });
         let results = cx.new(|cx| ResultsPane::new(table.clone(), cx));
+        // The file's columns and charts, shown in the Visualize tab.
         let profile = cx.new(|_| ProfilePanel::default());
-        // A mark picked in the Profile view shows its rows in the grid.
-        cx.subscribe(&profile, |this, _, event: &ProfileEvent, cx| {
-            let ProfileEvent::ShowRows(rows) = event;
-            this.results
-                .update(cx, |results, cx| results.filter(rows.clone(), cx));
-            this.view = View::Data;
-            cx.notify();
-        })
-        .detach();
         let null_literal = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Custom NULL value (optional)")
@@ -265,7 +256,6 @@ impl FileTab {
                 chrome::segmented().children(
                     [
                         ("file-data", "Data", AppIcon::Table, View::Data),
-                        ("file-profile", "Profile", AppIcon::Chart, View::Profile),
                         ("file-schema", "Columns", AppIcon::Plan, View::Schema),
                     ]
                     .into_iter()
@@ -278,6 +268,11 @@ impl FileTab {
                         ))
                     }),
                 ),
+            )
+            .children(
+                self.preview
+                    .as_ref()
+                    .map(|_| crate::profile_view::visualize_button()),
             )
             .child(
                 div()
@@ -447,7 +442,6 @@ impl Render for FileTab {
         }
         content = content.child(div().flex_1().min_h_0().child(match self.view {
             View::Data => self.results.clone().into_any_element(),
-            View::Profile => self.profile.clone().into_any_element(),
             View::Schema => {
                 let mut schema = v_flex()
                     .id("file-schema-list")
@@ -491,7 +485,7 @@ fn scope_label(preview: &PreviewResult) -> String {
     match &preview.scope {
         PreviewScope::Complete => format!("Complete file · {rows} · {bytes}"),
         PreviewScope::PrefixLimited { reason, .. } => format!(
-            "First {rows} · {} limit reached · {bytes} · Profile uses this prefix",
+            "First {rows} · {} limit reached · {bytes} · Visualize uses this prefix",
             match reason {
                 LimitReason::Rows => "row",
                 LimitReason::Bytes => "preview memory",
@@ -536,7 +530,7 @@ mod tests {
         };
         let prefix = scope_label(&preview);
         assert!(prefix.starts_with("First 1 row"));
-        assert!(prefix.contains("Profile uses this prefix"));
+        assert!(prefix.contains("Visualize uses this prefix"));
         assert!(!prefix.contains("10,000"));
         assert!(!prefix.contains("Complete file"));
         preview.scope = PreviewScope::Complete;

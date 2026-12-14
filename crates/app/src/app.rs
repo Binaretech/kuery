@@ -27,7 +27,16 @@ pub struct AppState {
     welcome: Option<(AnyWindowHandle, Entity<Welcome>)>,
     /// The window for data files opened with no project window open.
     files: Option<(AnyWindowHandle, Entity<FileWindow>)>,
+    /// Project windows on their way to the screen (GPUI opens windows on the
+    /// next turn of the event loop), and what waits for each.
+    opening: Vec<(PathBuf, Vec<Waiting<ProjectWindow>>)>,
+    /// What waits for the data files window while it opens.
+    files_opening: Option<Vec<Waiting<FileWindow>>>,
+    welcome_opening: bool,
 }
+
+/// Something to do with a window once it is open.
+type Waiting<V> = Box<dyn FnOnce(AnyWindowHandle, Entity<V>, &mut App)>;
 
 struct ProjectWindowEntry {
     folder: PathBuf,
@@ -81,6 +90,9 @@ pub fn init(redis: Arc<kuery_redis::Engine>, secrets: Arc<dyn SecretStore>, cx: 
         windows: Vec::new(),
         welcome: None,
         files: None,
+        opening: Vec::new(),
+        files_opening: None,
+        welcome_opening: false,
     });
     cx.on_action(|_: &OpenProject, cx| request_open(None, cx.active_window(), cx));
     cx.on_action(|action: &OpenRecentProject, cx| {
@@ -214,39 +226,98 @@ fn open_requested(folder: Option<PathBuf>, origin: Option<AnyWindowHandle>, cx: 
 /// Opens the project in `folder` in its own window, or focuses the window if
 /// it is already open.
 pub fn open_project(folder: &Path, cx: &mut App) -> Result<(), String> {
-    open_project_at(folder, None, cx).map(|_| ())
+    open_project_at(folder, None, cx, |_, _, _| {}).map(|_| ())
 }
 
-/// [`open_project`], with the window where `placement` says. Returns the
-/// new window, or `None` if the project's window was already open.
+/// [`open_project`], with the window where `placement` says. Returns whether
+/// a new window is opening: `opened` runs with it once it is on screen. It
+/// does not run when the project's window was already open or opening.
 fn open_project_at(
     folder: &Path,
     placement: Option<&Placement>,
     cx: &mut App,
-) -> Result<Option<(AnyWindowHandle, Entity<ProjectWindow>)>, String> {
+    opened: impl FnOnce(AnyWindowHandle, Entity<ProjectWindow>, &mut App) + 'static,
+) -> Result<bool, String> {
     let folder = canonical(folder);
-    if focus_existing(&folder, cx) {
-        return Ok(None);
+    if focus_existing(&folder, cx) || state(cx).opening.iter().any(|(f, _)| *f == folder) {
+        return Ok(false);
     }
 
     let project = Project::open_or_init(&folder)?;
     let options = window_options(size(px(1440.), px(900.)), placement, cx);
-    let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| ProjectWindow::new(project, window, cx))
-    })
-    .map_err(|error| format!("Could not open a window: {error}"))?;
-
-    let state = cx.global_mut::<AppState>();
-    state.windows.retain(|entry| entry.folder != folder);
-    state.windows.push(ProjectWindowEntry {
-        folder: folder.clone(),
-        handle,
-        view: view.clone(),
     });
-    crate::recent::add(&folder);
-    recents_changed(cx);
-    close_welcome(cx);
-    Ok(Some((handle, view)))
+    let waiting: Vec<Waiting<ProjectWindow>> = vec![Box::new(opened)];
+    cx.global_mut::<AppState>()
+        .opening
+        .push((folder.clone(), waiting));
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            let waiting = state
+                .opening
+                .iter()
+                .position(|(f, _)| *f == folder)
+                .map(|index| state.opening.remove(index).1)
+                .unwrap_or_default();
+            let (handle, view) = match result {
+                Ok(opened) => opened,
+                Err(error) => {
+                    eprintln!("kuery: Could not open a window: {error}");
+                    return;
+                }
+            };
+            let state = cx.global_mut::<AppState>();
+            state.windows.retain(|entry| entry.folder != folder);
+            state.windows.push(ProjectWindowEntry {
+                folder: folder.clone(),
+                handle,
+                view: view.clone(),
+            });
+            crate::recent::add(&folder);
+            recents_changed(cx);
+            close_welcome(cx);
+            for waiting in waiting {
+                waiting(handle, view.clone(), cx);
+            }
+        })
+    })
+    .detach();
+    Ok(true)
+}
+
+/// Runs `f` with the window of the project in `folder`: now if it is open,
+/// or once it is if it is opening. Does nothing if it is neither.
+fn with_project_window(
+    folder: &Path,
+    cx: &mut App,
+    f: impl FnOnce(AnyWindowHandle, Entity<ProjectWindow>, &mut App) + 'static,
+) {
+    let state = cx.global_mut::<AppState>();
+    if let Some((_, waiting)) = state.opening.iter_mut().find(|(f, _)| f == folder) {
+        waiting.push(Box::new(f));
+        return;
+    }
+    let open = state
+        .windows
+        .iter()
+        .find(|entry| entry.folder == folder)
+        .map(|entry| (entry.handle, entry.view.clone()));
+    if let Some((handle, view)) = open {
+        f(handle, view, cx);
+    }
+}
+
+/// Whether a window is open or on its way, so the welcome window is not
+/// needed.
+pub fn any_window(cx: &App) -> bool {
+    let state = state(cx);
+    !cx.windows().is_empty()
+        || !state.opening.is_empty()
+        || state.files_opening.is_some()
+        || state.welcome_opening
 }
 
 /// A new window's options: centered at `default` size, or where `placement`
@@ -313,26 +384,53 @@ pub fn open_targets(targets: &[Target], cx: &mut App) -> Opened {
             match open_project(folder, cx) {
                 Ok(()) => {
                     any = true;
-                    let folder = canonical(folder);
-                    opened = state(cx)
-                        .windows
-                        .iter()
-                        .find(|entry| entry.folder == folder)
-                        .map(|entry| entry.handle);
+                    opened = Some(canonical(folder));
                 }
                 Err(error) => errors.push(error),
             }
         }
     }
-    for target in targets {
-        if let Target::DataFile(path) = target {
-            match open_data_file(path.clone(), opened, cx) {
-                Ok(()) => any = true,
-                Err(error) => errors.push(format!("{}: {error}", path.display())),
-            }
+    let files: Vec<PathBuf> = targets
+        .iter()
+        .filter_map(|target| match target {
+            Target::DataFile(path) => Some(path.clone()),
+            Target::Project(_) => None,
+        })
+        .collect();
+    if files.is_empty() {
+        return Opened { any, errors };
+    }
+    match opened {
+        // The project's window may still be opening: the files wait for it.
+        Some(folder) => with_project_window(&folder, cx, move |handle, _, cx| {
+            let (_, errors) = open_data_files(files, Some(handle), cx);
+            report_open_errors(&errors, cx);
+        }),
+        None => {
+            let (opened, file_errors) = open_data_files(files, None, cx);
+            any |= opened;
+            errors.extend(file_errors);
         }
     }
     Opened { any, errors }
+}
+
+/// Opens each data file where [`destination`] says. Returns whether any
+/// opened, and why the others did not.
+fn open_data_files(
+    paths: Vec<PathBuf>,
+    opened: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> (bool, Vec<String>) {
+    let mut any = false;
+    let mut errors = Vec::new();
+    for path in paths {
+        match open_data_file(path.clone(), opened, cx) {
+            Ok(()) => any = true,
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    (any, errors)
 }
 
 fn open_data_file(
@@ -362,39 +460,66 @@ fn open_data_file(
                 .map_err(|_| "The project window was closed".to_string())
         }
         Destination::Files => {
-            let (handle, view) = files_window(cx)?;
-            handle
-                .update(cx, |_, window, cx| {
+            with_files_window(None, cx, move |handle, view, cx| {
+                let shown = handle.update(cx, |_, window, cx| {
                     window.activate_window();
                     view.update(cx, |files, cx| files.open_data_path(path, window, cx));
-                })
-                .map_err(|_| "The data files window was closed".to_string())
+                });
+                if shown.is_err() {
+                    eprintln!("kuery: The data files window was closed");
+                }
+            });
+            Ok(())
         }
     }
 }
 
-/// The window for data files without a project, opened if needed.
-fn files_window(cx: &mut App) -> Result<(AnyWindowHandle, Entity<FileWindow>), String> {
-    files_window_at(None, cx)
-}
-
-fn files_window_at(
+/// Runs `f` with the window for data files without a project, opened (where
+/// `placement` says) if needed.
+fn with_files_window(
     placement: Option<&Placement>,
     cx: &mut App,
-) -> Result<(AnyWindowHandle, Entity<FileWindow>), String> {
+    f: impl FnOnce(AnyWindowHandle, Entity<FileWindow>, &mut App) + 'static,
+) {
     if let Some((handle, view)) = state(cx).files.clone()
         && handle.update(cx, |_, _, _| ()).is_ok()
     {
-        return Ok((handle, view));
+        f(handle, view, cx);
+        return;
     }
+    let state = cx.global_mut::<AppState>();
+    if let Some(waiting) = state.files_opening.as_mut() {
+        waiting.push(Box::new(f));
+        return;
+    }
+    state.files_opening = Some(vec![Box::new(f)]);
     let options = window_options(size(px(1200.), px(800.)), placement, cx);
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| FileWindow::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let waiting = cx
+                .global_mut::<AppState>()
+                .files_opening
+                .take()
+                .unwrap_or_default();
+            let (handle, view) = match result {
+                Ok(opened) => opened,
+                Err(error) => {
+                    eprintln!("kuery: Could not open a window: {error}");
+                    return;
+                }
+            };
+            cx.global_mut::<AppState>().files = Some((handle, view.clone()));
+            close_welcome(cx);
+            for waiting in waiting {
+                waiting(handle, view.clone(), cx);
+            }
+        })
     })
-    .map_err(|error| format!("Could not open a window: {error}"))?;
-    cx.global_mut::<AppState>().files = Some(opened.clone());
-    close_welcome(cx);
-    Ok(opened)
+    .detach();
 }
 
 /// Brings the window of the project in `folder` to the front, if there is one.
@@ -604,31 +729,30 @@ pub fn restore_session(session: Session, cx: &mut App) -> bool {
                 if !Project::is_project(&folder) {
                     continue;
                 }
-                match open_project_at(&folder, placement, cx) {
-                    Ok(Some((handle, view))) => {
-                        any = true;
+                let restore =
+                    move |handle: AnyWindowHandle, view: Entity<ProjectWindow>, cx: &mut App| {
                         let _ = handle.update(cx, |_, window, cx| {
                             let workspace_view = view.read(cx).workspace.clone();
                             workspace_view.update(cx, |workspace_view, cx| {
                                 workspace_view.restore(workspace, window, cx)
                             });
                         });
-                    }
-                    Ok(None) => any = true,
+                    };
+                match open_project_at(&folder, placement, cx, restore) {
+                    Ok(_) => any = true,
                     Err(error) => eprintln!("kuery: {error}"),
                 }
             }
-            Contents::Files { files, active } => match files_window_at(placement, cx) {
-                Ok((handle, view)) => {
-                    any = true;
+            Contents::Files { files, active } => {
+                any = true;
+                with_files_window(placement, cx, move |handle, view, cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |files_view, cx| {
                             files_view.restore(files, active, window, cx)
                         });
                     });
-                }
-                Err(error) => eprintln!("kuery: {error}"),
-            },
+                });
+            }
         }
     }
     any
@@ -649,12 +773,27 @@ pub fn open_welcome(cx: &mut App) {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..crate::app_icon::window_options()
     };
-    if let Ok((window, view)) = gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, |window, cx| {
         window.set_window_title("Kuery");
         cx.new(|cx| Welcome::new(window, cx))
-    }) {
-        cx.global_mut::<AppState>().welcome = Some((window, view));
-    }
+    });
+    cx.global_mut::<AppState>().welcome_opening = true;
+    cx.spawn(async move |cx| {
+        let opened = task.await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            state.welcome_opening = false;
+            match opened {
+                Ok(welcome) => state.welcome = Some(welcome),
+                Err(error) => eprintln!("kuery: Could not open a window: {error}"),
+            }
+            // A project or data file opened in the meantime.
+            if !state.windows.is_empty() || state.files.is_some() {
+                close_welcome(cx);
+            }
+        })
+    })
+    .detach();
 }
 
 fn close_welcome(cx: &mut App) {

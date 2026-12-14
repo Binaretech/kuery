@@ -30,6 +30,8 @@ use crate::theme::{self, color};
 use crate::workspace::WorkspaceView;
 
 struct Conversation {
+    command: String,
+    inline: Option<crate::completion::InlineClient>,
     _task: Task<()>,
     prompts: async_channel::Sender<Command>,
     allowed: Vec<SessionKey>,
@@ -85,6 +87,7 @@ enum Pending {
 }
 
 pub struct AgentPanel {
+    inline_enabled: bool,
     root: PathBuf,
     workspace: WeakEntity<WorkspaceView>,
     command: Entity<InputState>,
@@ -140,6 +143,7 @@ impl AgentPanel {
         })
         .detach();
         Self {
+            inline_enabled: settings::inline_enabled(&root),
             root,
             workspace,
             command,
@@ -267,7 +271,7 @@ impl AgentPanel {
         let (prompts, requests) = async_channel::bounded(1);
         let (output, events) = async_channel::bounded(128);
         let worker = cx.background_spawn(acp::run(
-            command,
+            command.clone(),
             self.root.clone(),
             requests,
             output,
@@ -293,6 +297,8 @@ impl AgentPanel {
             }
         });
         self.conversation = Some(Conversation {
+            command,
+            inline: None,
             _task: task,
             prompts,
             allowed,
@@ -708,6 +714,73 @@ impl AgentPanel {
             .unwrap_or_default()
     }
 
+    fn inline_permissions(&self) -> bool {
+        [
+            "read_editor",
+            "list_schemas",
+            "list_tables",
+            "describe_table",
+        ]
+        .iter()
+        .all(|name| !self.permissions.disabled.contains(*name))
+    }
+
+    pub(crate) fn allows_inline(&self, db: &Db) -> bool {
+        self.inline_enabled
+            && self.inline_permissions()
+            && self.conversation.as_ref().is_some_and(|chat| {
+                chat.tools && chat.name.is_some() && chat.allowed.iter().any(|key| key.matches(db))
+            })
+    }
+
+    pub(crate) fn request_inline(
+        &mut self,
+        db: &Db,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<String>> {
+        if !self.allows_inline(db) {
+            return None;
+        }
+        let chat = self.conversation.as_mut()?;
+        if chat
+            .inline
+            .as_ref()
+            .is_none_or(|client| !client.matches(db))
+        {
+            chat.inline = Some(crate::completion::InlineClient::start(
+                db,
+                chat.command.clone(),
+                self.root.clone(),
+                cx,
+            ));
+        }
+        chat.inline.as_ref()?.request(prompt)
+    }
+
+    fn inline_switch(&self, cx: &Context<Self>) -> impl IntoElement {
+        let available = self.inline_permissions();
+        Checkbox::new("inline-sql")
+            .label("AI SQL completions for this project")
+            .checked(self.inline_enabled && available)
+            .disabled(!available)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                match settings::set_inline_enabled(&this.root, *on) {
+                    Ok(()) => {
+                        this.inline_enabled = *on;
+                        this.error = None;
+                        if !*on && let Some(chat) = &mut this.conversation {
+                            chat.inline = None;
+                        }
+                    }
+                    Err(err) => {
+                        this.error = Some(format!("Could not save AI completion preference: {err}"))
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
     fn permission_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let databases = self.databases(cx);
         let header = h_flex().justify_between().p_3().child("Permissions").child(
@@ -761,6 +834,9 @@ impl AgentPanel {
                 "Production access lasts for one chat. Reconnect the agent to share a newly opened database."))
             .when(databases.is_empty(), |list| list.child("No open SQL connections."))
             .children(connections)
+            .child(self.inline_switch(cx))
+            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
+                "After a pause, sends SQL context and schema names to a separate agent session on shared connections. Requires read_editor, list_schemas, list_tables and describe_table. May incur usage charges."))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Allowed tools"))
             .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
                 "Editor and result access includes File SQL. Proposing edits requires read_editor. Measured plans and writes still ask for approval."))
@@ -1048,7 +1124,28 @@ impl Render for AgentPanel {
                 }
                 column
                     .when(name.is_some(), |column| {
-                        column.child(self.session_settings(chat, cx))
+                        column.child(self.session_settings(chat, cx)).when(
+                            chat.tools && self.inline_permissions(),
+                            |col| {
+                                let hint = if self.inline_enabled {
+                                    "Tab accepts · Esc dismisses"
+                                } else {
+                                    "Sends SQL and schema context as you type."
+                                };
+                                col.child(
+                                    v_flex()
+                                        .px_3()
+                                        .py_1()
+                                        .gap_1()
+                                        .child(self.inline_switch(cx))
+                                        .child(
+                                            div()
+                                                .text_color(color(theme::TEXT_SECONDARY))
+                                                .child(hint),
+                                        ),
+                                )
+                            },
+                        )
                     })
                     .child(self.transcript(cx))
                     .child(self.composer(name.is_some() && !chat.changing, cx))
@@ -1079,6 +1176,8 @@ pub(crate) fn check_draft(
             panel.permissions.overrides.push((db.session_key(), true));
             assert!(panel.permissions.allows(&db));
             panel.conversation = Some(Conversation {
+                command: String::new(),
+                inline: None,
                 _task: Task::ready(()),
                 prompts,
                 allowed: vec![panel.databases(cx)[0].session_key()],
@@ -1154,4 +1253,40 @@ pub(crate) fn check_draft(
         })
     });
     cx.run_until_parked();
+}
+
+#[cfg(test)]
+impl AgentPanel {
+    pub(crate) fn mock_inline(
+        &mut self,
+        db: &Db,
+        cx: &mut Context<Self>,
+    ) -> (
+        async_channel::Receiver<Command>,
+        async_channel::Sender<Event>,
+    ) {
+        self.inline_enabled = false;
+        assert!(!self.allows_inline(db));
+        self.inline_enabled = true;
+        for tool in [
+            "describe_table",
+            "list_tables",
+            "read_editor",
+            "list_schemas",
+        ] {
+            self.permissions.disabled.insert(tool.into());
+            assert!(!self.allows_inline(db));
+            self.permissions.disabled.clear();
+        }
+        self.conversation.as_mut().unwrap().tools = false;
+        assert!(!self.allows_inline(db));
+        self.conversation.as_mut().unwrap().tools = true;
+        let allowed = std::mem::take(&mut self.conversation.as_mut().unwrap().allowed);
+        assert!(!self.allows_inline(db));
+        self.conversation.as_mut().unwrap().allowed = allowed;
+        assert!(self.allows_inline(db));
+        let (client, requests, output) = crate::completion::InlineClient::mock(db, cx);
+        self.conversation.as_mut().unwrap().inline = Some(client);
+        (requests, output)
+    }
 }

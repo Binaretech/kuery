@@ -32,6 +32,8 @@ struct File {
 #[derive(Default, Deserialize)]
 struct Acp {
     #[serde(default)]
+    inline_completion: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
     command: String,
 }
 
@@ -90,6 +92,35 @@ fn path() -> PathBuf {
 /// project that someone else may have authored.
 pub fn agent_command() -> String {
     read(&path()).acp.command
+}
+
+// Opt-in belongs to this user, not to a project file a collaborator can edit.
+pub fn inline_enabled(root: &Path) -> bool {
+    inline_enabled_in(&path(), root)
+}
+
+fn inline_enabled_in(file: &Path, root: &Path) -> bool {
+    root.to_str()
+        .and_then(|key| read(file).acp.inline_completion.get(key).copied())
+        .unwrap_or(false)
+}
+
+pub fn set_inline_enabled(root: &Path, on: bool) -> std::io::Result<()> {
+    set_inline_in(&path(), root, on)
+}
+
+fn set_inline_in(file: &Path, root: &Path, on: bool) -> std::io::Result<()> {
+    let key = root
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("Cannot store this project path."))?;
+    let mut projects = read(file).acp.inline_completion;
+    if on {
+        projects.insert(key.to_owned(), true);
+    } else {
+        projects.remove(key);
+    }
+    let value = toml::Value::try_from(projects).map_err(std::io::Error::other)?;
+    set_in(file, "acp", "inline_completion", value)
 }
 
 fn sidebar_width_in(path: &Path) -> f32 {
@@ -167,6 +198,24 @@ mod tests {
         set_in(&file, "acp", "command", "opencode acp".into()).unwrap();
         set_sidebar_width_in(&file, 312.).unwrap();
         assert_eq!(read(&file).acp.command, "opencode acp");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn inline_completion_is_user_opt_in_per_project() {
+        let file = temp_file("inline");
+        let a = Path::new("/work/project.one");
+        let b = Path::new("/work/project.two");
+        assert!(!inline_enabled_in(&file, a));
+        set_in(&file, "acp", "command", "my-agent".into()).unwrap();
+        set_inline_in(&file, a, true).unwrap();
+        assert!(inline_enabled_in(&file, a));
+        assert!(!inline_enabled_in(&file, b));
+        set_inline_in(&file, b, true).unwrap();
+        set_inline_in(&file, a, false).unwrap();
+        assert!(!inline_enabled_in(&file, a));
+        assert!(inline_enabled_in(&file, b));
+        assert_eq!(read(&file).acp.command, "my-agent");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

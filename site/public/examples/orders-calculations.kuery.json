@@ -1,0 +1,41 @@
+{
+  "kuery_studio": 4,
+  "filters": [],
+  "charts": [
+    {
+      "chart": "bars",
+      "group": { "name": "region", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "percent_of_total" }
+      ]
+    },
+    {
+      "chart": "area",
+      "group": { "name": "order_id", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "running_total" }
+      ]
+    },
+    {
+      "chart": "pivot",
+      "wide": true,
+      "group": { "name": "region", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum" },
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "percent_of_total" },
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "rank" }
+      ]
+    },
+    {
+      "chart": "pivot",
+      "wide": true,
+      "group": { "name": "order_id", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum" },
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "running_total" },
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "difference" },
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum", "calculation": "percent_change" }
+      ]
+    }
+  ]
+}

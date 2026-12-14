@@ -55,16 +55,16 @@ file tabs. Opening the same canonical path with the same read options focuses
 its existing tab.
 
 **Data** uses the same virtualized results grid as SQL queries, including copy
-menus. **Profile** uses the same column summaries, comparisons and charts as a
-query's results. Both views display whether
+menus. **Visualize** opens the file's column summaries, comparisons and charts
+in a tab of their own, as for a query's results. Both display whether
 the preview covers the complete file or only its first rows. **Columns** shows
 original types, inference provenance and reader notes.
 
 Use **Read options** to change the CSV separator, header/NULL handling, custom
 NULL literal, and the preview row limit. Press **Apply & reload** to apply the
 draft options, or use Reload (`secondary-r` while the file tab has focus).
-Reload clears the old preview and Profile results while preserving Profile's
-column choices by name. Errors remain in the file tab so options can be fixed
+Reload clears the old preview and its column summaries while preserving the
+column choices of Visualize by name. Errors remain in the file tab so options can be fixed
 and the read retried. A file changed on disk is accepted by reloading it.
 
 Reads run in background workers, with at most two active across all windows.
@@ -77,7 +77,7 @@ and options are not written to project settings or SQL history.
 
 Choose **Query files** in a file tab, **File › Query Open Data Files**, or that
 command in the palette. A File SQL tab reuses the SQL editor, completions,
-formatting, results grid and Profile. The source list maps quoted SQL table
+formatting, results grid and Visualize. The source list maps quoted SQL table
 names to file paths; duplicate basenames receive numeric suffixes. Use those
 names in SELECT, WITH, filters, aggregates, unions and joins, for example:
 
@@ -96,7 +96,7 @@ paths through table functions. Query tabs are temporary scratch editors.
 
 Queries use **complete source files**, not the file tabs' limited previews.
 The grid displays at most 10,000 output rows within its 64 MiB text-buffer
-budget; Profile analyzes that displayed output. Aggregates still cover the
+budget; Visualize analyzes that displayed output. Aggregates still cover the
 complete inputs. These output limits do not bound Polars' working memory.
 CSV and Parquet use lazy scans; JSON and JSONL are fully loaded and validated
 before SQL to detect incompatible values rather than silently losing them.
@@ -114,7 +114,7 @@ background, retaining its slot in the shared two-worker limit.
 
 `kuery-files` reads local CSV/TSV, JSON arrays of objects, JSONL/NDJSON and
 Parquet with Polars 0.55.2. It returns the
-existing `ResultSet` consumed by the results grid, Profile and charts, with
+existing `ResultSet` consumed by the results grid and Visualize, with
 native schema metadata and an explicit complete/prefix-limited scope.
 
 ```rust,ignore
@@ -154,9 +154,9 @@ their exact value. Records outside the preview are not validated
 
 Parquet preserves native schema; nested cells display compact JSON and binary
 cells display `0x` hexadecimal. Zoned timestamps use RFC 3339 offsets understood
-by Profile, with the original timezone retained in schema metadata; decimal and
+by Visualize, with the original timezone retained in schema metadata; decimal and
 integer text is not routed through f64. Invalid calendar values return errors.
-Profile's existing f64 calculations and timestamp-hour interpretation still
+Visualize's existing f64 calculations and timestamp-hour interpretation still
 apply. A file whose size or modification time changes must be reopened; this
 check detects changes but does not provide an atomic filesystem snapshot.
 Sources are read-only and are never added to SQL history or project settings.
@@ -876,8 +876,9 @@ for suggestions where typing alone does not, like an empty select list. The
 tab loads the catalog when it opens and again after DDL runs or a commit.
 
 In a query tab the editor and the bottom panel are split by a divider you can
-drag (double-click it to reset). The panel has a Results tab with the grid, a
-Profile tab, a Plan tab and an Output tab that logs each run (SQL, rows and
+drag (double-click it to reset). The panel has a Results tab with the grid,
+**Visualize** (which opens the results in their own tab), a Plan tab and an
+Output tab that logs each run (SQL, rows and
 time, or the error); it collapses to its tab strip with `secondary-j`, its
 button or a double-click on the strip, and running a query brings it back.
 
@@ -928,10 +929,10 @@ Clicking a changed step shows it in the plan.
 
 ### Profiling results
 
-Profile opens on a table of every column: its share of NULLs, its distinct
+**Visualize** opens on its **Columns** page: a table of every column: its share of NULLs, its distinct
 values, what it holds (the median and range of numbers, the most frequent of
 other values, the format of text such as emails or UUIDs) and a small chart.
-The columns are summarized the first time the tab is shown; a result of more
+The columns are summarized the first time the page is shown; a result of more
 than five million cells waits for "Summarize columns".
 
 A line over the table names what stands out, and each name opens its column:
@@ -1005,6 +1006,274 @@ when a single read runs (the query is prepared first to learn them; numeric
 cells then align right in the grid); otherwise they are inferred from the
 first thousand values, and the result says so. Everything runs in the
 background over the rows the grid holds.
+
+### Build a chart or pivot table in Visualize
+
+Choose **Visualize** in the toolbar of a local file, SQL result or File SQL
+result. Visualize opens in its own tab and uses the loaded rows without
+running the query again. Its switch moves between three pages: **Columns**
+(the column profile), **Chart** (the chart builder) and, once a chart is
+added to it, **Dashboard**. **Chart** on an open column in Columns starts a
+chart from that column.
+
+The Chart page opens with a chart already drawn: the first measure,
+summed, over the first date field by month (a line), or over the first
+category (columns). Text columns that hold only ISO dates or timestamps
+count as dates. Numeric columns named like keys (`id`, `order_id`,
+`customerId`) are listed with the dimensions, not summed.
+
+To compare revenue by region and order status, open
+`site/public/examples/orders.csv`. Drag fields from **Dimensions** and
+**Measures** onto the controls or choose them from the menus.
+
+| Control | Field |
+| --- | --- |
+| Group by | `region` |
+| Values | `revenue`, `sum` |
+| Color | `status` |
+
+Pick a chart type in the bar above the chart:
+
+| Type | Shows |
+| --- | --- |
+| Columns | Vertical bars, one per status side by side |
+| Bars | Horizontal bars ranked by value, for long names |
+| Stacked | How each status adds up to a region’s total |
+| Lines, Area | Trends over a date field |
+| Donut | Each group’s share of the total; groups past the tenth join **Other** |
+| Table | A heat-shaded pivot table, with a **Total** row and column when the values add up |
+| Scatter | One point per group: the first value across, the second up |
+| KPI | Each value across all filtered rows |
+
+Click the completed orders for Europe (215) to inspect the two orders
+behind that total. **Back to chart** returns to the same view. The
+original results grid stays unchanged. Hover a mark to see its value and
+row count. Values on the axes are shortened (1.2K, 3.4M), and each axis
+names its field.
+
+Drag `status` onto **Add filter** and pick `completed`. Visualize now totals
+five of the six orders. Add `region` and select `Europe` to keep just two.
+Filters apply before aggregation. Choose one exact value per field, including
+NULL. Search checks the entire column even when only 100 choices are shown.
+Click a filter to change it, **×** to remove it, or **Clear all** to remove
+all filters.
+
+**Row count** counts every row. Selecting a field and choosing **count**
+counts its non-NULL values. Numeric fields also support sum, average,
+minimum, maximum and median. Group dates by day, week, month or year.
+Missing periods leave gaps in lines. In a pivot, a dash means no rows
+matched, while NULL means the rows had no values to aggregate.
+
+#### Order the groups and keep the top ones
+
+**Natural order** keeps dates in time order and categories as they
+come. **Highest first** and **Lowest first** order the groups by the
+first value, added across every **Color** series. **Bars** and **Donut**
+start with the highest first.
+
+**All groups** draws every group, up to 200. Choose **Top 5**, **10**,
+**20** or **50** to keep only the largest groups. The title then reads,
+for example, *Top 10 · Sum of revenue by order_id*. With **Lowest first**
+it keeps the smallest instead (**Bottom 10**). Top N works on fields with
+more than 200 values, such as order or customer IDs: Visualize ranks up
+to 100,000 groups and draws the first ones. Table calculations such as
+**% of total** then cover only the groups shown. The order and the limit
+are saved with the view.
+
+#### Plot two measures against each other
+
+Choose **Scatter** to see whether two values move together, for example
+units and revenue for each category. Scatter uses the first value across
+and the second up. With a single value it adds the next numeric field.
+Group names appear beside the points when there are 30 or fewer, and
+**Color** draws one set of points per series. Hover a point to see both
+values.
+
+#### Compare measures and calculate a new one
+
+To compare two measures, drag a field onto **+ Field** or choose it
+from its menu. Each measure has its own aggregation. For example, show
+both the sum and the median of `revenue`. Use **×** to remove a measure.
+
+For an example with a formula, keep the `completed` filter, clear the
+`region` filter and set **Color** to **None**. Keep **sum(revenue)**.
+Choose **+ Calculated field**, name it **Revenue per order**, enter the
+expression below and choose **Apply**.
+
+```sql
+SUM(revenue) / COUNT(DISTINCT order_id)
+```
+
+**Columns** now shows two values for Europe. Revenue totals 215 and averages
+107.50 per order. Switch to **Table** to see both figures side by side.
+Click the calculated field’s name to edit it.
+
+Formulas support `+`, `-`, `*`, `/`, parentheses, numeric constants and
+`SUM`, `AVG`, `MEDIAN`, `MIN`, `MAX`, `COUNT` and `COUNT(DISTINCT field)`.
+Use double quotes around column names with spaces. Within an aggregate,
+arithmetic runs per row. For example, `SUM(revenue - "unit cost")` adds
+the differences for rows with both values. Outside an aggregate, arithmetic
+combines group totals. Division by zero returns NULL. Visualize evaluates
+formulas locally.
+
+#### Compare groups with table calculations
+
+Use **Show as** beside a measure to calculate across the groups in a
+chart or pivot. To keep the original amount beside the result, choose
+**Show as → Duplicate measure**, then change **Show as** on the copy.
+This also works for row counts and calculated fields.
+
+| Show as | Result |
+| --- | --- |
+| Value | The original aggregate or formula |
+| % of total | The group’s share of the sum of the visible values |
+| Running total | The sum through the current group, in display order |
+| Rank | The largest value ranks first. Ties share a rank, as in 1, 2, 2, 4 |
+| Difference from previous | Current value minus the previous group’s value |
+| % change from previous | Difference divided by the absolute previous value, multiplied by 100 |
+
+Filters apply first. Each **Color** series has its own total, ranks
+and comparisons. A zero denominator gives NULL. Running totals resume
+after gaps. Comparisons need both adjacent values, so the first group
+and the group after a missing month have no comparison. Choose **Month**
+on a date field to compare consecutive months. On a category field,
+previous means the preceding category in display order.
+
+Try **Visualize → View → Open view** on `site/public/examples/orders.csv` and
+select `site/public/examples/orders-calculations.kuery.json`. Europe ranks
+first with 275 of 580 (47.41%). Order 102 brings cumulative revenue to 195
+and is 37.5% below order 101. Click Europe to recalculate all four charts
+using its three orders. Click again to restore all six.
+
+**KPI** uses the original measures across all filtered rows. Return to a
+grouped chart to resume the calculations. Saved views and dashboard
+exports keep the calculations. The CSV stores percentages as numbers
+on a 0–100 scale, so a 25% share exports as 25.
+
+#### Join sources visually
+
+Open `orders.csv` and `regions.csv` from `site/public/examples` in the same
+window. Start **Visualize** on `orders.csv`, then open **Relationships**.
+
+1. Choose `regions.csv` under **Join with**. You can also use **+ Add file**
+   or select a finished SQL or File SQL result from another tab.
+2. Drag `region` from the left to `region` on the right, or click one field
+   on each side. Visualize suggests the keys when exactly one field name matches.
+3. Leave the type at **Left** and choose **Apply join**. The new fields
+   appear beside the fields from the orders.
+4. Group by `market`, sum `revenue` and filter `status` to `completed`.
+   International totals 340 and Domestic totals 180. **View joined rows**
+   opens the underlying grid.
+
+You can also open **Visualize → View → Open view** on `orders.csv` and select
+`site/public/examples/markets.kuery.json` with both CSV tabs open.
+
+| Join | Rows kept |
+| --- | --- |
+| Inner | Matching pairs only |
+| Left | Matching pairs and every unmatched left row |
+| Right | Matching pairs and every unmatched right row |
+| Full | Matching pairs and unmatched rows from both sides |
+
+Each relationship matches one pair of keys by equality. NULL keys never
+match. Duplicate keys create a row for every matching pair, which can
+increase sums. Visualize keeps both keys and appends suffixes such as `_2`
+to repeated names. Use **Relationships** again to add another source,
+remove the last join or reset all joins. A view can have up to eight joins.
+
+Polars runs the joins locally. Files contribute their full contents and
+queries contribute the results already loaded into Kuery. **Refresh from tabs**
+uses the current results in the other open tabs without running those queries
+again. Reload changed files before refreshing. Visualize applies the preview
+limits of 10,000 rows and 64 MiB to the final joined result. Check the row
+count above the chart before interpreting totals. Large joins can use
+more memory than the preview.
+
+#### Build an interactive dashboard
+
+Choose **Start a dashboard** (later **Add to dashboard**) on a chart. Use **+ Chart** to configure another
+visualization, then choose **Add chart**. Each chart has its own grouping,
+measures and chart type. **KPI** calculates each measure across all filtered
+rows, including distinct counts and averages.
+
+A dashboard can hold up to 12 charts. Drag a title onto another chart to move
+it. Choose **Full width** or **Half width** to arrange charts in rows.
+**Edit** opens a chart in Visualize. **Update chart** applies your changes.
+Use **×** to remove a chart. Removing the last one takes you back to the
+single chart editor.
+
+All charts share the same result, joins and filters. Click a bar, point or
+pivot cell to filter the entire dashboard by its group and split. Click
+the same mark again to remove that selection. **Shift-click** opens the
+underlying rows without changing filters. Click a KPI or **View rows** to
+inspect all rows that match the current filters.
+
+To try it, open `site/public/examples/orders.csv`, choose **Visualize →
+Open view** and select `site/public/examples/orders-dashboard.kuery.json`.
+The six orders total 580. Click **Europe** to see three orders worth 275,
+then **completed** to see two orders worth 215. **Clear all** restores the
+six orders.
+
+**Save dashboard** stores the charts, order, widths, relationships and
+shared filters in one file. **Open view** restores the dashboard.
+**Import charts** adds charts from another compatible view or dashboard
+and keeps the current data, relationships and shared filters.
+
+#### Save and reopen a view
+
+**Save view** writes a portable JSON file with chart settings, fields,
+formulas and filter values. For joins it also records secondary source
+names, keys and join types. Review names and filters before sharing the
+file. It contains no source rows, file paths, connection details or query text.
+Open the secondary sources as tabs in the same window before loading a
+joined view, including any file originally added through **+ Add file**.
+If two sources of the same kind share a name, close the duplicate first.
+
+Open a compatible result, choose **Visualize → View → Open view** and select the
+file. Visualize matches columns by name and recalculates the values using the
+current rows. Try `site/public/examples/orders.kuery.json` with
+`site/public/examples/orders.csv` to load the comparison above.
+
+The chart uses the result held in memory, including any preview limits.
+It supports up to 200 groups and 12 series. With a split, each combination
+of split value and measure counts as one series. For composite keys, casts
+or aggregation over a full file before charting, use File SQL first.
+
+Reopening **Visualize** returns to the same tab. Rerunning the query
+or reloading the file updates the chart. Changes to column names, order or
+types reset the fields and filters. Closing the source leaves the last result
+in Visualize. Closing Visualize discards unsaved changes.
+
+#### Export and share a chart or dashboard
+
+Open **Export** in Visualize after the charts finish updating. The export uses
+the current filters, chart order and widths. Preview limits still apply.
+The dashboard's title, typed over its charts, heads every export and names
+the file; a single chart uses its own title. A small "Made with Kuery" line
+closes the page.
+
+- **Offline report (.html)** opens in a browser without Kuery or a network
+  connection. Expand a chart under **Aggregated data** to read the exact
+  values. Review the labels, filter values and totals before sharing.
+- **PNG image** and **SVG image** save the complete layout. Choose SVG
+  for a scalable image or a particularly large dashboard.
+- **PDF document** paginates the layout as images. Large pivot tables
+  repeat the column headings.
+- **Aggregated data (.csv)** writes one record per chart, group, split
+  and measure. The chart number follows the dashboard order. The
+  `state` column distinguishes a numeric value (including zero) from
+  `null` and `missing` (no matching rows). To export individual records,
+  use the source result grid.
+
+For example, open the orders dashboard above and click **Europe**. The
+report shows three orders totaling 275. Click **Europe** again to export
+all six orders totaling 580.
+
+To share an editable layout, choose **Export → Copy editable view**.
+This copies the same JSON as **Save view**, including formulas and filter
+values. Open a compatible result and any secondary sources, then choose
+**Visualize → View → Paste view**. Visualize recalculates the charts with
+the recipient’s data. Save the resulting view to keep a separate copy.
 
 ### Export, history and saved queries
 
@@ -1143,6 +1412,40 @@ to disable. Click **Done**, then **Connect with Kuery tools**.
   keep local file queries and results out of automatic reads. **Attach SQL**
   still lets you share a fragment manually in either chat mode.
 - Turning off `read_editor` also disables `propose_edit`.
+
+### AI SQL completions
+
+Inline suggestions are off by default. To try them, open a database query
+tab and **Agent Chat**. In **Permissions**, select the connection and enable
+**AI SQL completions for this project**. Keep `read_editor`, `list_schemas`,
+`list_tables` and `describe_table` enabled. Choose **Connect with Kuery tools**.
+You can also toggle suggestions above the conversation while connected.
+
+1. Type `SELECT * ` with a trailing space, then pause at the end of the line.
+2. After 750 ms, Kuery can ask the agent for a single line of SQL. The
+   local completion menu takes priority while open.
+3. Press **Tab** to insert the gray text, or **Esc** to dismiss it. Typing or
+   moving the cursor cancels the pending suggestion. **Undo** removes an
+   accepted suggestion. Review the SQL before running it.
+
+Kuery automatically sends context from the current statement, the dialect
+and up to eight relevant tables with up to 20 column names and types each.
+It skips comments and masks literal values recognized by the SQL tokenizer.
+Queries and identifiers can still contain sensitive information. Turn the
+feature off for sensitive work. The prompt excludes result rows, history
+and connection settings.
+
+The first request launches the same agent command in a separate ACP session
+with its default model and no Kuery MCP tools. The agent runs with your
+permissions, may retain prompts and may charge for usage. Switching to
+another shared connection starts a separate session on the next request.
+Hiding the chat keeps suggestions active. Turning them off or disconnecting
+stops the completion process.
+
+The preference is saved per project in your local settings. **Chat only**,
+File SQL and unshared connections keep their usual local completions.
+If the agent times out or returns an unusable response, keep typing or
+press **Ctrl+Space** for the local menu.
 
 ### Context mentions
 

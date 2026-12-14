@@ -1,0 +1,37 @@
+{
+  "kuery_studio": 3,
+  "filters": [],
+  "charts": [
+    {
+      "chart": "kpi",
+      "wide": true,
+      "group": { "name": "region", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum" },
+        { "type": "formula", "name": "Orders", "expression": "COUNT(DISTINCT order_id)" },
+        { "type": "formula", "name": "Revenue per order", "expression": "SUM(revenue) / COUNT(DISTINCT order_id)" }
+      ]
+    },
+    {
+      "chart": "bars",
+      "group": { "name": "region", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum" }
+      ]
+    },
+    {
+      "chart": "bars",
+      "group": { "name": "status", "occurrence": 0 },
+      "measures": [{ "type": "rows" }]
+    },
+    {
+      "chart": "pivot",
+      "wide": true,
+      "group": { "name": "region", "occurrence": 0 },
+      "split": { "name": "status", "occurrence": 0 },
+      "measures": [
+        { "type": "column", "field": { "name": "revenue", "occurrence": 0 }, "aggregate": "sum" }
+      ]
+    }
+  ]
+}

@@ -77,6 +77,7 @@ export const groups = [
         [take('Query plans'), take('Profiling results')],
         'profile-overview.jpg',
       ),
+      chapter('studio', 'Visualize', [take('Build a chart or pivot table in Visualize')]),
       chapter(
         'writes',
         'Review changes',
@@ -93,6 +94,7 @@ export const groups = [
           take('Default agent'),
           take('Models and history'),
           take('Tool permissions'),
+          take('AI SQL completions'),
           take('Context mentions'),
           take('Review SQL edits'),
           take('Kuery tools (MCP)'),
@@ -182,6 +184,7 @@ const links: Record<string, string> = {
   '#development': 'development/#development',
   '#sql-over-open-files': 'files/#sql-over-open-files',
   '#agent-chat-acp': 'agents/',
+  '#ai-sql-completions': 'agents/#ai-sql-completions',
   'sql-for-documents.md': 'document-sql/',
   '../README.md#install-a-release': 'installation/',
   '../README.md#connect-to-a-database': 'connections/',

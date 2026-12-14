@@ -1,0 +1,685 @@
+//! A board shares one result and one set of predicates. A chart stores only
+//! its own axes and measures. Editing uses the regular Studio chart editor.
+use super::*;
+
+pub(super) const MAX_CHARTS: usize = 12;
+
+#[derive(Clone)]
+pub(super) struct Chart {
+    pub spec: Spec,
+    pub measures: Vec<Metric>,
+    pub shape: Shape,
+    pub sort: Sort,
+    pub limit: Option<usize>,
+    pub wide: bool,
+}
+
+impl Chart {
+    pub fn build(
+        &self,
+        set: &ResultSet,
+        filters: &[(usize, Match)],
+    ) -> Result<Pivot, &'static str> {
+        let bases = self
+            .measures
+            .iter()
+            .map(|m| m.base.clone())
+            .collect::<Vec<_>>();
+        if self.shape == Shape::Kpi {
+            return pivot::totals(set, &bases, filters);
+        }
+        let calculations = self
+            .measures
+            .iter()
+            .map(|m| m.calculation)
+            .collect::<Vec<_>>();
+        let Some(limit) = self.limit else {
+            let mut pivot = pivot::build(set, self.spec, &bases, filters)?;
+            order_groups(&mut pivot, self.sort);
+            return pivot.calculate(&calculations);
+        };
+        // A Top N ranks every group, then keeps the first: calculations
+        // such as a share of the total then cover only what is shown.
+        let mut pivot = pivot::build_ranked(set, self.spec, &bases, filters)?;
+        order_groups(&mut pivot, self.ranking());
+        let keep = limit.min(pivot::MAX_GROUPS);
+        pivot.groups.truncate(keep);
+        pivot.cells.truncate(keep);
+        pivot.calculate(&calculations)
+    }
+}
+
+/// Orders the groups by the first measure, summed across splits. Table
+/// calculations then follow that order, as running totals do in a BI tool.
+fn order_groups(pivot: &mut Pivot, sort: Sort) {
+    if sort == Sort::Natural || pivot.measures.is_empty() {
+        return;
+    }
+    let step = pivot.measures.len();
+    let key = |row: &[Option<pivot::Cell>]| -> f64 {
+        row.iter()
+            .step_by(step)
+            .filter_map(|cell| cell.as_ref()?.value)
+            .sum()
+    };
+    let mut order: Vec<usize> = (0..pivot.groups.len()).collect();
+    order.sort_by(|a, b| {
+        let (a, b) = (key(&pivot.cells[*a]), key(&pivot.cells[*b]));
+        if sort == Sort::Descending {
+            b.total_cmp(&a)
+        } else {
+            a.total_cmp(&b)
+        }
+    });
+    pivot.groups = order.iter().map(|i| pivot.groups[*i].clone()).collect();
+    pivot.cells = order.iter().map(|i| pivot.cells[*i].clone()).collect();
+}
+
+impl Chart {
+    /// The order a Top N keeps groups in: largest first unless asked otherwise.
+    pub fn ranking(&self) -> Sort {
+        match (self.limit, self.sort) {
+            (Some(_), Sort::Natural) => Sort::Descending,
+            (_, sort) => sort,
+        }
+    }
+
+    pub fn ranked(&self) -> Option<(usize, Sort)> {
+        self.limit.map(|n| (n, self.ranking()))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Plot {
+    pub spec: Spec,
+    pub shape: Shape,
+    pub height: f32,
+    /// About how wide the plot is drawn, to thin out crowded labels.
+    pub width: f32,
+    pub tile: Option<usize>,
+}
+
+impl Plot {
+    pub fn id(self) -> usize {
+        self.tile.map_or(0, |i| i + 1)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Dashboard {
+    pub charts: Vec<Chart>,
+    pub results: Vec<Result<Pivot, &'static str>>,
+    // An index at the end means the user is composing a new chart.
+    editing: Option<usize>,
+}
+
+impl Dashboard {
+    pub fn showing(&self) -> bool {
+        !self.charts.is_empty() && self.editing.is_none()
+    }
+
+    pub fn loaded(charts: Vec<Chart>, results: Vec<Result<Pivot, &'static str>>) -> Self {
+        Self {
+            charts,
+            results,
+            editing: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DragChart(usize, String);
+
+impl Render for DragChart {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .p_2()
+            .bg(color(theme::SELECTION))
+            .text_color(color(theme::TEXT))
+            .child(self.1.clone())
+    }
+}
+
+impl Studio {
+    pub(super) fn chart(&self) -> Chart {
+        Chart {
+            spec: self.spec.expect("chart editor has an active result"),
+            shape: self.shape,
+            sort: self.sort,
+            limit: self.limit,
+            measures: self.measures.clone(),
+            wide: false,
+        }
+    }
+
+    pub(super) fn use_chart(&mut self, chart: &Chart) {
+        self.spec = Some(chart.spec);
+        self.shape = chart.shape;
+        self.sort = chart.sort;
+        self.limit = chart.limit;
+        self.measures.clone_from(&chart.measures);
+    }
+
+    pub(super) fn edit_tile(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i > self.dashboard.charts.len() || i >= MAX_CHARTS {
+            return;
+        }
+        if let Some(chart) = self.dashboard.charts.get(i).cloned() {
+            self.use_chart(&chart);
+        }
+        self.dashboard.editing = Some(i);
+        self.build_chart(cx);
+    }
+
+    pub(super) fn finish_tile(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let i = self
+            .dashboard
+            .editing
+            .take()
+            .unwrap_or(self.dashboard.charts.len());
+        if apply {
+            if self.dashboard.charts.is_empty() {
+                self.view_path = None;
+            }
+            let mut chart = self.chart();
+            if let Some(existing) = self.dashboard.charts.get_mut(i) {
+                chart.wide = existing.wide;
+                *existing = chart;
+            } else if self.dashboard.charts.len() < MAX_CHARTS {
+                self.dashboard.charts.push(chart);
+            }
+        }
+        if let Some(first) = self.dashboard.charts.first().cloned() {
+            self.use_chart(&first);
+        }
+        self.build_chart(cx);
+    }
+
+    fn remove_tile(&mut self, i: usize, cx: &mut Context<Self>) {
+        let removed = self.dashboard.charts.remove(i);
+        if let Some(first) = self.dashboard.charts.first().cloned() {
+            self.use_chart(&first);
+        } else {
+            self.view_path = None;
+            self.use_chart(&removed);
+        }
+        self.build_chart(cx);
+    }
+
+    fn move_tile(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let len = self.dashboard.charts.len();
+        if from == to || from >= len || to >= len {
+            return;
+        }
+        let chart = self.dashboard.charts.remove(from);
+        self.dashboard.charts.insert(to, chart);
+        if self.dashboard.results.len() == len {
+            let result = self.dashboard.results.remove(from);
+            self.dashboard.results.insert(to, result);
+            cx.notify();
+        } else {
+            self.build_chart(cx);
+        }
+    }
+
+    pub(super) fn cross_filter(&mut self, fields: &[(usize, Match)], cx: &mut Context<Self>) {
+        let toggle_off = fields.iter().all(|field| self.filters.contains(field));
+        self.filters
+            .retain(|(i, _)| !fields.iter().any(|(j, _)| i == j));
+        if !toggle_off {
+            self.filters.extend_from_slice(fields);
+        }
+        self.build_chart(cx);
+    }
+
+    pub(super) fn dashboard_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = match self.dashboard.editing {
+            None if self.dashboard.charts.is_empty() => "Start a dashboard",
+            None => "Add to dashboard",
+            Some(i) if i == self.dashboard.charts.len() => "Add chart",
+            _ => "Update chart",
+        };
+        h_flex()
+            .gap(px(8.))
+            .when(self.dashboard.editing.is_some(), |row| {
+                row.child(
+                    toggle("cancel-chart", "Cancel", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_tile(false, cx))),
+                )
+            })
+            .child(
+                chrome::primary_button("dashboard-add", IconName::Plus, label, None)
+                    .on_click(cx.listener(|this, _, _, cx| this.finish_tile(true, cx))),
+            )
+    }
+
+    pub(super) fn plot_panel(
+        &self,
+        tile: Option<usize>,
+        title: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(i) = tile else {
+            return charts::panel().child(div().font_weight(FontWeight::MEDIUM).child(title));
+        };
+        let wide = self.dashboard.charts[i].wide;
+        let single = self.dashboard.charts.len() == 1;
+        let drag = DragChart(i, title.clone());
+        let heading = h_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .id(("move-chart", i))
+                    .gap_2()
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(color(theme::ACCENT)))
+                    .child(charts::footnote("⠿"))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    )
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!("{title} · Drag to move")).build(window, cx)
+                    })
+                    .on_drag(drag, |tile, _, _, cx| cx.new(|_| tile.clone())),
+            )
+            .child(
+                chrome::icon_button(("edit-chart", i), AppIcon::Pencil, "Edit chart", true)
+                    .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(i, cx))),
+            )
+            .child(
+                chrome::icon_button(
+                    ("wide-chart", i),
+                    if wide {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    },
+                    if wide { "Half width" } else { "Full width" },
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dashboard.charts[i].wide = !wide;
+                    cx.notify();
+                })),
+            )
+            .child(
+                chrome::icon_button(
+                    ("remove-chart", i),
+                    IconName::Close,
+                    if single {
+                        "Return to single chart"
+                    } else {
+                        "Remove chart"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.remove_tile(i, cx))),
+            );
+        charts::panel().min_w_0().child(heading)
+    }
+
+    pub(super) fn kpi_panel(
+        &self,
+        pivot: &Pivot,
+        tile: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.plot_panel(tile, "Key figures".to_owned(), cx)
+            .child(
+                option_row().children(pivot.measures.iter().enumerate().map(|(i, name)| {
+                    let value = pivot.cells[0][i].as_ref().and_then(|cell| cell.value);
+                    v_flex()
+                        .id((
+                            "kpi-value",
+                            tile.map_or(0, |i| i + 1) * pivot::MAX_SERIES + i,
+                        ))
+                        .flex_grow_1()
+                        .min_w(px(125.))
+                        .p_2()
+                        .gap_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(theme::ACTIVE)))
+                        .child(charts::footnote(name.clone()))
+                        .child(
+                            div()
+                                .text_size(px(26.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value.map_or_else(|| "NULL".to_string(), number)),
+                        )
+                        .tooltip(|window, cx| {
+                            Tooltip::new("View underlying rows").build(window, cx)
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.show_rows(Vec::new(), window, cx)
+                            }),
+                        )
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn render_tile(&self, i: usize, chart: &Chart, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = Plot {
+            spec: chart.spec,
+            shape: chart.shape,
+            height: 196.,
+            width: if chart.wide { 1000. } else { 480. },
+            tile: Some(i),
+        };
+        let content = match self.dashboard.results.get(i) {
+            Some(Ok(pivot)) if !pivot.groups.is_empty() => {
+                self.plot(view, pivot, cx.theme().mono_font_family.clone(), cx)
+            }
+            other => {
+                let status = match other {
+                    Some(Err(err)) => *err,
+                    None => "Grouping rows…",
+                    _ => "No rows match these filters.",
+                };
+                self.plot_panel(Some(i), self.columns()[chart.spec.dimension].clone(), cx)
+                    .child(div().py_4().child(charts::footnote(status)))
+                    .into_any_element()
+            }
+        };
+        div()
+            .id(("dashboard-tile", i))
+            .p_1()
+            .w(relative(if chart.wide { 1. } else { 0.5 }))
+            .min_w(px(350.))
+            .flex_grow_1()
+            .drag_over::<DragChart>(|s, _, _, _| s.bg(color(theme::SELECTION)))
+            .on_drop(
+                cx.listener(move |this, tile: &DragChart, _, cx| this.move_tile(tile.0, i, cx)),
+            )
+            .child(content)
+    }
+
+    pub(super) fn render_dashboard(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.dashboard.charts.len();
+        // The title sits where a document's would: large, on the page.
+        let title = div()
+            .ml(px(-8.))
+            .max_w(px(760.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
+                Input::new(&self.board_title)
+                    .appearance(false)
+                    .with_size(gpui_kit::component::Size::Size(px(23.))),
+            );
+        let header = h_flex()
+            .gap(px(8.))
+            .child(charts::footnote("Filters"))
+            .child(div().flex_1().min_w_0().child(self.filter_bar(cx)))
+            .child(
+                toggle("dashboard-rows", "View rows", false).on_click(
+                    cx.listener(|this, _, window, cx| this.show_rows(Vec::new(), window, cx)),
+                ),
+            )
+            .when(count < MAX_CHARTS, |row| {
+                row.child(toggle("dashboard-import", "Import charts", false)
+                    .tooltip(|window, cx| Tooltip::new("Use charts from another view with this dashboard’s data and filters").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.import_charts(cx))))
+                .child(
+                    chrome::primary_button("new-chart", IconName::Plus, "Chart", None)
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(count, cx))),
+                )
+            });
+        let body = v_flex().p(px(16.)).gap(px(10.)).child(title).child(header)
+            .when(self.model.joined(), |v| v.child(self.join_summary(cx)))
+            .when_some(self.view_notice.clone(), |v, text| v.child(charts::footnote(text)))
+            .child(charts::footnote("Click a mark to filter every chart; click it again to clear. Shift-click shows its rows. Drag a title to move a chart."))
+            .child(h_flex().flex_wrap().items_start().mx(px(-4.)).children(self.dashboard.charts.iter().enumerate()
+                .map(|(i, chart)| self.render_tile(i, chart, cx).into_any_element())));
+        h_flex()
+            .size_full()
+            .items_start()
+            .when(self.filter_field.is_some(), |row| {
+                row.child(self.field_list(cx))
+            })
+            .child(
+                div()
+                    .id("dashboard-body")
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::path::Path;
+
+    #[gpui::test]
+    fn shared_filters_update_every_tile_and_preserve_order_when_saved(cx: &mut TestAppContext) {
+        let (window, panel, source) = super::super::tests::open_studio(cx);
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples");
+        let file = crate::file_tab::load_source(examples.join("orders.csv")).unwrap();
+        let set = kuery_files::FileDataset::open(file)
+            .unwrap()
+            .preview(Default::default())
+            .unwrap()
+            .results;
+        cx.update(|cx| source.update(cx, |source, cx| source.load(set, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| panel.update(cx, |studio, cx| studio.open_view(cx)));
+        cx.simulate_path_prompt_response(|_| {
+            Some(vec![examples.join("orders-dashboard.kuery.json")])
+        });
+        cx.run_until_parked();
+        let europe = [(1, Match::Value("Europe".into()))];
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |studio, _| {
+                let board = &studio.dashboard;
+                assert_eq!(board.charts.len(), 4, "{:?}", studio.view_notice);
+                assert!(board.showing());
+                assert_eq!(
+                    board.results[0].as_ref().unwrap().cells[0][0]
+                        .as_ref()
+                        .unwrap()
+                        .value,
+                    Some(580.)
+                );
+            });
+        })
+        .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window, cx);
+        let bar = visual
+            .debug_bounds("studio-mark-2-1-0")
+            .expect("Europe bar");
+        let status = visual
+            .debug_bounds("studio-mark-3-0-0")
+            .expect("completed bar");
+        assert!(
+            bar.center().x < status.center().x,
+            "expected side-by-side charts: {bar:?}, {status:?}"
+        );
+        visual.simulate_click(bar.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(panel.read(cx).filters, europe, "Europe bar at {bar:?}"));
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |studio, cx| {
+                assert!(
+                    studio
+                        .dashboard
+                        .results
+                        .iter()
+                        .all(|r| r.as_ref().unwrap().rows == 3)
+                );
+                let figures = &studio.dashboard.results[0].as_ref().unwrap().cells[0];
+                assert_eq!(figures[0].as_ref().unwrap().value, Some(275.));
+                assert_eq!(figures[1].as_ref().unwrap().value, Some(3.));
+                studio.move_tile(0, 2, cx);
+                assert!(studio.dashboard.charts[2].wide);
+                studio.cross_filter(&[(2, Match::Value("completed".into()))], cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saved =
+            std::env::temp_dir().join(format!("board-{}.kuery.json", crate::project::new_id()));
+        cx.update(|cx| panel.update(cx, |studio, cx| studio.save_view(cx)));
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                studio.remove_tile(2, cx);
+                studio.cross_filter(&europe, cx);
+                assert_eq!(studio.filters.len(), 1);
+                studio.open_view(cx);
+            })
+        });
+        cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
+        cx.run_until_parked();
+        std::fs::remove_file(saved).unwrap();
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                assert_eq!(studio.filters.len(), 2);
+                let board = &studio.dashboard;
+                assert!(board.charts[2].wide && board.charts[2].shape == Shape::Kpi);
+                assert_eq!(
+                    board.results[2].as_ref().unwrap().cells[0][0]
+                        .as_ref()
+                        .unwrap()
+                        .value,
+                    Some(215.)
+                );
+                assert!(board.results.iter().all(|r| r.as_ref().unwrap().rows == 2));
+                studio.import_charts(cx);
+            })
+        });
+        cx.simulate_path_prompt_response(|_| Some(vec![examples.join("orders.kuery.json")]));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let board = &panel.read(cx).dashboard;
+            assert_eq!(board.charts.len(), 5);
+            assert_eq!(board.results[4].as_ref().unwrap().rows, 2);
+        });
+    }
+
+    #[test]
+    fn a_top_n_ranks_more_groups_than_a_chart_can_draw() {
+        use kuery_core::result_set::BatchBuilder;
+        let mut set = ResultSet::new(vec!["product".into(), "sales".into()]);
+        let mut batch = BatchBuilder::new(2, 300);
+        for i in 0..300 {
+            let (name, sales) = (format!("p{i}"), i.to_string());
+            batch.push_row(|c| Some(if c == 0 { &name } else { &sales }));
+        }
+        set.push(batch.finish());
+        let mut chart = Chart {
+            spec: Spec {
+                dimension: 0,
+                period: None,
+                series: None,
+            },
+            measures: vec![Measure::Column(1, Aggregate::Sum).into()],
+            shape: Shape::Horizontal,
+            sort: Sort::Natural,
+            limit: None,
+            wide: false,
+        };
+        assert!(chart.build(&set, &[]).is_err());
+        chart.limit = Some(3);
+        let top = chart.build(&set, &[]).unwrap();
+        assert_eq!(
+            top.groups,
+            ["p299", "p298", "p297"].map(|g| Match::Value(g.into()))
+        );
+        chart.sort = Sort::Ascending;
+        let bottom = chart.build(&set, &[]).unwrap();
+        assert_eq!(bottom.groups[0], Match::Value("p0".into()));
+    }
+
+    #[test]
+    fn sorts_groups_by_their_first_value_across_splits() {
+        let cell = |v: f64| {
+            Some(pivot::Cell {
+                value: Some(v),
+                rows: 1,
+            })
+        };
+        let mut pivot = Pivot {
+            groups: ["a", "b", "c"].map(|g| Match::Value(g.into())).to_vec(),
+            rows: 3,
+            measures: vec!["sum(x)".into()],
+            calculations: vec![Calculation::Value],
+            series: Vec::new(),
+            cells: vec![vec![cell(2.)], vec![None], vec![cell(5.)]],
+        };
+        order_groups(&mut pivot, Sort::Descending);
+        assert_eq!(pivot.groups[0], Match::Value("c".into()));
+        assert_eq!(pivot.cells[0], vec![cell(5.)]);
+        order_groups(&mut pivot, Sort::Ascending);
+        assert_eq!(
+            pivot.groups,
+            ["b", "a", "c"].map(|g| Match::Value(g.into()))
+        );
+    }
+
+    #[gpui::test]
+    fn creates_and_edits_tiles_and_reloads_a_period_filter(cx: &mut TestAppContext) {
+        let (_, panel, _source) = super::super::tests::open_studio(cx);
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                studio.finish_tile(true, cx);
+                studio.edit_tile(1, cx);
+                studio.shape = Shape::Kpi;
+                studio.measures = vec![Measure::Column(2, Aggregate::Sum).into()];
+                studio.finish_tile(true, cx);
+                studio.edit_tile(0, cx);
+                studio.shape = Shape::Pivot;
+                studio.finish_tile(true, cx);
+                studio.edit_tile(1, cx);
+                studio.shape = Shape::Area;
+                studio.finish_tile(false, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                assert!(studio.dashboard.charts[0].shape == Shape::Pivot);
+                assert!(studio.dashboard.charts[1].shape == Shape::Kpi);
+                let period = studio.dashboard.results[0].as_ref().unwrap().groups[0].clone();
+                assert!(matches!(period, Match::Period { .. }));
+                studio.cross_filter(&[(1, period)], cx);
+            })
+        });
+        cx.run_until_parked();
+        let saved =
+            std::env::temp_dir().join(format!("period-{}.kuery.json", crate::project::new_id()));
+        cx.update(|cx| panel.update(cx, |studio, cx| studio.save_view(cx)));
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                studio.filters.clear();
+                studio.open_view(cx);
+            })
+        });
+        cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
+        cx.run_until_parked();
+        std::fs::remove_file(saved).unwrap();
+        cx.update(|cx| {
+            let studio = panel.read(cx);
+            assert!(matches!(studio.filters[0].1, Match::Period { .. }));
+            let kpi = studio.dashboard.results[1].as_ref().unwrap();
+            assert_eq!(kpi.rows, 2);
+            assert_eq!(kpi.cells[0][0].as_ref().unwrap().value, Some(-5.));
+        });
+    }
+}

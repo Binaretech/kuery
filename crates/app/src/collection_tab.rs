@@ -2450,7 +2450,8 @@ mod tests {
             Vec::new(),
             None,
         );
-        cx.update(|cx| {
+        let collection = CollectionRef::new(path);
+        crate::test_support::open_test_window(cx, |cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -2458,8 +2459,7 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            let (window, tab) = gpui_kit::open_window(options, cx, |window, cx| {
-                let collection = CollectionRef::new(path);
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     CollectionTab::new(
                         db,
@@ -2471,8 +2471,6 @@ mod tests {
                     )
                 })
             })
-            .unwrap();
-            (window, tab)
         })
     }
 

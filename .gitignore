@@ -1,3 +1,11 @@
 /target
 # Built by `cargo run -p kuery-sqlite --example seed`.
 /dev/shop.sqlite
+
+.DS_Store
+
+# Local tool state and design-skill output.
+/.claude/settings.local.json
+/.taste-skill/
+/.impeccable/
+/generated_images/

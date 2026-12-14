@@ -4,6 +4,8 @@
 //! stay private; previews use the same ResultSet as SQL results and Profile.
 
 mod convert;
+mod join;
+pub use join::{Join, JoinKind, join_sources};
 mod preview;
 mod reader;
 mod source;

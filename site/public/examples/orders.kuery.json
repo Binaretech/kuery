@@ -1,0 +1,22 @@
+{
+  "kuery_studio": 1,
+  "chart": "bars",
+  "group": { "name": "region", "occurrence": 0 },
+  "period": null,
+  "split": null,
+  "measures": [
+    {
+      "type": "column",
+      "field": { "name": "revenue", "occurrence": 0 },
+      "aggregate": "sum"
+    },
+    {
+      "type": "formula",
+      "name": "Revenue per order",
+      "expression": "SUM(revenue) / COUNT(DISTINCT order_id)"
+    }
+  ],
+  "filters": [
+    [{ "name": "status", "occurrence": 0 }, "completed"]
+  ]
+}

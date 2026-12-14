@@ -44,6 +44,7 @@ actions!(
         ShowServerActivity,
         OpenDataFile,
         QueryDataFiles,
+        OpenStudio,
         ReloadDataFile,
     ]
 );
@@ -74,6 +75,14 @@ macro_rules! action {
 }
 
 pub const COMMANDS: &[Command] = &[
+    Command {
+        id: "studio.open",
+        title: "Visualize Results in Studio",
+        category: "Data",
+        action: action!(OpenStudio),
+        defaults: &[],
+        context: None,
+    },
     Command {
         id: "file.query",
         title: "Query Open Data Files",

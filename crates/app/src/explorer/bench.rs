@@ -107,7 +107,7 @@ fn explorer_frame_cost(cx: &mut TestAppContext) {
             connections: Vec::new(),
         },
     });
-    let (window, explorer) = cx.update(|cx| {
+    let (window, explorer) = crate::test_support::open_test_window(cx, |cx| {
         let bounds = Bounds {
             origin: Point::default(),
             size: size(px(256.), px(900.)),
@@ -120,7 +120,6 @@ fn explorer_frame_cost(cx: &mut TestAppContext) {
             cx,
             |window, cx| cx.new(|cx| Explorer::new(model, window, cx)),
         )
-        .unwrap()
     });
     cx.update(|cx| {
         explorer.update(cx, |explorer, cx| {

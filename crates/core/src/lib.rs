@@ -22,6 +22,7 @@ pub mod export;
 pub mod format;
 pub mod fuzzy;
 pub mod inspect;
+pub mod pivot;
 pub mod plan;
 pub mod read_only;
 pub mod redis;

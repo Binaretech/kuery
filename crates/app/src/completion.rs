@@ -5,6 +5,8 @@
 //! console what its language asks for at the cursor with
 //! [`DocumentCompletions`].
 
+mod inline;
+pub(crate) use inline::{InlineClient, InlineTarget};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -25,15 +27,44 @@ pub type SharedCatalog = Rc<RefCell<Catalog>>;
 
 pub struct SqlCompletions {
     catalog: SharedCatalog,
+    inline: Option<InlineTarget>,
 }
 
 impl SqlCompletions {
     pub fn new(catalog: SharedCatalog) -> Self {
-        Self { catalog }
+        Self {
+            catalog,
+            inline: None,
+        }
+    }
+
+    pub fn for_query(catalog: SharedCatalog, target: InlineTarget) -> Self {
+        Self {
+            catalog,
+            inline: Some(target),
+        }
     }
 }
 
 impl CompletionProvider for SqlCompletions {
+    fn inline_completion_debounce(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(750)
+    }
+
+    fn inline_completion(
+        &self,
+        rope: &Rope,
+        offset: usize,
+        _: lsp_types::InlineCompletionContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<lsp_types::InlineCompletionResponse>> {
+        let Some(target) = &self.inline else {
+            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(vec![])));
+        };
+        target.complete(rope, offset, self.catalog.clone(), window, cx)
+    }
+
     fn completions(
         &self,
         rope: &Rope,
