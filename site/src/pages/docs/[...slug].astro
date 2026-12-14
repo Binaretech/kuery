@@ -17,10 +17,25 @@ const renderer = await createSatteriMarkdownProcessor({
   shikiConfig: { theme: 'github-dark' },
 });
 const { code, metadata } = await renderer.render(resolveLinks(page.markdown));
-const html = code.replace(
-  '<a href="' + base + 'examples/orders.csv"',
-  '<a class="sample" download href="' + base + 'examples/orders.csv"',
-);
+const html = code
+  .replace(
+    '<a href="' + base + 'examples/orders.csv"',
+    '<a class="sample" download href="' + base + 'examples/orders.csv"',
+  )
+  // A screenshot on its own line in the guide becomes a figure that opens the original.
+  .replace(
+    /<p><img src="([^"]*\/assets\/previews\/)([^"/]+)\.webp" alt="([^"]*)"\s*\/?><\/p>/g,
+    (_, previews: string, name: string, alt: string) => {
+      const file = Object.keys(screenshots).find((key) => key.split('.')[0] === name);
+      if (!file) throw new Error(`Unlisted screenshot in the guide: ${name}`);
+      return (
+        `<figure class="figure"><a href="${base}assets/screenshots/${file}">` +
+        `<img src="${previews}${name}.webp" srcset="${previews}${name}-small.webp 800w, ${previews}${name}.webp 1560w" ` +
+        `sizes="(max-width: 860px) 100vw, 760px" width="1560" height="1006" loading="lazy" decoding="async" alt="${alt}">` +
+        `</a><figcaption>${alt}</figcaption></figure>`
+      );
+    },
+  );
 const headings = metadata.headings.filter((h) => h.depth === 2 || h.depth === 3);
 const summary = page.markdown
   .split('\n\n')

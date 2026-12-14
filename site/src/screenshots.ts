@@ -10,4 +10,10 @@ export const screenshots = {
   'redis-console.png': 'Redis console showing product name, price, category and stock returned by HGETALL.',
   'agent-chat.png':
     'Agent Chat with the OpenCode ACP command and the choice to connect with Kuery tools or chat only.',
+  'visualize-chart.png':
+    'Visualize Chart page with revenue summed by region and coloured by status in orders.csv.',
+  'visualize-dashboard.png':
+    'A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table.',
+  'visualize-filter.png':
+    'The same dashboard filtered to Europe: three orders worth 275, split into completed and refunded.',
 } as const;

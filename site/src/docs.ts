@@ -198,6 +198,8 @@ export function resolveLinks(markdown: string) {
     .replace(/\]\(([^)]+)\)/g, (match, href: string) => {
       if (href === 'https://binaretech.github.io/kuery/#download') return `](${base}#download)`;
       if (href.startsWith('https://')) return match;
+      const shot = href.match(/^screenshots\/(.+)\.(?:png|jpg)$/);
+      if (shot) return `](${base}assets/previews/${shot[1]}.webp)`;
       if (href === '../site/public/examples/orders.csv') return `](${base}examples/orders.csv)`;
       const config = href.match(/^(?:docs\/)?configuration\.md(#.*)?$/);
       if (config) return `](${docsRoot}configuration/${config[1] ?? ''})`;

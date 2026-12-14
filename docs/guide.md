@@ -1032,6 +1032,8 @@ To compare revenue by region and order status, open
 | Values | `revenue`, `sum` |
 | Color | `status` |
 
+![Visualize Chart page with revenue summed by region and coloured by status in orders.csv](screenshots/visualize-chart.png)
+
 Pick a chart type in the bar above the chart:
 
 | Type | Shows |
@@ -1202,6 +1204,8 @@ it. Choose **Full width** or **Half width** to arrange charts in rows.
 Use **×** to remove a chart. Removing the last one takes you back to the
 single chart editor.
 
+![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
+
 All charts share the same result, joins and filters. Click a bar, point or
 pivot cell to filter the entire dashboard by its group and split. Click
 the same mark again to remove that selection. **Shift-click** opens the
@@ -1213,6 +1217,8 @@ Open view** and select `site/public/examples/orders-dashboard.kuery.json`.
 The six orders total 580. Click **Europe** to see three orders worth 275,
 then **completed** to see two orders worth 215. **Clear all** restores the
 six orders.
+
+![The same dashboard filtered to Europe: three orders worth 275, split into completed and refunded](screenshots/visualize-filter.png)
 
 **Save dashboard** stores the charts, order, widths, relationships and
 shared filters in one file. **Open view** restores the dashboard.
