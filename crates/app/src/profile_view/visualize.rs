@@ -1,0 +1,2665 @@
+//! Visualize: one tab for a result's columns, charts and dashboard.
+//!
+//! Columns is the column profile ([`ProfilePanel`]); Chart drags fields from
+//! the result into a chart; Dashboard lays several charts over one set of
+//! filters. A pivot cell and its mark always refer to the same rows, even
+//! with duplicate result column names.
+mod dashboard;
+mod export;
+mod filters;
+mod measures;
+mod relationships;
+pub(crate) use relationships::{SourceRequest, StudioInput};
+mod views;
+
+use super::*;
+use crate::results::ResultsDelegate;
+use crate::results_pane::ResultsPane;
+use dashboard::{Chart, Dashboard, Plot};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::table::TableState;
+use gpui_kit::{App, Entity, FocusHandle, Focusable, PathBuilder, canvas, point};
+use kuery_core::pivot::{self, Calculation, Measure, Pivot, Spec};
+
+#[derive(Clone)]
+struct Metric {
+    base: Measure,
+    calculation: Calculation,
+}
+
+impl From<Measure> for Metric {
+    fn from(base: Measure) -> Self {
+        Self {
+            base,
+            calculation: Calculation::Value,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Shape {
+    #[default]
+    Bars,
+    Stacked,
+    Lines,
+    Area,
+    Pivot,
+    Kpi,
+    /// Bars that run left to right.
+    Horizontal,
+    Donut,
+    /// One point per group: the first value across, the second up.
+    Scatter,
+}
+
+/// How many groups a chart keeps, after ordering them.
+const LIMITS: [Option<usize>; 5] = [None, Some(5), Some(10), Some(20), Some(50)];
+
+/// The order of a chart's groups.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Sort {
+    #[default]
+    Natural,
+    Descending,
+    Ascending,
+}
+
+impl Sort {
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Natural => "Natural order",
+            Sort::Descending => "Highest first",
+            Sort::Ascending => "Lowest first",
+        }
+    }
+
+    fn is_natural(&self) -> bool {
+        *self == Sort::Natural
+    }
+}
+
+/// The source owns only a weak back-reference. Closing it leaves the last
+/// result available here without keeping the SQL editor or connection alive.
+pub(crate) struct Studio {
+    title: SharedString,
+    /// Where the results come from; its view is the Columns page.
+    source: Entity<ProfilePanel>,
+    /// The Columns page is in view, over the chart or the dashboard.
+    columns_page: bool,
+    /// The name the dashboard and its exports carry.
+    board_title: Entity<InputState>,
+    title_text: String,
+    /// A title read from a saved view, put in the field when next drawn.
+    pending_title: Option<String>,
+    model: relationships::Model,
+    dashboard: Dashboard,
+    focus: FocusHandle,
+    set: ResultSet,
+    scope: Option<String>,
+    generation: u64,
+    analysis_version: u64,
+    task: Option<Task<()>>,
+    spec: Option<Spec>,
+    measures: Vec<Metric>,
+    formula: Option<measures::Editor>,
+    view_path: Option<std::path::PathBuf>,
+    view_notice: Option<String>,
+    schema: Vec<(String, ColumnKind)>,
+    shape: Shape,
+    sort: Sort,
+    /// Keep only the first groups: a Top (or Bottom) N.
+    limit: Option<usize>,
+    output: Option<Result<Pivot, &'static str>>,
+    filters: Vec<(usize, Match)>,
+    filter_field: Option<usize>,
+    search: Entity<InputState>,
+    choices: Vec<Match>,
+    lookup: Option<Task<()>>,
+    details: Option<Entity<ResultsPane>>,
+}
+
+impl Focusable for Studio {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Studio {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(title) = self.pending_title.take() {
+            self.board_title
+                .update(cx, |input, cx| input.set_value(title, window, cx));
+        }
+        let root = v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .text_size(px(12.5));
+        if self.columns().is_empty() {
+            return root.child(message(
+                "No results available. Run the query or reload the file.",
+            ));
+        }
+        if self.model.busy() {
+            return root.child(message("Joining sources…"));
+        }
+        if self.model.editing() {
+            return root.child(self.relationship_editor(cx));
+        }
+        if let Some(details) = &self.details {
+            let back = if self.columns_page {
+                "Back to columns"
+            } else if self.dashboard.showing() {
+                "Back to dashboard"
+            } else {
+                "Back to chart"
+            };
+            return root
+                .child(
+                    bar()
+                        .child(
+                            h_flex()
+                                .id("studio-back")
+                                .h(px(26.))
+                                .pl(px(4.))
+                                .pr(px(8.))
+                                .gap(px(4.))
+                                .rounded(px(6.))
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .hover(|s| {
+                                    s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT))
+                                })
+                                .child(Icon::new(IconName::ChevronLeft).size(px(13.)))
+                                .child(back)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.details = None;
+                                    window.focus(&this.focus, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(charts::footnote("Underlying rows")),
+                )
+                .child(div().flex_1().min_h_0().child(details.clone()));
+        }
+        let page = if self.columns_page {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.source.clone())
+                .into_any_element()
+        } else if self.dashboard.showing() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_dashboard(cx))
+                .into_any_element()
+        } else {
+            let width = f32::from(window.viewport_size().width);
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.render_chart(cx.theme().mono_font_family.clone(), width, cx))
+                .into_any_element()
+        };
+        root.child(self.top_bar(cx)).child(page)
+    }
+}
+
+/// The 44px strip over a page of Visualize.
+fn bar() -> Div {
+    h_flex()
+        .h(px(44.))
+        .flex_shrink_0()
+        .px(px(12.))
+        .gap(px(10.))
+        .border_b_1()
+        .border_color(color(theme::HAIRLINE))
+}
+
+/// The pages of Visualize, in the order of the switch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Columns,
+    Chart,
+    Dashboard,
+}
+
+#[derive(Clone)]
+struct Field(usize, String);
+
+impl Render for Field {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(color(theme::SELECTION))
+            .text_color(color(theme::TEXT))
+            .child(self.1.clone())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Shelf {
+    Group,
+    Measure(usize),
+    Series,
+}
+
+fn plot_labels(
+    pivot: &Pivot,
+    spec: Spec,
+    dimension: &str,
+    limit: Option<(usize, Sort)>,
+) -> (String, Vec<String>) {
+    let metric = if pivot.measures.len() == 1 {
+        readable(&pivot.measures[0])
+    } else {
+        format!("{} measures", pivot.measures.len())
+    };
+    let columns: Vec<String> = (0..pivot.cells[0].len())
+        .map(|c| {
+            let name = &pivot.measures[c % pivot.measures.len()];
+            if spec.series.is_none() {
+                return name.clone();
+            }
+            let split = caption(&pivot.series[c / pivot.measures.len()]);
+            if pivot.measures.len() == 1 {
+                split
+            } else {
+                format!("{split} · {name}")
+            }
+        })
+        .collect();
+    let title = match limit {
+        Some((n, Sort::Ascending)) => format!("Bottom {n} · {metric} by {dimension}"),
+        Some((n, _)) => format!("Top {n} · {metric} by {dimension}"),
+        None => format!("{metric} by {dimension}"),
+    };
+    (title, columns)
+}
+
+/// `sum(revenue)` reads as “Sum of revenue”; a calculation keeps its prefix.
+fn readable(label: &str) -> String {
+    if let Some((head, tail)) = label.rsplit_once(" · ") {
+        return format!("{head} · {}", readable(tail));
+    }
+    for (op, word) in [
+        ("sum", "Sum"),
+        ("count", "Count"),
+        ("avg", "Average"),
+        ("min", "Min"),
+        ("max", "Max"),
+        ("median", "Median"),
+    ] {
+        if let Some(field) = label
+            .strip_prefix(op)
+            .and_then(|rest| rest.strip_prefix('('))
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            return format!("{word} of {field}");
+        }
+    }
+    label.to_owned()
+}
+
+fn caption(key: &Match) -> String {
+    match key {
+        Match::Value(text) if text.is_empty() => "(empty)".into(),
+        Match::Value(text) if text == "NULL" || text == "(empty)" => format!("{text:?}"),
+        Match::Value(text) => text.clone(),
+        Match::Null => "NULL".into(),
+        Match::Period { label, .. } => label.clone(),
+        _ => unreachable!("pivot axes only contain values, periods and NULL"),
+    }
+}
+
+impl Studio {
+    pub(crate) fn new(
+        source: &Entity<ProfilePanel>,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a value"));
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.find_values(cx);
+            }
+        })
+        .detach();
+        let board_title =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Untitled dashboard"));
+        cx.subscribe(&board_title, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.title_text = input.read(cx).value().trim().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        let weak = cx.entity().downgrade();
+        source.update(cx, |p, _| p.studio = Some(weak));
+        cx.subscribe_in(
+            source,
+            window,
+            |this, _, event: &ProfileEvent, window, cx| match event {
+                ProfileEvent::ShowRows(rows) => this.show_source_rows(rows.clone(), window, cx),
+                ProfileEvent::Chart(column) => this.chart_column(column, cx),
+            },
+        )
+        .detach();
+        cx.observe(source, |this, source, cx| {
+            let profile = source.read(cx);
+            if profile.generation != this.generation {
+                this.load(&source, cx);
+            }
+        })
+        .detach();
+        let mut studio = Self {
+            dashboard: Dashboard::default(),
+            model: relationships::Model::new(source.entity_id(), title.to_string()),
+            title: format!("Visualize · {title}").into(),
+            source: source.clone(),
+            columns_page: false,
+            board_title,
+            title_text: String::new(),
+            pending_title: None,
+            focus: cx.focus_handle(),
+            set: ResultSet::default(),
+            scope: None,
+            generation: 0,
+            analysis_version: 0,
+            task: None,
+            spec: None,
+            measures: vec![Measure::Rows.into()],
+            formula: None,
+            view_path: None,
+            view_notice: None,
+            schema: Vec::new(),
+            shape: Shape::default(),
+            sort: Sort::default(),
+            limit: None,
+            output: None,
+            filters: Vec::new(),
+            filter_field: None,
+            search,
+            choices: Vec::new(),
+            lookup: None,
+            details: None,
+        };
+        studio.load(source, cx);
+        studio
+    }
+
+    pub(crate) fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn page(&self) -> Page {
+        if self.columns_page {
+            Page::Columns
+        } else if self.dashboard.showing() {
+            Page::Dashboard
+        } else {
+            Page::Chart
+        }
+    }
+
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.columns_page = page == Page::Columns;
+        if page == Page::Dashboard && !self.dashboard.showing() && !self.dashboard.charts.is_empty()
+        {
+            self.finish_tile(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The rows the page draws: all of them, or those the filters keep.
+    fn scope_text(&self) -> String {
+        let total = self.set.rows();
+        let kept = match self.page() {
+            Page::Columns => None,
+            Page::Chart => match &self.output {
+                Some(Ok(pivot)) => Some(pivot.rows),
+                _ => None,
+            },
+            Page::Dashboard => self
+                .dashboard
+                .results
+                .iter()
+                .find_map(|result| result.as_ref().ok().map(|p| p.rows)),
+        };
+        match kept {
+            Some(kept) if !self.filters.is_empty() && !self.columns_page => format!(
+                "{} of {} rows",
+                thousands(kept as u64),
+                thousands(total as u64)
+            ),
+            _ if self.scope.is_some() && !self.model.joined() => self.status(),
+            _ if total == 1 => "1 row".into(),
+            _ => format!("{} rows", thousands(total as u64)),
+        }
+    }
+
+    /// The page switch, what the page draws from, and what applies to the
+    /// whole view: its relationships, saving and export.
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page();
+        let charts = self.dashboard.charts.len();
+        let mut pages = vec![
+            (
+                "studio-page-columns",
+                AppIcon::Plan,
+                "Columns".to_string(),
+                Page::Columns,
+            ),
+            (
+                "studio-page-chart",
+                AppIcon::Chart,
+                "Chart".to_string(),
+                Page::Chart,
+            ),
+        ];
+        if charts > 0 {
+            pages.push((
+                "studio-page-dashboard",
+                AppIcon::Activity,
+                format!("Dashboard · {charts}"),
+                Page::Dashboard,
+            ));
+        }
+        bar()
+            .child(chrome::segmented().children(pages.into_iter().map(
+                |(id, icon, text, target)| {
+                    chrome::segment(id, icon, text, page == target)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_page(target, cx)))
+                },
+            )))
+            .child(
+                div()
+                    .id("studio-scope")
+                    .text_color(color(theme::TEXT_TERTIARY))
+                    .child(self.scope_text())
+                    .when_some(self.scope.clone(), |scope, text| {
+                        scope
+                            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                    }),
+            )
+            .child(div().flex_1())
+            .when(page != Page::Columns && self.formula.is_none(), |row| {
+                row.child(
+                    toggle(
+                        "relationships",
+                        if self.model.joined() {
+                            format!("Relationships · {}", self.model.links.len())
+                        } else {
+                            "Relationships".to_string()
+                        },
+                        self.model.joined(),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceRequest::Edit))),
+                )
+                .child(self.view_actions(cx))
+            })
+    }
+
+    /// Shows the rows of the source behind a column's mark.
+    fn show_source_rows(&mut self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) {
+        let set = self.source.read(cx).set.clone().unwrap_or_default();
+        let table = cx.new(|cx| {
+            let mut delegate = ResultsDelegate::default();
+            delegate.load(set);
+            TableState::new(delegate, window, cx).cell_selectable(true)
+        });
+        self.details = Some(cx.new(|cx| {
+            let mut results = ResultsPane::new(table, cx);
+            results.filter(rows, cx);
+            results
+        }));
+        cx.notify();
+    }
+
+    /// Opens `column` in the chart builder: a measure when it holds numbers,
+    /// else what the chart groups by.
+    fn chart_column(&mut self, column: &str, cx: &mut Context<Self>) {
+        self.columns_page = false;
+        if self.dashboard.showing() {
+            self.edit_tile(self.dashboard.charts.len(), cx);
+        }
+        let Some(i) = self.columns().iter().position(|c| c == column) else {
+            cx.notify();
+            return;
+        };
+        let shelf = if self.is_measure(i) {
+            Shelf::Measure(0)
+        } else {
+            Shelf::Group
+        };
+        self.assign(shelf, Some(i), cx);
+    }
+
+    pub(crate) fn status(&self) -> String {
+        self.scope
+            .clone()
+            .unwrap_or_else(|| format!("{} result rows", thousands(self.set.rows() as u64)))
+    }
+
+    fn load(&mut self, source: &Entity<ProfilePanel>, cx: &mut Context<Self>) {
+        let source = source.read(cx);
+        self.generation = source.generation;
+        self.set = source.set.clone().unwrap_or_default();
+        self.scope.clone_from(&source.scope);
+        self.model.reload(&self.set, self.scope.clone());
+        self.details = None;
+        self.filter_field = None;
+        self.lookup = None;
+        self.choices.clear();
+        if self.model.joined() && !self.columns().is_empty() {
+            self.analysis_version += 1;
+            self.task = None;
+            self.output = None;
+            cx.emit(SourceRequest::Reload);
+        } else {
+            self.build_chart(cx);
+        }
+    }
+
+    fn columns(&self) -> &[String] {
+        self.set.columns()
+    }
+    fn kind(&self, i: usize) -> ColumnKind {
+        self.set.kinds()[i]
+    }
+    /// A number worth adding up: numeric and not an identifier, which is
+    /// listed with the dimensions as Tableau does.
+    fn is_measure(&self, i: usize) -> bool {
+        self.kind(i).is_numeric() && !identifier(&self.columns()[i])
+    }
+    fn visible(&self) -> impl Iterator<Item = (usize, &String)> {
+        self.columns().iter().enumerate()
+    }
+
+    fn show_rows(
+        &mut self,
+        mut fields: Vec<(usize, Match)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for condition in &self.filters {
+            if !fields.contains(condition) {
+                fields.push(condition.clone());
+            }
+        }
+        let table = cx.new(|cx| {
+            let mut delegate = ResultsDelegate::default();
+            delegate.load(self.set.clone());
+            TableState::new(delegate, window, cx).cell_selectable(true)
+        });
+        self.details = Some(cx.new(|cx| {
+            let mut results = ResultsPane::new(table, cx);
+            if !fields.is_empty() {
+                results.filter(Rows::Group(fields), cx);
+            }
+            results
+        }));
+        cx.notify();
+    }
+
+    fn build_chart(&mut self, cx: &mut Context<Self>) {
+        self.output = None;
+        self.dashboard.results.clear();
+        self.view_notice = None;
+        self.analysis_version += 1;
+        let version = self.analysis_version;
+        self.task = None;
+        let set = self.set.clone();
+        if self.columns().is_empty() {
+            cx.notify();
+            return;
+        }
+        let schema: Vec<_> = self
+            .columns()
+            .iter()
+            .cloned()
+            .zip(set.kinds().iter().copied())
+            .collect();
+        if !schema.starts_with(&self.schema) || self.spec.is_none() {
+            self.dashboard = Dashboard::default();
+            self.filters.clear();
+            self.view_path = None;
+            self.measures = vec![Measure::Rows.into()];
+            self.formula = None;
+            self.spec = None;
+        }
+        self.schema = schema;
+        if self.spec.is_none() {
+            let group = self
+                .visible()
+                .min_by_key(|(i, _)| match self.kind(*i) {
+                    ColumnKind::Date | ColumnKind::Timestamp => 0,
+                    ColumnKind::Text | ColumnKind::Boolean => 1,
+                    _ => 2,
+                })
+                .map_or(0, |(i, _)| i);
+            let temporal = self.kind(group).is_temporal();
+            self.spec = Some(Spec {
+                dimension: group,
+                period: temporal.then_some(Granularity::Month),
+                series: None,
+            });
+            // Start from a chart worth reading: the first real measure, over
+            // time when the result has dates.
+            if let Some(i) = (0..self.columns().len()).find(|i| self.is_measure(*i)) {
+                self.measures = vec![Measure::Column(i, Aggregate::Sum).into()];
+            }
+            self.shape = if temporal { Shape::Lines } else { Shape::Bars };
+        }
+        let filters = self.filters.clone();
+        let charts = if self.dashboard.showing() {
+            self.dashboard.charts.clone()
+        } else {
+            vec![self.chart()]
+        };
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let mut results = cx
+                .background_spawn(async move {
+                    charts
+                        .iter()
+                        .map(|chart| chart.build(&set, &filters))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.analysis_version == version {
+                    if this.dashboard.showing() {
+                        this.dashboard.results = results;
+                    } else {
+                        this.output = results.pop();
+                    }
+                    this.task = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn assign(&mut self, shelf: Shelf, field: Option<usize>, cx: &mut Context<Self>) {
+        let Some(mut spec) = self.spec else {
+            return;
+        };
+        match shelf {
+            Shelf::Group => {
+                let Some(i) = field else { return };
+                if spec.series == field {
+                    spec.series = None;
+                }
+                spec.dimension = i;
+                let temporal = self.kind(i).is_temporal();
+                spec.period = temporal.then_some(Granularity::Month);
+                // Show what suits the field: time as a line in time order,
+                // categories as bars.
+                if temporal {
+                    self.sort = Sort::Natural;
+                    if matches!(self.shape, Shape::Horizontal | Shape::Donut) {
+                        self.shape = Shape::Lines;
+                    }
+                } else if matches!(self.shape, Shape::Lines | Shape::Area) {
+                    self.shape = Shape::Bars;
+                }
+            }
+            Shelf::Measure(slot) => {
+                if slot > self.measures.len() || slot >= pivot::MAX_SERIES {
+                    return;
+                }
+                let measure = field.map_or(Measure::Rows, |i| {
+                    let op = if !self.kind(i).is_numeric() {
+                        Aggregate::Count
+                    } else if let Some(Measure::Column(prev, op)) =
+                        self.measures.get(slot).map(|m| &m.base)
+                        && self.kind(*prev).is_numeric()
+                    {
+                        *op
+                    } else {
+                        Aggregate::Sum
+                    };
+                    Measure::Column(i, op)
+                });
+                if slot == self.measures.len() {
+                    self.measures.push(measure.into());
+                } else {
+                    self.measures[slot].base = measure;
+                }
+            }
+            Shelf::Series => spec.series = field.filter(|i| *i != spec.dimension),
+        }
+        self.spec = Some(spec);
+        self.build_chart(cx);
+    }
+
+    /// Whether the chart in the editor uses field `i`.
+    fn in_use(&self, i: usize) -> bool {
+        self.spec
+            .is_some_and(|spec| spec.dimension == i || spec.series == Some(i))
+            || self
+                .measures
+                .iter()
+                .any(|m| matches!(m.base, Measure::Column(c, _) if c == i))
+    }
+
+    fn field_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(px(FIELDS_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .border_r_1()
+            .border_color(color(theme::HAIRLINE))
+            .bg(color(theme::SIDEBAR))
+            .when_some(self.filter_field, |side, i| {
+                side.child(self.value_list(i, cx))
+            })
+            .when(self.filter_field.is_none(), |side| {
+                side.child(
+                    v_flex()
+                        .px(px(12.))
+                        .pt(px(12.))
+                        .pb(px(6.))
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Fields"))
+                                .child(charts::footnote(thousands(self.columns().len() as u64))),
+                        )
+                        .child(charts::footnote("Click to chart, or drag onto a shelf")),
+                )
+                .child(
+                    div()
+                        .id("visual-fields")
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .px(px(6.))
+                        .pb(px(8.))
+                        .children([false, true].into_iter().filter_map(|numeric| {
+                            let mut fields = self
+                                .visible()
+                                .filter(|(i, _)| self.is_measure(*i) == numeric)
+                                .peekable();
+                            fields.peek()?;
+                            Some(
+                                div()
+                                    .child(
+                                        div()
+                                            .px(px(6.))
+                                            .pt(px(10.))
+                                            .pb(px(4.))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(color(theme::TEXT_TERTIARY))
+                                            .child(if numeric { "MEASURES" } else { "DIMENSIONS" }),
+                                    )
+                                    .children(fields.map(|(i, name)| {
+                                        let (icon, tone) = kind_icon(self.kind(i));
+                                        let used = self.in_use(i);
+                                        h_flex()
+                                            .id(("visual-field", i))
+                                            .h(px(28.))
+                                            .gap(px(8.))
+                                            .px(px(6.))
+                                            .rounded(px(6.))
+                                            .cursor_grab()
+                                            .text_color(color(if used {
+                                                theme::TEXT
+                                            } else {
+                                                theme::TEXT_SECONDARY
+                                            }))
+                                            .when(used, |row| row.bg(color(theme::ACTIVE)))
+                                            .hover(|s| {
+                                                s.bg(color(theme::ACTIVE_STRONG))
+                                                    .text_color(color(theme::TEXT))
+                                            })
+                                            .child(
+                                                Icon::new(icon)
+                                                    .size(px(13.))
+                                                    .text_color(color(tone)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(name.clone()),
+                                            )
+                                            .when(used, |row| row.child(chrome::dot(theme::ACCENT)))
+                                            .on_drag(Field(i, name.clone()), |field, _, _, cx| {
+                                                cx.new(|_| field.clone())
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.assign(
+                                                    if numeric {
+                                                        Shelf::Measure(0)
+                                                    } else {
+                                                        Shelf::Group
+                                                    },
+                                                    Some(i),
+                                                    cx,
+                                                );
+                                            }))
+                                    })),
+                            )
+                        })),
+                )
+            })
+    }
+
+    fn shelf(&self, shelf: Shelf, spec: Spec, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, selected, empty) = match shelf {
+            Shelf::Group => (ElementId::from("visual-group"), Some(spec.dimension), ""),
+            Shelf::Measure(slot) => (
+                ElementId::from(("visual-value", slot)),
+                match self.measures.get(slot).map(|m| &m.base) {
+                    Some(Measure::Column(i, _)) => Some(*i),
+                    _ => None,
+                },
+                "Row count",
+            ),
+            Shelf::Series => (ElementId::from("visual-series"), spec.series, "None"),
+        };
+        let adding = matches!(shelf, Shelf::Measure(i) if i == self.measures.len());
+        let weak = cx.entity().downgrade();
+        let entries: Vec<_> = self
+            .visible()
+            .filter(|(i, _)| !matches!(shelf, Shelf::Series) || *i != spec.dimension)
+            .map(|(i, name)| (i, name.clone(), kind_icon(self.kind(i)).0))
+            .collect();
+        let text = if adding {
+            "+ Field".to_owned()
+        } else {
+            selected.map_or_else(|| empty.to_owned(), |i| self.columns()[i].clone())
+        };
+        div()
+            .rounded(px(8.))
+            .drag_over::<Field>(|style, _, _, _| {
+                style
+                    .bg(color(theme::SELECTION).opacity(0.35))
+                    .border_color(color(theme::ACCENT))
+            })
+            .on_drop(cx.listener(move |this, field: &Field, _, cx| {
+                if this.columns().get(field.0) == Some(&field.1) {
+                    this.assign(shelf, Some(field.0), cx);
+                }
+            }))
+            .child(
+                picker(id, None, text.into(), true).dropdown_menu(move |mut menu, _, _| {
+                    if !empty.is_empty() {
+                        menu = menu
+                            .item(
+                                item(empty, &weak, move |this, _, cx| {
+                                    this.assign(shelf, None, cx)
+                                })
+                                .checked(!adding && selected.is_none()),
+                            )
+                            .separator();
+                    }
+                    for (i, name, icon) in &entries {
+                        let i = *i;
+                        menu = menu.item(
+                            item(name.clone(), &weak, move |this, _, cx| {
+                                this.assign(shelf, Some(i), cx)
+                            })
+                            .icon(*icon)
+                            .checked(selected == Some(i)),
+                        );
+                    }
+                    menu
+                }),
+            )
+    }
+
+    /// What the chart groups by, with the period for dates.
+    fn group_controls(&self, spec: Spec, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        option_row()
+            .items_center()
+            .child(self.shelf(Shelf::Group, spec, cx))
+            .when(self.kind(spec.dimension).is_temporal(), |row| {
+                let periods = [
+                    None,
+                    Some(Granularity::Day),
+                    Some(Granularity::Week),
+                    Some(Granularity::Month),
+                    Some(Granularity::Year),
+                ];
+                let name = |p: Option<Granularity>| p.map_or("Exact", |g| g.label());
+                row.child(charts::footnote("per")).child(
+                    picker("visual-period", None, name(spec.period).into(), true).dropdown_menu(
+                        move |mut menu, _, _| {
+                            for period in periods {
+                                menu = menu.item(
+                                    item(name(period), &weak, move |this, _, cx| {
+                                        this.spec = Some(Spec { period, ..spec });
+                                        this.build_chart(cx);
+                                    })
+                                    .checked(period == spec.period),
+                                );
+                            }
+                            menu
+                        },
+                    ),
+                )
+            })
+    }
+
+    /// The shelves of the chart in the editor: compact labelled lines, like
+    /// the Rows, Columns and Marks shelves of a BI tool.
+    fn encoding(&self, spec: Spec, cx: &mut Context<Self>) -> impl IntoElement {
+        let line = |name: &'static str, content: AnyElement| {
+            h_flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(58.))
+                        .h(px(30.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.5))
+                        .text_color(color(theme::TEXT_TERTIARY))
+                        .child(name),
+                )
+                .child(h_flex().flex_1().min_w_0().child(content))
+        };
+        let (group, split) = match self.shape {
+            Shape::Pivot => ("Rows", "Columns"),
+            Shape::Donut => ("Slices", ""),
+            Shape::Scatter => ("Points", "Color"),
+            _ => ("Group by", "Color"),
+        };
+        v_flex()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(color(theme::HAIRLINE))
+            .when(self.shape != Shape::Kpi, |lines| {
+                let mut row = h_flex()
+                    .flex_wrap()
+                    .gap_x(px(28.))
+                    .gap_y(px(6.))
+                    .child(line(
+                        group,
+                        self.group_controls(spec, cx).into_any_element(),
+                    ));
+                if !split.is_empty() {
+                    row = row.child(line(
+                        split,
+                        self.shelf(Shelf::Series, spec, cx).into_any_element(),
+                    ));
+                }
+                lines.child(row)
+            })
+            .child(line("Values", self.measure_controls(spec, cx)))
+            .child(line("Filters", self.filter_bar(cx).into_any_element()))
+    }
+
+    /// Switches the mark type. Ranked shapes start from the largest group.
+    fn set_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        let compute = (self.shape == Shape::Kpi) != (shape == Shape::Kpi);
+        let rank = matches!(shape, Shape::Horizontal | Shape::Donut)
+            && self.sort == Sort::Natural
+            && self
+                .spec
+                .is_some_and(|spec| !self.kind(spec.dimension).is_temporal());
+        self.shape = shape;
+        if rank {
+            self.sort = Sort::Descending;
+        }
+        // A scatter needs two values: bring in the next measure the data has.
+        let pair = shape == Shape::Scatter && self.measures.len() < 2;
+        if pair {
+            let used = |i: usize| {
+                self.measures
+                    .iter()
+                    .any(|m| matches!(m.base, Measure::Column(c, _) if c == i))
+            };
+            match (0..self.columns().len()).find(|i| self.is_measure(*i) && !used(*i)) {
+                Some(i) => self
+                    .measures
+                    .push(Measure::Column(i, Aggregate::Sum).into()),
+                None => self.measures.push(Measure::Rows.into()),
+            }
+        }
+        if compute || rank || pair {
+            self.build_chart(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn sort_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let current = self.sort;
+        div().child(
+            picker(
+                "visual-sort",
+                Some((AppIcon::Sort, theme::TEXT_TERTIARY)),
+                current.label().into(),
+                current != Sort::Natural,
+            )
+            .tooltip("Order the groups by their first value")
+            .dropdown_menu(move |mut menu, _, _| {
+                for sort in [Sort::Natural, Sort::Descending, Sort::Ascending] {
+                    menu = menu.item(
+                        item(sort.label(), &weak, move |this, _, cx| {
+                            this.sort = sort;
+                            this.build_chart(cx);
+                        })
+                        .checked(sort == current),
+                    );
+                }
+                menu
+            }),
+        )
+    }
+
+    fn limit_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let current = self.limit;
+        let bottom = self.sort == Sort::Ascending;
+        let name = move |limit: Option<usize>| match limit {
+            None => "All groups".to_string(),
+            Some(n) if bottom => format!("Bottom {n}"),
+            Some(n) => format!("Top {n}"),
+        };
+        div().child(
+            picker(
+                "visual-limit",
+                None,
+                name(current).into(),
+                current.is_some(),
+            )
+            .tooltip("Keep only the largest groups, ranked by the first value")
+            .dropdown_menu(move |mut menu, _, _| {
+                for limit in LIMITS {
+                    menu = menu.item(
+                        item(name(limit), &weak, move |this, _, cx| {
+                            this.limit = limit;
+                            this.build_chart(cx);
+                        })
+                        .checked(limit == current),
+                    );
+                }
+                menu
+            }),
+        )
+    }
+
+    /// The mark types, the order and what to do with the chart.
+    fn chart_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shapes = [
+            (Shape::Bars, AppIcon::Chart, "Columns"),
+            (Shape::Horizontal, AppIcon::ChartBar, "Bars"),
+            (Shape::Stacked, AppIcon::ChartStacked, "Stacked"),
+            (Shape::Lines, AppIcon::ChartLine, "Lines"),
+            (Shape::Area, AppIcon::ChartArea, "Area"),
+            (Shape::Donut, AppIcon::ChartPie, "Donut"),
+            (Shape::Pivot, AppIcon::Pivot, "Table"),
+            (Shape::Scatter, AppIcon::ChartScatter, "Scatter"),
+            (Shape::Kpi, AppIcon::Gauge, "KPI"),
+        ];
+        h_flex()
+            .h(px(46.))
+            .flex_shrink_0()
+            .px(px(16.))
+            .gap(px(10.))
+            .border_b_1()
+            .border_color(color(theme::HAIRLINE))
+            .child(
+                chrome::segmented().children(shapes.into_iter().map(|(shape, icon, text)| {
+                    chrome::segment(
+                        SharedString::from(format!("visual-{text}")),
+                        icon,
+                        text,
+                        self.shape == shape,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_shape(shape, cx)))
+                })),
+            )
+            .when(!matches!(self.shape, Shape::Kpi), |row| {
+                row.child(self.sort_picker(cx)).child(self.limit_picker(cx))
+            })
+            .child(div().flex_1())
+            .when(
+                !self.dashboard.charts.is_empty() && !self.dashboard.showing(),
+                |row| {
+                    row.child(charts::footnote(format!(
+                        "Chart for {}",
+                        if self.title_text.is_empty() {
+                            "the dashboard"
+                        } else {
+                            self.title_text.as_str()
+                        }
+                    )))
+                },
+            )
+            .when(self.formula.is_none(), |row| {
+                row.child(self.dashboard_actions(cx))
+            })
+    }
+
+    fn render_chart(&self, mono: SharedString, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let spec = self.spec.unwrap();
+        let body = match &self.output {
+            None => message("Grouping rows…").into_any_element(),
+            Some(Err(reason)) => message(*reason).into_any_element(),
+            Some(Ok(pivot)) if pivot.groups.is_empty() => message(if self.filters.is_empty() {
+                "No rows to visualize"
+            } else {
+                "No rows match these filters."
+            })
+            .into_any_element(),
+            Some(Ok(pivot)) => self.plot(
+                Plot {
+                    spec,
+                    shape: self.shape,
+                    height: 0.,
+                    width: (width - FIELDS_WIDTH - 140.).max(320.),
+                    tile: None,
+                },
+                pivot,
+                mono,
+                cx,
+            ),
+        };
+        h_flex()
+            .size_full()
+            .items_start()
+            .child(self.field_list(cx))
+            .child(
+                v_flex()
+                    .id("visual-body")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(self.chart_toolbar(cx))
+                    .child(self.encoding(spec, cx))
+                    .when(self.model.joined(), |body| {
+                        body.child(div().px(px(16.)).pt(px(10.)).child(self.join_summary(cx)))
+                    })
+                    .when_some(self.view_notice.clone(), |view, notice| {
+                        view.child(div().px(px(16.)).pt(px(8.)).child(charts::footnote(notice)))
+                    })
+                    .child(v_flex().flex_1().min_h(px(280.)).p(px(16.)).child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn plot(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if view.shape == Shape::Kpi {
+            return self.kpi_panel(pivot, view.tile, cx);
+        }
+        let fill = view.tile.is_none();
+        let spec = view.spec;
+        let ranked = match view.tile {
+            Some(i) => self.dashboard.charts[i].ranked(),
+            None => self.chart().ranked(),
+        };
+        let (title, columns) = plot_labels(pivot, spec, &self.columns()[spec.dimension], ranked);
+        let mut panel = self
+            .plot_panel(view.tile, title, cx)
+            .when(fill, |p| p.flex_1().min_h_0());
+        let legend = !matches!(view.shape, Shape::Donut | Shape::Pivot | Shape::Scatter)
+            && (spec.series.is_some() || columns.len() > 1);
+        if legend {
+            panel = panel.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x(px(14.))
+                    .gap_y(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(color(theme::TEXT_SECONDARY))
+                    .children(columns.iter().enumerate().map(|(i, name)| {
+                        h_flex()
+                            .gap(px(6.))
+                            .child(div().size(px(8.)).rounded(px(2.)).bg(color(COLORS[i])))
+                            .child(readable(name))
+                    })),
+            );
+        }
+        panel = match view.shape {
+            Shape::Pivot => panel.child(
+                div()
+                    .id(("visual-table-rows", view.id()))
+                    .when(fill, |d| d.flex_1().min_h_0())
+                    .overflow_y_scroll()
+                    .child(self.table(view, pivot, &columns, mono, cx)),
+            ),
+            Shape::Horizontal => panel.child(self.horizontal(view, pivot, mono, cx)),
+            Shape::Donut => panel.child(self.donut(view, pivot, &columns, mono, cx)),
+            Shape::Scatter => panel.child(self.scatter(view, pivot, mono, cx)),
+            _ => panel.child(self.axes(view, pivot, mono, cx)),
+        };
+        let hint =
+            if view.shape == Shape::Stacked && spec.series.is_none() && pivot.measures.len() == 1 {
+                "Choose a field in Color to stack its values."
+            } else {
+                "Click a mark or cell to see its rows."
+            };
+        panel
+            .when(fill, |p| p.child(charts::footnote(hint)))
+            .into_any_element()
+    }
+
+    /// A heat-shaded crosstab of the groups and values.
+    fn table(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        columns: &[String],
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let spec = view.spec;
+        let measures = match view.tile {
+            Some(i) => &self.dashboard.charts[i].measures,
+            None => &self.measures,
+        };
+        // Sums and counts add up across groups; averages, ranks and shares do not.
+        let additive: Vec<bool> = measures
+            .iter()
+            .map(|m| {
+                m.calculation == Calculation::Value
+                    && matches!(
+                        m.base,
+                        Measure::Rows | Measure::Column(_, Aggregate::Sum | Aggregate::Count)
+                    )
+            })
+            .collect();
+        let m = pivot.measures.len();
+        let totals = additive.len() == m && additive.iter().any(|a| *a);
+        let row_totals = totals && spec.series.is_some();
+        let extra = if row_totals { m } else { 0 };
+        let n = columns.len() + 1 + extra;
+        let width = columns
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(14, 36) as f32
+            * 7.5
+            + 20.;
+        let mut grid = div()
+            .grid()
+            .grid_cols(n as u16)
+            .min_w(px(n as f32 * width))
+            .gap(px(3.))
+            .font_family(mono)
+            .text_size(px(12.))
+            .child(
+                div()
+                    .truncate()
+                    .text_color(color(theme::TEXT_TERTIARY))
+                    .child(self.columns()[spec.dimension].clone()),
+            )
+            .children(columns.iter().map(|text| {
+                div()
+                    .text_right()
+                    .truncate()
+                    .px_2()
+                    .text_color(color(theme::TEXT_TERTIARY))
+                    .child(readable(text))
+            }))
+            .children((0..extra).map(|k| {
+                div()
+                    .text_right()
+                    .truncate()
+                    .px_2()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color(theme::TEXT_SECONDARY))
+                    .child(if m == 1 {
+                        "Total".to_string()
+                    } else {
+                        format!("Total · {}", pivot.measures[k])
+                    })
+            }));
+        let sum = |cells: &mut dyn Iterator<Item = &Option<pivot::Cell>>| -> Option<f64> {
+            cells
+                .filter_map(|cell| cell.as_ref()?.value)
+                .fold(None, |total, v| Some(total.unwrap_or(0.) + v))
+        };
+        let total_cell = |value: Option<f64>, column: usize, strong: bool| {
+            div()
+                .py_1()
+                .px_2()
+                .text_right()
+                .truncate()
+                .when(strong, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(value.map_or_else(|| "—".to_string(), |v| display_value(pivot, column, v)))
+        };
+        let maxima = heatmap_maxima(pivot);
+        for (r, group) in pivot.groups.iter().enumerate() {
+            grid = grid.child(div().py_1().truncate().child(caption(group)));
+            for (c, cell) in pivot.cells[r].iter().enumerate() {
+                let value = cell.as_ref().and_then(|cell| cell.value);
+                let max = maxima[c % maxima.len()];
+                let shade = value
+                    .filter(|_| max > 0.)
+                    .map_or(0., |n| (n.abs() / max) as f32);
+                let tone = if value.is_some_and(|n| n < 0.) {
+                    theme::AMBER
+                } else {
+                    theme::ACCENT
+                };
+                grid = grid.child(
+                    mark(view, pivot, r, c, cx)
+                        .hover(|s| s.bg(color(theme::SELECTION)))
+                        .py_1()
+                        .px_2()
+                        .text_right()
+                        .rounded(px(4.))
+                        .bg(color(tone).opacity(shade * 0.55))
+                        .child(value.map_or_else(
+                            || if cell.is_none() { "—" } else { "NULL" }.to_string(),
+                            |v| display_value(pivot, c, v),
+                        )),
+                );
+            }
+            for (k, add) in additive.iter().enumerate().take(extra) {
+                let value = add
+                    .then(|| sum(&mut pivot.cells[r].iter().skip(k).step_by(m)))
+                    .flatten();
+                grid = grid.child(total_cell(value, k, true));
+            }
+        }
+        if totals {
+            grid = grid.child(
+                div()
+                    .py_1()
+                    .font_weight(FontWeight::MEDIUM)
+                    .border_t_1()
+                    .border_color(color(theme::CONTROL_BORDER))
+                    .child("Total"),
+            );
+            for c in 0..columns.len() + extra {
+                let k = if c < columns.len() {
+                    c % m
+                } else {
+                    c - columns.len()
+                };
+                let value = additive[k]
+                    .then(|| {
+                        if c < columns.len() {
+                            sum(&mut pivot.cells.iter().map(|row| &row[c]))
+                        } else {
+                            sum(&mut pivot
+                                .cells
+                                .iter()
+                                .flat_map(|row| row.iter().skip(k).step_by(m)))
+                        }
+                    })
+                    .flatten();
+                grid = grid.child(
+                    total_cell(value, k, true)
+                        .border_t_1()
+                        .border_color(color(theme::CONTROL_BORDER)),
+                );
+            }
+        }
+        div()
+            .id(("visual-table", view.id()))
+            .overflow_x_scroll()
+            .child(grid)
+    }
+
+    fn axes(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = view.tile.is_none();
+        let area = view.shape == Shape::Area;
+        let lines = view.shape == Shape::Lines || area;
+        let stacked = view.shape == Shape::Stacked;
+        let series = pivot.cells[0].len();
+        let n = pivot.groups.len();
+        let axes = match Axes::new(pivot, stacked) {
+            Ok(axes) => axes,
+            Err(error) => return message(error).into_any_element(),
+        };
+        let spans = &axes.spans;
+        let y = |v| axes.y(v) as f32;
+        let zero = y(0.);
+        let min_width = if lines {
+            36.
+        } else {
+            (series as f32 * 12.).max(40.)
+        };
+        let slot = (view.width / n as f32).max(min_width);
+        let labels = !lines && series == 1 && slot >= 44.;
+        let top = if labels { 18. } else { 8. };
+        let mut plot = div().relative().size_full();
+        let mut ticks = div().relative().size_full();
+        for value in axes.ticks() {
+            let t = y(value);
+            ticks = ticks.child(
+                div()
+                    .absolute()
+                    .right(px(10.))
+                    .top(relative(t))
+                    .mt(px(-7.))
+                    .whitespace_nowrap()
+                    .child(axis_label(pivot, value)),
+            );
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h(px(1.))
+                    .top(relative(t))
+                    .bg(color(theme::HAIRLINE)),
+            );
+        }
+        plot = plot.child(
+            div()
+                .absolute()
+                .w_full()
+                .h(px(1.))
+                .top(relative(zero))
+                .bg(color(theme::CONTROL_BORDER)),
+        );
+        let dots = n <= 60;
+        for (c, tone) in COLORS.iter().copied().enumerate().take(series) {
+            let points: Vec<_> = spans
+                .iter()
+                .map(|row| row[c].map(|(_, end)| y(end)))
+                .collect();
+            for (r, pos) in points.iter().enumerate() {
+                let Some(pos) = *pos else { continue };
+                let x = (r as f32 + 0.5) / n as f32;
+                let mark = mark(view, pivot, r, c, cx).absolute();
+                if lines {
+                    plot = plot.child(
+                        mark.left(relative(x))
+                            .top(relative(pos))
+                            .ml(px(-5.))
+                            .mt(px(-5.))
+                            .size(px(10.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(color(theme::SIDEBAR))
+                            .when(dots, |dot| dot.bg(color(tone)))
+                            .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
+                    );
+                } else {
+                    let start = y(spans[r][c].unwrap().0);
+                    // Few groups get bars of a readable width, not slabs.
+                    let lanes = if stacked { 1. } else { series as f32 };
+                    let band = 0.72_f32.min(72. * lanes / slot);
+                    let width = band / lanes;
+                    let offset = if stacked { 0. } else { c as f32 * width };
+                    let left = (r as f32 + (1. - band) / 2. + offset) / n as f32;
+                    let rising = pos <= start;
+                    plot = plot.child(
+                        mark.left(relative(left))
+                            .top(relative(pos.min(start)))
+                            .w(relative(width * 0.94 / n as f32))
+                            .h(relative((start - pos).abs()))
+                            .min_h(px(1.))
+                            .when(!stacked && rising, |bar| bar.rounded_t(px(3.)))
+                            .when(!stacked && !rising, |bar| bar.rounded_b(px(3.)))
+                            .bg(color(tone).opacity(0.86))
+                            .hover(move |s| s.bg(color(tone))),
+                    );
+                    if labels && let Some(value) = pivot.cells[r][c].as_ref().and_then(|v| v.value)
+                    {
+                        plot = plot.child(
+                            div()
+                                .absolute()
+                                .left(relative(r as f32 / n as f32))
+                                .w(relative(1. / n as f32))
+                                .top(relative(if rising { pos } else { start.max(pos) }))
+                                .mt(px(if rising { -16. } else { 3. }))
+                                .text_center()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .child(short_value(pivot, c, value)),
+                        );
+                    }
+                }
+            }
+            if lines {
+                plot = plot.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let mut path = PathBuilder::stroke(px(2.));
+                            let mut fill = PathBuilder::fill();
+                            let baseline = bounds.origin.y + bounds.size.height * zero;
+                            for (i, value) in points.iter().enumerate() {
+                                let Some(value) = value else {
+                                    continue;
+                                };
+                                let x = bounds.origin.x
+                                    + bounds.size.width * ((i as f32 + 0.5) / n as f32);
+                                let p = point(x, bounds.origin.y + bounds.size.height * *value);
+                                let start = i == 0 || points[i - 1].is_none();
+                                let end = i + 1 == n || points[i + 1].is_none();
+                                // Isolated months get a point but no invented width.
+                                if start && end {
+                                    continue;
+                                }
+                                if start {
+                                    path.move_to(p);
+                                } else {
+                                    path.line_to(p);
+                                }
+                                if area {
+                                    if start {
+                                        fill.move_to(point(x, baseline));
+                                    }
+                                    fill.line_to(p);
+                                    if end {
+                                        fill.line_to(point(x, baseline));
+                                        fill.close();
+                                    }
+                                }
+                            }
+                            if area && let Ok(fill) = fill.build() {
+                                window.paint_path(fill, color(tone).opacity(0.2));
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, color(tone));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+            }
+        }
+        // Label every group that fits; thin out the rest evenly.
+        let chars = pivot
+            .groups
+            .iter()
+            .map(|g| caption(g).chars().count().min(18))
+            .max()
+            .unwrap_or(1) as f32;
+        let stride = ((chars * 6.4 + 10.) / slot).ceil().max(1.) as usize;
+        let mut names = div().relative().h(px(AXIS_LABELS)).w_full();
+        for r in (0..n).step_by(stride) {
+            let w = (stride as f32 / n as f32).min(1.);
+            let left = ((r as f32 + 0.5) / n as f32 - w / 2.).clamp(0., 1. - w);
+            names = names.child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .left(relative(left))
+                    .w(relative(w))
+                    .px_1()
+                    .text_center()
+                    .truncate()
+                    .child(caption(&pivot.groups[r])),
+            );
+        }
+        let ticks = v_flex()
+            .w(px(TICKS_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .font_family(mono)
+            .text_size(px(10.5))
+            .text_color(color(theme::TEXT_TERTIARY))
+            .child(div().flex_1().min_h_0().pt(px(top)).child(ticks))
+            .child(div().h(px(AXIS_LABELS)).flex_shrink_0());
+        let chart = h_flex()
+            .w_full()
+            .when(fill, |chart| chart.flex_1().min_h(px(160.)))
+            .when(!fill, |chart| chart.h(px(view.height + AXIS_LABELS)))
+            .child(ticks)
+            .child(
+                div()
+                    .id(("visual-scroll", view.id()))
+                    .overflow_x_scroll()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(
+                        v_flex()
+                            .h_full()
+                            .min_w(px(n as f32 * min_width))
+                            .child(div().flex_1().min_h_0().pt(px(top)).child(plot))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(color(theme::TEXT_SECONDARY))
+                                    .child(names),
+                            ),
+                    ),
+            );
+        if !fill {
+            return chart.into_any_element();
+        }
+        let mut across = self.columns()[view.spec.dimension].clone();
+        if let Some(period) = view.spec.period {
+            across = format!("{across} · {}", period.label());
+        }
+        let up = (pivot.measures.len() == 1).then(|| readable(&pivot.measures[0]));
+        v_flex()
+            .w_full()
+            .flex_1()
+            .min_h(px(200.))
+            .gap(px(4.))
+            .children(up.map(|text| axis_title(text, false)))
+            .child(chart)
+            .child(axis_title(across, true))
+            .into_any_element()
+    }
+
+    /// One point per group and split: the first value across, the second up.
+    fn scatter(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = view.tile.is_none();
+        let m = pivot.measures.len();
+        if m < 2 {
+            return message("Add a second value: the first runs across, the second up.")
+                .into_any_element();
+        }
+        let splits = pivot.cells[0].len() / m;
+        let mut points = Vec::new();
+        for (r, row) in pivot.cells.iter().enumerate() {
+            for k in 0..splits {
+                let value = |c: usize| row[c].as_ref().and_then(|cell| cell.value);
+                if let (Some(x), Some(y)) = (value(k * m), value(k * m + 1)) {
+                    points.push((r, k, x, y));
+                }
+            }
+        }
+        if points.is_empty() {
+            return message("No group has both values.").into_any_element();
+        }
+        let range = |values: &mut dyn Iterator<Item = f64>| {
+            let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+            // Keep zero in view when it is close: the size of a value reads true.
+            let lo = if lo > 0. && lo < hi * 0.5 { 0. } else { lo };
+            let (lo, hi) = if lo == hi {
+                (lo - 1., hi + 1.)
+            } else {
+                (lo, hi)
+            };
+            let step = nice_step((hi - lo) / 4.);
+            let (lo, hi) = ((lo / step).floor() * step, (hi / step).ceil() * step);
+            let ticks: Vec<f64> = (0..=((hi - lo) / step).round() as usize)
+                .map(|i| lo + step * i as f64)
+                .collect();
+            (lo, hi, ticks)
+        };
+        let (x0, x1, xticks) = range(&mut points.iter().map(|p| p.2));
+        let (y0, y1, yticks) = range(&mut points.iter().map(|p| p.3));
+        let fx = |v: f64| ((v - x0) / (x1 - x0)) as f32;
+        let fy = |v: f64| (1. - (v - y0) / (y1 - y0)) as f32;
+        let percent = |c: usize| pivot.calculations[c].is_percent();
+        let label = |v: f64, c: usize| {
+            if percent(c) {
+                formatted(v, true)
+            } else {
+                compact(v)
+            }
+        };
+        let mut plot = div().relative().size_full();
+        let mut left = div().relative().size_full();
+        let mut bottom = div().relative().h(px(AXIS_LABELS)).w_full();
+        for v in &yticks {
+            let t = fy(*v);
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h(px(1.))
+                    .top(relative(t))
+                    .bg(color(theme::HAIRLINE)),
+            );
+            left = left.child(
+                div()
+                    .absolute()
+                    .right(px(10.))
+                    .top(relative(t))
+                    .mt(px(-7.))
+                    .whitespace_nowrap()
+                    .child(label(*v, 1)),
+            );
+        }
+        for v in &xticks {
+            let t = fx(*v);
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .h_full()
+                    .w(px(1.))
+                    .left(relative(t))
+                    .bg(color(theme::HAIRLINE)),
+            );
+            bottom = bottom.child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .left(relative(t))
+                    .w(px(60.))
+                    .ml(px(-30.))
+                    .text_center()
+                    .child(label(*v, 0)),
+            );
+        }
+        let named = points.len() <= 30;
+        for (r, k, x, y) in &points {
+            let (r, k) = (*r, *k);
+            let tone = COLORS[k];
+            let mut heading = caption(&pivot.groups[r]);
+            if view.spec.series.is_some() {
+                heading = format!("{heading} · {}", caption(&pivot.series[k]));
+            }
+            let tip = format!(
+                "{heading}\n{}: {}\n{}: {}",
+                readable(&pivot.measures[0]),
+                display_value(pivot, 0, *x),
+                readable(&pivot.measures[1]),
+                display_value(pivot, 1, *y),
+            );
+            let (px_, py_) = (fx(*x), fy(*y));
+            plot = plot.child(
+                mark_with(view, pivot, r, k * m, Some(tip), cx)
+                    .absolute()
+                    .left(relative(px_))
+                    .top(relative(py_))
+                    .ml(px(-6.))
+                    .mt(px(-6.))
+                    .size(px(12.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color(theme::SIDEBAR))
+                    .bg(color(tone).opacity(0.8))
+                    .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
+            );
+            if named {
+                plot = plot.child(
+                    div()
+                        .absolute()
+                        .left(relative(px_))
+                        .top(relative(py_))
+                        .ml(px(10.))
+                        .mt(px(-7.))
+                        .max_w(px(140.))
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(color(theme::TEXT_TERTIARY))
+                        .child(caption(&pivot.groups[r])),
+                );
+            }
+        }
+        let legend = (splits > 1).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_x(px(14.))
+                .text_size(px(11.5))
+                .text_color(color(theme::TEXT_SECONDARY))
+                .children((0..splits).map(|k| {
+                    h_flex()
+                        .gap(px(6.))
+                        .child(div().size(px(8.)).rounded_full().bg(color(COLORS[k])))
+                        .child(caption(&pivot.series[k]))
+                }))
+        });
+        let chart = h_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .w(px(TICKS_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .font_family(mono.clone())
+                    .text_size(px(10.5))
+                    .text_color(color(theme::TEXT_TERTIARY))
+                    .child(div().flex_1().min_h_0().pt(px(8.)).child(left))
+                    .child(div().h(px(AXIS_LABELS)).flex_shrink_0()),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pr(px(24.))
+                    .child(div().flex_1().min_h_0().pt(px(8.)).child(plot))
+                    .child(
+                        div()
+                            .font_family(mono)
+                            .text_size(px(10.5))
+                            .text_color(color(theme::TEXT_TERTIARY))
+                            .child(bottom),
+                    ),
+            );
+        v_flex()
+            .w_full()
+            .gap(px(6.))
+            .when(fill, |v| v.flex_1().min_h(px(200.)))
+            .when(!fill, |v| v.h(px(view.height + AXIS_LABELS)))
+            .children(legend)
+            .when(fill, |v| {
+                v.child(axis_title(readable(&pivot.measures[1]), false))
+            })
+            .child(chart)
+            .when(fill, |v| {
+                v.child(axis_title(readable(&pivot.measures[0]), true))
+            })
+            .into_any_element()
+    }
+
+    /// Bars that run left to right: long names stay readable, ranked.
+    fn horizontal(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = view.tile.is_none();
+        let series = pivot.cells[0].len();
+        let axes = match Axes::new(pivot, false) {
+            Ok(axes) => axes,
+            Err(error) => return message(error).into_any_element(),
+        };
+        let (low, high) = (axes.low, axes.high);
+        let x = |v: f64| ((v - low) / (high - low)) as f32;
+        let zero = x(0.);
+        let chars = pivot
+            .groups
+            .iter()
+            .map(|g| caption(g).chars().count())
+            .max()
+            .unwrap_or(1) as f32;
+        let label_width = (chars * 6.6 + 12.).clamp(56., 200.);
+        let row_height = if series == 1 {
+            26.
+        } else {
+            (series as f32 * 8. + 12.).max(28.)
+        };
+        let band = 0.7 / series as f32;
+        let mut rows = Vec::with_capacity(pivot.groups.len());
+        for (r, group) in pivot.groups.iter().enumerate() {
+            let mut track = div().relative().flex_1().min_w_0().h_full();
+            if low < 0. {
+                track = track.child(
+                    div()
+                        .absolute()
+                        .left(relative(zero))
+                        .w(px(1.))
+                        .h_full()
+                        .bg(color(theme::CONTROL_BORDER)),
+                );
+            }
+            for (c, tone) in COLORS.iter().copied().enumerate().take(series) {
+                let Some((from, to)) = axes.spans[r][c] else {
+                    continue;
+                };
+                let (a, b) = (x(from.min(to)), x(from.max(to)));
+                track = track.child(
+                    mark(view, pivot, r, c, cx)
+                        .absolute()
+                        .left(relative(a))
+                        .w(relative(b - a))
+                        .min_w(px(1.))
+                        .top(relative(0.15 + band * c as f32))
+                        .h(relative(band * 0.9))
+                        .rounded(px(3.))
+                        .bg(color(tone).opacity(0.86))
+                        .hover(move |s| s.bg(color(tone))),
+                );
+            }
+            let value = (series == 1)
+                .then(|| pivot.cells[r][0].as_ref().and_then(|cell| cell.value))
+                .flatten();
+            rows.push(
+                h_flex()
+                    .h(px(row_height))
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(label_width))
+                            .flex_shrink_0()
+                            .text_right()
+                            .truncate()
+                            .text_color(color(theme::TEXT_SECONDARY))
+                            .child(caption(group)),
+                    )
+                    .child(track)
+                    .when(series == 1, |row| {
+                        row.child(
+                            div()
+                                .w(px(64.))
+                                .flex_shrink_0()
+                                .font_family(mono.clone())
+                                .text_size(px(11.))
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .child(
+                                    value.map_or_else(String::new, |v| short_value(pivot, 0, v)),
+                                ),
+                        )
+                    }),
+            );
+        }
+        div()
+            .id(("visual-rows", view.id()))
+            .overflow_y_scroll()
+            .w_full()
+            .when(fill, |list| list.flex_1().min_h_0())
+            .when(!fill, |list| list.h(px(view.height + AXIS_LABELS)))
+            .text_size(px(11.5))
+            .child(v_flex().py_1().children(rows))
+            .into_any_element()
+    }
+
+    /// Each group's share of the first value, largest slices first when sorted.
+    fn donut(
+        &self,
+        view: Plot,
+        pivot: &Pivot,
+        columns: &[String],
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fill = view.tile.is_none();
+        let values: Vec<f64> = pivot
+            .cells
+            .iter()
+            .map(|row| row[0].as_ref().and_then(|c| c.value).unwrap_or(0.))
+            .collect();
+        if values.iter().any(|v| *v < 0. || !v.is_finite()) {
+            return message("A donut needs values of zero or more. Use bars for gains and losses.")
+                .into_any_element();
+        }
+        let total: f64 = values.iter().sum();
+        if total <= 0. {
+            return message("Every value is zero or NULL.").into_any_element();
+        }
+        let shown = if values.len() > DONUT_SLICES {
+            DONUT_SLICES - 1
+        } else {
+            values.len()
+        };
+        let rest: f64 = values[shown..].iter().sum();
+        let mut slices: Vec<(f64, u32)> = values[..shown]
+            .iter()
+            .enumerate()
+            .map(|(k, v)| (*v, COLORS[k]))
+            .collect();
+        if shown < values.len() {
+            slices.push((rest, OTHER));
+        }
+        let size = if fill {
+            260.
+        } else {
+            (view.height + AXIS_LABELS - 8.).min(220.)
+        };
+        let ring = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let (cx0, cy0) = (left + w / 2., top + h / 2.);
+                let outer = w.min(h) / 2.;
+                let inner = outer * 0.62;
+                let at = |radius: f32, angle: f64| {
+                    point(
+                        px(cx0 + radius * angle.cos() as f32),
+                        px(cy0 + radius * angle.sin() as f32),
+                    )
+                };
+                let mut angle = -std::f64::consts::FRAC_PI_2;
+                for (value, tone) in &slices {
+                    let sweep = value / total * std::f64::consts::TAU;
+                    if sweep <= 0. {
+                        continue;
+                    }
+                    let gap = if slices.len() > 1 {
+                        0.01_f64.min(sweep / 4.)
+                    } else {
+                        0.
+                    };
+                    let (a0, a1) = (angle + gap, angle + sweep - gap);
+                    let steps = ((a1 - a0) / 0.03).ceil().max(1.) as usize;
+                    let mut path = PathBuilder::fill();
+                    for i in 0..=steps {
+                        let a = a0 + (a1 - a0) * i as f64 / steps as f64;
+                        if i == 0 {
+                            path.move_to(at(outer, a));
+                        } else {
+                            path.line_to(at(outer, a));
+                        }
+                    }
+                    for i in (0..=steps).rev() {
+                        path.line_to(at(inner, a0 + (a1 - a0) * i as f64 / steps as f64));
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color(*tone));
+                    }
+                    angle += sweep;
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let center = v_flex()
+            .absolute()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(if fill { 22. } else { 16. }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(short_value(pivot, 0, total)),
+            )
+            .child(charts::footnote(columns[0].clone()));
+        let share = |v: f64| format!("{:.1}%", v / total * 100.);
+        let mut legend: Vec<AnyElement> = Vec::new();
+        for (k, value) in values[..shown].iter().enumerate() {
+            legend.push(
+                mark(view, pivot, k, 0, cx)
+                    .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(color(theme::ACTIVE)))
+                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(COLORS[k])))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(caption(&pivot.groups[k])),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_color(color(theme::TEXT_SECONDARY))
+                            .child(short_value(pivot, 0, *value)),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .text_right()
+                            .text_color(color(theme::TEXT_TERTIARY))
+                            .child(share(*value)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if shown < values.len() {
+            legend.push(
+                h_flex()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .text_color(color(theme::TEXT_TERTIARY))
+                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(OTHER)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{} others", values.len() - shown)),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .child(short_value(pivot, 0, rest)),
+                    )
+                    .child(div().w(px(46.)).text_right().child(share(rest)))
+                    .into_any_element(),
+            );
+        }
+        h_flex()
+            .w_full()
+            .when(fill, |chart| chart.flex_1().min_h(px(size + 16.)))
+            .when(!fill, |chart| chart.h(px(view.height + AXIS_LABELS)))
+            .gap(px(28.))
+            .px(px(8.))
+            .items_center()
+            .text_size(px(12.))
+            .child(
+                div()
+                    .relative()
+                    .size(px(size))
+                    .flex_shrink_0()
+                    .child(ring)
+                    .child(center),
+            )
+            .child(
+                div()
+                    .id(("donut-legend", view.id()))
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(420.))
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .child(v_flex().children(legend)),
+            )
+            .into_any_element()
+    }
+}
+
+/// Shared by the interactive chart and all graphical exports. The bounds are
+/// rounded out to a 1-2-2.5-5 step so every gridline reads as a round number.
+struct Axes {
+    spans: Vec<Vec<Option<(f64, f64)>>>,
+    low: f64,
+    high: f64,
+    step: f64,
+}
+impl Axes {
+    fn new(pivot: &Pivot, stacked: bool) -> Result<Self, &'static str> {
+        let spans: Vec<_> = pivot
+            .cells
+            .iter()
+            .map(|row| {
+                intervals(
+                    row.iter().map(|cell| cell.as_ref().and_then(|c| c.value)),
+                    stacked,
+                )
+            })
+            .collect();
+        let (mut low, mut high) = spans
+            .iter()
+            .flatten()
+            .flatten()
+            .fold((0_f64, 0_f64), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
+        if !low.is_finite() || !high.is_finite() {
+            return Err("Stacked totals exceed the numeric range. Use grouped bars.");
+        }
+        if spans.iter().flatten().all(Option::is_none) {
+            return Err("All values are NULL. Choose another measure or count rows.");
+        }
+        if low == high {
+            high = 1.;
+        }
+        let step = nice_step((high - low) / 4.);
+        if step.is_finite() && step > 0. && (high - low) / step <= 12. {
+            low = (low / step).floor() * step;
+            high = (high / step).ceil() * step;
+        }
+        Ok(Self {
+            spans,
+            low,
+            high,
+            step,
+        })
+    }
+
+    fn y(&self, value: f64) -> f64 {
+        let scale = self.high.max(-self.low);
+        (self.high / scale - value / scale) / (self.high / scale - self.low / scale)
+    }
+
+    /// The gridline values, top first.
+    fn ticks(&self) -> Vec<f64> {
+        let count = ((self.high - self.low) / self.step).round();
+        if !(1. ..=12.).contains(&count) {
+            return (0..=4)
+                .map(|i| self.high - (self.high - self.low) * f64::from(i) / 4.)
+                .collect();
+        }
+        (0..=count as usize)
+            .map(|i| self.high - self.step * i as f64)
+            .collect()
+    }
+}
+
+/// The round step nearest `raw`: 1, 2, 2.5 or 5 times a power of ten.
+fn nice_step(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0. {
+        return 1.;
+    }
+    let power = 10_f64.powf(raw.log10().floor());
+    let unit = [1., 2., 2.5, 5., 10.]
+        .into_iter()
+        .find(|unit| raw / power <= *unit)
+        .unwrap_or(10.);
+    unit * power
+}
+
+/// Stack each sign outward from zero. Missing values occupy no space.
+fn intervals(values: impl Iterator<Item = Option<f64>>, stacked: bool) -> Vec<Option<(f64, f64)>> {
+    let mut positive = 0.;
+    let mut negative = 0.;
+    values
+        .map(|value| {
+            let v = value?;
+            let base = if v < 0. { &mut negative } else { &mut positive };
+            let start = if stacked { *base } else { 0. };
+            *base = start + v;
+            Some((start, *base))
+        })
+        .collect()
+}
+
+/// `id`, `order_id`, `orderId`, `Order ID`: keys, not quantities.
+fn identifier(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower == "id"
+        || ["_id", " id", "-id"].iter().any(|end| lower.ends_with(end))
+        || (name.ends_with("Id") || name.ends_with("ID")) && name.len() > 2
+}
+
+/// The width of the value labels left of a chart's plot.
+const TICKS_WIDTH: f32 = 54.;
+/// The height of the group names under a chart's plot.
+const AXIS_LABELS: f32 = 24.;
+/// Slices a donut draws before folding the rest into one.
+const DONUT_SLICES: usize = 10;
+/// The colour of a donut's folded slices.
+const OTHER: u32 = 0x5a5a63;
+
+/// The width of the list of fields beside the chart.
+const FIELDS_WIDTH: f32 = 216.;
+
+const COLORS: [u32; pivot::MAX_SERIES] = [
+    0x439aff, 0x3ecf8e, 0xffb340, 0xbf7aff, 0x64d2ff, 0xff6482, 0xc49f79, 0x8189ff, 0xe7ef94,
+    0x64dccf, 0xff8664, 0xccccda,
+];
+
+/// When units differ, a large running total must not wash out the ranks
+/// or percentages next to it. Keep the scale shared across splits.
+fn heatmap_maxima(pivot: &Pivot) -> Vec<f64> {
+    let mut maxima = vec![0_f64; pivot.measures.len()];
+    for row in &pivot.cells {
+        for (i, cell) in row.iter().enumerate() {
+            if let Some(value) = cell.as_ref().and_then(|c| c.value) {
+                let max = &mut maxima[i % pivot.measures.len()];
+                *max = max.max(value.abs());
+            }
+        }
+    }
+    if pivot.calculations.iter().all(|c| *c == Calculation::Value) {
+        let max = maxima.iter().copied().fold(0., f64::max);
+        maxima.fill(max);
+    }
+    maxima
+}
+
+fn formatted(value: f64, percent: bool) -> String {
+    if percent {
+        let shown = if (0.01..1e12).contains(&value.abs()) {
+            (value * 100.).round() / 100.
+        } else {
+            value
+        };
+        format!("{}%", number(shown))
+    } else {
+        number(value)
+    }
+}
+
+fn display_value(pivot: &Pivot, column: usize, value: f64) -> String {
+    formatted(
+        value,
+        pivot.calculations[column % pivot.measures.len()].is_percent(),
+    )
+}
+
+/// The name of an axis: above the plot for the values, under it across.
+fn axis_title(text: String, across: bool) -> Div {
+    div()
+        .flex_shrink_0()
+        .truncate()
+        .text_size(px(11.))
+        .text_color(color(theme::TEXT_TERTIARY))
+        .when(across, |d| d.text_center().pl(px(TICKS_WIDTH)))
+        .child(text)
+}
+
+/// A mark's value, short: 1.2M, or the percent of a share.
+fn short_value(pivot: &Pivot, column: usize, value: f64) -> String {
+    if pivot.calculations[column % pivot.measures.len()].is_percent() {
+        formatted(value, true)
+    } else {
+        compact(value)
+    }
+}
+
+fn axis_label(pivot: &Pivot, value: f64) -> String {
+    if pivot.calculations.iter().all(|c| c.is_percent()) {
+        formatted(value, true)
+    } else {
+        compact(value)
+    }
+}
+
+/// 1.2K, 3.5M, 2B: short labels for axes and marks.
+fn compact(value: f64) -> String {
+    let abs = value.abs();
+    let (scaled, suffix) = if abs >= 1e12 {
+        return number(value);
+    } else if abs >= 1e9 {
+        (value / 1e9, "B")
+    } else if abs >= 1e6 {
+        (value / 1e6, "M")
+    } else if abs >= 1e3 {
+        (value / 1e3, "K")
+    } else {
+        let rounded = (value * 100.).round() / 100.;
+        return number(if rounded == 0. { 0. } else { rounded });
+    };
+    let text = format!("{scaled:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text}{suffix}")
+}
+
+fn number(value: f64) -> String {
+    if value.abs() >= 1e12 || (value != 0. && value.abs() < 0.0001) {
+        format!("{value:.3e}")
+    } else {
+        format_number(value)
+    }
+}
+
+fn mark(view: Plot, pivot: &Pivot, r: usize, c: usize, cx: &mut Context<Studio>) -> Stateful<Div> {
+    mark_with(view, pivot, r, c, None, cx)
+}
+
+/// A clickable mark; `tip` replaces the tooltip of one value.
+fn mark_with(
+    view: Plot,
+    pivot: &Pivot,
+    r: usize,
+    c: usize,
+    tip: Option<String>,
+    cx: &mut Context<Studio>,
+) -> Stateful<Div> {
+    let spec = view.spec;
+    let mark = div().id((
+        "visual-mark",
+        (view.id() * pivot::MAX_GROUPS + r) * pivot::MAX_SERIES + c,
+    ));
+    let mark = mark.debug_selector(|| format!("studio-mark-{}-{r}-{c}", view.id()));
+    let Some(cell) = &pivot.cells[r][c] else {
+        return mark;
+    };
+    let mut fields = vec![(spec.dimension, pivot.groups[r].clone())];
+    if let Some(i) = spec.series {
+        fields.push((i, pivot.series[c / pivot.measures.len()].clone()));
+    }
+    let heading = fields
+        .iter()
+        .map(|(_, key)| caption(key))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let tip = tip.unwrap_or_else(|| {
+        format!(
+            "{heading}\n{}: {}\n{} rows",
+            readable(&pivot.measures[c % pivot.measures.len()]),
+            cell.value
+                .map_or_else(|| "NULL".into(), |v| display_value(pivot, c, v)),
+            thousands(cell.rows as u64)
+        )
+    });
+    // Each caller sets the hover: GPUI takes one hover style per element.
+    mark.cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if view.tile.is_some() && !event.modifiers().shift {
+                this.cross_filter(&fields, cx);
+            } else {
+                this.show_rows(fields.clone(), window, cx);
+            }
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use gpui_kit::{Bounds, Point, WindowBounds, WindowOptions, size};
+    use kuery_core::result_set::BatchBuilder;
+
+    fn orders() -> ResultSet {
+        let mut set = ResultSet::new(vec!["region".into(), "date".into(), "amount".into()]);
+        let mut batch = BatchBuilder::new(3, 3);
+        for row in [
+            ["West", "2026-01-10", "3"],
+            ["West", "2026-01-13", "-8"],
+            ["East", "2026-02-02", "12"],
+        ] {
+            batch.push_row(|i| Some(row[i]));
+        }
+        set.push(batch.finish());
+        set
+    }
+
+    #[test]
+    fn rounds_axes_and_shortens_their_labels() {
+        assert_eq!(nice_step(998_853.7), 1_000_000.);
+        assert_eq!(nice_step(0.18), 0.2);
+        assert_eq!(nice_step(2.3), 2.5);
+        assert_eq!(compact(3_995_414.79), "4M");
+        assert_eq!(compact(1_250_000.), "1.25M");
+        assert_eq!(compact(-848_610.), "-848.61K");
+        assert_eq!(compact(250.), "250");
+        assert_eq!(compact(0.125), "0.13");
+    }
+
+    #[test]
+    fn names_measures_in_words() {
+        assert_eq!(readable("sum(revenue)"), "Sum of revenue");
+        assert_eq!(readable("avg(unit price)"), "Average of unit price");
+        assert_eq!(readable("Rank · sum(revenue)"), "Rank · Sum of revenue");
+        assert_eq!(readable("Row count"), "Row count");
+    }
+
+    #[test]
+    fn lists_identifiers_with_the_dimensions() {
+        for name in ["id", "order_id", "orderId", "Order ID", "customerID"] {
+            assert!(identifier(name), "{name}");
+        }
+        for name in ["revenue", "paid", "valid", "units"] {
+            assert!(!identifier(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn stacks_gains_and_losses_separately() {
+        let values = [Some(3.), Some(-1.), None, Some(-2.), Some(1.)];
+        assert_eq!(
+            intervals(values.into_iter(), true),
+            [
+                Some((0., 3.)),
+                Some((0., -1.)),
+                None,
+                Some((-1., -3.)),
+                Some((3., 4.))
+            ]
+        );
+        assert_eq!(intervals(values.into_iter(), false)[4], Some((0., 1.)));
+    }
+
+    pub(super) fn open_studio(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        Entity<Studio>,
+        Entity<ProfilePanel>,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            let source = cx.new(|_| ProfilePanel::default());
+            source.update(cx, |p, cx| p.load(orders(), cx));
+            let (window, panel) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Point::default(),
+                        size: size(px(1040.), px(540.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Studio::new(&source, "Orders".into(), window, cx)),
+            )
+            .unwrap();
+            (window, panel, source)
+        })
+    }
+
+    #[gpui::test]
+    fn the_columns_page_charts_a_column_and_shows_its_rows(cx: &mut TestAppContext) {
+        let (window, panel, source) = open_studio(cx);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.show_page(Page::Columns, cx));
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(panel.read(cx).page() == Page::Columns);
+            source.update(cx, |_, cx| cx.emit(ProfileEvent::Chart("amount".into())));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let studio = panel.read(cx);
+            assert!(studio.page() == Page::Chart);
+            assert!(matches!(
+                studio.measures[0].base,
+                Measure::Column(2, Aggregate::Sum)
+            ));
+        });
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.show_page(Page::Columns, cx));
+            source.update(cx, |_, cx| {
+                cx.emit(ProfileEvent::ShowRows(Rows::Matching {
+                    column: "region".into(),
+                    matching: Match::Value("West".into()),
+                }))
+            });
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.update(|cx| assert!(panel.read(cx).details.is_some()));
+    }
+
+    #[gpui::test]
+    fn visualizes_a_result_and_updates_the_chart_after_a_rerun(cx: &mut TestAppContext) {
+        let (window, panel, source) = open_studio(cx);
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.assign(Shelf::Measure(0), Some(2), cx);
+                panel.assign(Shelf::Series, Some(0), cx);
+            })
+        });
+        cx.run_until_parked();
+        for shape in [
+            Shape::Bars,
+            Shape::Stacked,
+            Shape::Lines,
+            Shape::Area,
+            Shape::Pivot,
+            Shape::Horizontal,
+            Shape::Donut,
+            Shape::Scatter,
+        ] {
+            cx.update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
+                    assert_eq!(pivot.cells[0][1].as_ref().unwrap().value, Some(-5.));
+                    assert_eq!(pivot.cells[1][0].as_ref().unwrap().value, Some(12.));
+                    panel.shape = shape;
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.assign(Shelf::Series, None, cx);
+                panel.shape = Shape::Area;
+            });
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                panel.set_filter(0, Some(Match::Value("West".into())), cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(pivot.groups.len(), 1);
+                assert_eq!(pivot.cells[0][0].as_ref().unwrap().value, Some(-5.));
+                panel.show_rows(vec![(1, pivot.groups[0].clone())], window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                assert!(panel.details.is_some());
+                panel.details = None;
+                panel.set_filter(0, Some(Match::Value("East".into())), cx);
+                panel.assign(Shelf::Series, Some(0), cx);
+            });
+        })
+        .unwrap();
+        cx.update(|cx| {
+            source.update(cx, |source, cx| source.clear(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(panel.read(cx).output.is_none());
+            source.update(cx, |source, cx| {
+                source.load(orders().keep(|row| row[0] == Some("East")), cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let visual = panel.read(cx);
+            assert_eq!(visual.filters, [(0, Match::Value("East".into()))]);
+            assert_eq!(visual.spec.unwrap().series, Some(0));
+            let pivot = visual.output.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(pivot.groups.len(), 1);
+            assert_eq!(pivot.cells[0][0].as_ref().unwrap().value, Some(12.));
+        });
+    }
+}

@@ -19,7 +19,7 @@ macro_rules! embed {
     };
 }
 
-const FONTS: &[(&str, &[u8])] = embed![
+pub(crate) const FONTS: &[(&str, &[u8])] = embed![
     "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
     "fonts/ibm-plex-sans/IBMPlexSans-Italic.ttf",
     "fonts/ibm-plex-sans/IBMPlexSans-Medium.ttf",
@@ -60,6 +60,14 @@ const ICONS: &[(&str, &[u8])] = embed![
     "icons/toggle-right.svg",
     "icons/list-tree.svg",
     "icons/activity.svg",
+    "icons/chart-bar.svg",
+    "icons/chart-column-stacked.svg",
+    "icons/chart-line.svg",
+    "icons/chart-area.svg",
+    "icons/chart-pie.svg",
+    "icons/table-2.svg",
+    "icons/gauge.svg",
+    "icons/chart-scatter.svg",
 ];
 
 const BRANDING: &[(&str, &[u8])] = &[(crate::app_icon::PATH, crate::app_icon::PNG)];
@@ -94,11 +102,19 @@ pub enum AppIcon {
     Toggle,
     Plan,
     Activity,
+    ChartBar,
+    ChartStacked,
+    ChartLine,
+    ChartArea,
+    ChartPie,
+    Pivot,
+    Gauge,
+    ChartScatter,
 }
 
 #[cfg(test)]
 impl AppIcon {
-    const ALL: [AppIcon; 27] = [
+    const ALL: [AppIcon; 35] = [
         AppIcon::Lock,
         AppIcon::Database,
         AppIcon::Table,
@@ -126,6 +142,14 @@ impl AppIcon {
         AppIcon::Toggle,
         AppIcon::Plan,
         AppIcon::Activity,
+        AppIcon::ChartBar,
+        AppIcon::ChartStacked,
+        AppIcon::ChartLine,
+        AppIcon::ChartArea,
+        AppIcon::ChartPie,
+        AppIcon::Pivot,
+        AppIcon::Gauge,
+        AppIcon::ChartScatter,
     ];
 }
 
@@ -159,6 +183,14 @@ impl IconNamed for AppIcon {
             AppIcon::Toggle => "icons/toggle-right.svg",
             AppIcon::Plan => "icons/list-tree.svg",
             AppIcon::Activity => "icons/activity.svg",
+            AppIcon::ChartBar => "icons/chart-bar.svg",
+            AppIcon::ChartStacked => "icons/chart-column-stacked.svg",
+            AppIcon::ChartLine => "icons/chart-line.svg",
+            AppIcon::ChartArea => "icons/chart-area.svg",
+            AppIcon::ChartPie => "icons/chart-pie.svg",
+            AppIcon::Pivot => "icons/table-2.svg",
+            AppIcon::Gauge => "icons/gauge.svg",
+            AppIcon::ChartScatter => "icons/chart-scatter.svg",
         }
         .into()
     }

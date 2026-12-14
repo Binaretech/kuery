@@ -4475,10 +4475,13 @@ dependencies = [
  "kuery-sqlite",
  "kuery-update",
  "lsp-types",
+ "miniz_oxide 0.8.9",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "pdf-writer",
  "reqwest",
+ "resvg 0.46.0",
  "rmcp",
  "rustls",
  "sentry",
@@ -4501,6 +4504,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "roxmltree 0.21.1",
+ "serde",
  "serde_json",
  "sqlformat",
  "sqlparser 0.63.0",
@@ -6160,6 +6164,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
+]
+
+[[package]]
+name = "pdf-writer"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753"
+dependencies = [
+ "bitflags 2.13.2",
+ "itoa",
+ "memchr",
+ "ryu",
 ]
 
 [[package]]

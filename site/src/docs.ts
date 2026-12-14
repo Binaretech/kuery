@@ -77,6 +77,7 @@ export const groups = [
         [take('Query plans'), take('Profiling results')],
         'profile-overview.jpg',
       ),
+      chapter('studio', 'Visualize', [take('Build a chart or pivot table in Visualize')]),
       chapter(
         'writes',
         'Review changes',

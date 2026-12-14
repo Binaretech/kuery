@@ -21,10 +21,12 @@ use crate::data_file_tabs::DataFileTabs;
 use crate::file_query_tab::FileQueryTab;
 use crate::file_tab::FileTab;
 use crate::menus::CloseWindow;
+use crate::profile_view::{ProfilePanel, Studio};
 use crate::theme::{self, color};
 
 pub(crate) enum Tab {
     File(Entity<FileTab>),
+    Studio(Entity<Studio>),
     Query(Entity<FileQueryTab>),
 }
 
@@ -33,6 +35,7 @@ impl Tab {
         match self {
             Tab::File(file) => file.read(cx).title(),
             Tab::Query(query) => query.read(cx).title(),
+            Tab::Studio(studio) => studio.read(cx).title(),
         }
     }
 
@@ -40,6 +43,7 @@ impl Tab {
         match self {
             Tab::File(file) => file.read(cx).focus_handle(cx),
             Tab::Query(query) => query.read(cx).focus_handle(cx),
+            Tab::Studio(studio) => studio.read(cx).focus_handle(cx),
         }
     }
 }
@@ -69,7 +73,7 @@ impl FileWindow {
             .enumerate()
             .filter_map(|(index, tab)| match tab {
                 Tab::File(file) => Some((index, file.read(cx).path().to_path_buf())),
-                Tab::Query(_) => None,
+                Tab::Query(_) | Tab::Studio(_) => None,
             })
             .collect();
         let active = files
@@ -157,10 +161,11 @@ impl FileWindow {
             let icon = match tab {
                 Tab::File(_) => AppIcon::Table,
                 Tab::Query(_) => AppIcon::Code,
+                Tab::Studio(_) => AppIcon::Chart,
             };
             let tooltip: SharedString = match tab {
                 Tab::File(file) => file.read(cx).path().display().to_string().into(),
-                Tab::Query(_) => tab.title(cx),
+                Tab::Query(_) | Tab::Studio(_) => tab.title(cx),
             };
             let group = SharedString::from(format!("tab-{index}"));
             strip = strip.child(
@@ -223,7 +228,7 @@ impl FileWindow {
                         let count = self.tabs.len();
                         let file = match tab {
                             Tab::File(file) => Some(file.read(cx).path().to_path_buf()),
-                            Tab::Query(_) => None,
+                            Tab::Query(_) | Tab::Studio(_) => None,
                         };
                         move |menu, _, _| {
                             let mut menu = menu
@@ -269,6 +274,7 @@ impl FileWindow {
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.tabs.get(self.active) {
             Some(Tab::File(file)) => file.clone().into_any_element(),
+            Some(Tab::Studio(studio)) => studio.clone().into_any_element(),
             Some(Tab::Query(query)) => query.clone().into_any_element(),
             None => v_flex()
                 .size_full()
@@ -291,6 +297,7 @@ impl FileWindow {
         let status = match self.tabs.get(self.active) {
             Some(Tab::File(file)) => Some(file.read(cx).status()),
             Some(Tab::Query(query)) => Some(query.read(cx).status().to_owned()),
+            Some(Tab::Studio(studio)) => Some(studio.read(cx).status()),
             None => None,
         };
         h_flex()
@@ -334,10 +341,37 @@ impl DataFileTabs for FileWindow {
         cx.notify();
     }
 
+    fn studio_source(tab: &Tab, cx: &mut App) -> Option<(Entity<ProfilePanel>, SharedString)> {
+        match tab {
+            Tab::File(file) => {
+                let file = file.read(cx);
+                Some((file.profile.clone(), file.title()))
+            }
+            Tab::Query(query) => {
+                let query = query.read(cx);
+                Some((query.profile.clone(), query.title()))
+            }
+
+            _ => None,
+        }
+    }
+
+    fn as_studio(tab: &Tab) -> Option<&Entity<Studio>> {
+        if let Tab::Studio(studio) = tab {
+            Some(studio)
+        } else {
+            None
+        }
+    }
+
+    fn studio_tab(studio: Entity<Studio>) -> Tab {
+        Tab::Studio(studio)
+    }
+
     fn as_file(tab: &Tab) -> Option<&Entity<FileTab>> {
         match tab {
             Tab::File(file) => Some(file),
-            Tab::Query(_) => None,
+            Tab::Query(_) | Tab::Studio(_) => None,
         }
     }
 
@@ -372,6 +406,7 @@ impl Render for FileWindow {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::open_data_file))
             .on_action(cx.listener(Self::query_data_files))
+            .on_action(cx.listener(Self::open_studio))
             .bg(color(theme::GROUND))
             .text_color(color(theme::TEXT))
             .text_size(px(13.))
@@ -388,5 +423,64 @@ impl Render for FileWindow {
             .child(self.render_tab_strip(cx))
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
             .child(self.render_status_bar(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::OpenStudio;
+    use gpui::TestAppContext;
+    use gpui_kit::WindowOptions;
+
+    #[gpui::test]
+    fn opening_studio_twice_reuses_the_csv_analysis(cx: &mut TestAppContext) {
+        let (window, files) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| FileWindow::new(window, cx))
+            })
+            .unwrap()
+        });
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples/orders.csv");
+        cx.update_window(window, |_, window, cx| {
+            files.update(cx, |files, cx| files.open_data_path(path, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, cx| {
+                files.update(cx, |files, cx| files.activate(0, window, cx));
+                window.draw(cx).clear(cx);
+                window.dispatch_action(Box::new(OpenStudio), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let files = files.read(cx);
+                assert_eq!(files.tabs.len(), 2);
+                assert_eq!(files.active, 1);
+                let Tab::Studio(studio) = &files.tabs[1] else {
+                    panic!("expected Studio")
+                };
+                assert_eq!(studio.read(cx).title().as_ref(), "Visualize · orders.csv");
+                assert!(studio.read(cx).status().contains("6 rows"));
+                assert_eq!(files.session(cx).0.len(), 1);
+            })
+            .unwrap();
+        }
+        cx.update_window(window, |_, window, cx| {
+            files.update(cx, |files, cx| files.remove_tab(0, window, cx));
+            window.draw(cx).clear(cx);
+            let files = files.read(cx);
+            let Tab::Studio(studio) = &files.tabs[0] else {
+                panic!("expected Studio")
+            };
+            assert!(studio.read(cx).status().contains("6 rows"));
+        })
+        .unwrap();
     }
 }

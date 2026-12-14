@@ -36,6 +36,8 @@ const INSPECTOR_LIMIT: usize = 100_000;
 pub enum Rows {
     /// Those where `column` is what `matching` stands for.
     Matching { column: String, matching: Match },
+    /// All dimensions of one chart mark, including a series when present.
+    Group(Vec<(usize, Match)>),
     /// Those written more than once, every copy.
     Duplicates,
 }
@@ -82,23 +84,37 @@ impl ResultsPane {
         let delegate = self.table.read(cx).delegate();
         let set = delegate.results().clone();
         let generation = delegate.generation();
-        let (label, column) = match &rows {
+        let fields = match rows {
+            Rows::Group(fields) => Some(fields),
             Rows::Matching { column, matching } => {
-                let Some(index) = set.columns().iter().position(|name| name == column) else {
+                let Some(index) = set.columns().iter().position(|name| *name == column) else {
                     return;
                 };
-                (describe(column, matching), index)
+                Some(vec![(index, matching)])
             }
-            Rows::Duplicates => ("Rows written more than once".to_string(), 0),
+            Rows::Duplicates => None,
         };
+        let label = if let Some(fields) = &fields {
+            let Some(labels) = fields
+                .iter()
+                .map(|(i, matching)| set.columns().get(*i).map(|name| describe(name, matching)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return;
+            };
+            labels.join(" · ")
+        } else {
+            "Rows written more than once".to_owned()
+        };
+        cx.notify();
         self.filtering = Some(cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_spawn(async move {
-                    match rows {
-                        Rows::Matching { matching, .. } => {
-                            stats::rows_matching(&set, column, &matching)
+                    match fields {
+                        Some(fields) => {
+                            set.keep(|row| fields.iter().all(|(i, m)| m.accepts(row[*i])))
                         }
-                        Rows::Duplicates => stats::duplicate_rows(&set),
+                        None => stats::duplicate_rows(&set),
                     }
                 })
                 .await;
@@ -453,6 +469,10 @@ impl ResultsPane {
 
 impl Render for ResultsPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Avoid showing the full result as the rows of a mark while filtering.
+        if self.filtering.is_some() {
+            return crate::profile_charts::message("Finding matching rows…");
+        }
         let (_, column) = self.selection(cx);
         v_flex()
             .size_full()
@@ -567,6 +587,38 @@ mod tests {
             Some((_, TotalsState::Ready(totals))) => totals.numbers.map(|n| n.sum),
             _ => None,
         })
+    }
+
+    #[gpui::test]
+    fn a_pivot_cell_filters_both_dimensions(cx: &mut TestAppContext) {
+        let (_, pane) = open(cx);
+        show(
+            cx,
+            &pane,
+            &[
+                [Some("a"), Some("10")],
+                [Some("b"), Some("10")],
+                [Some("a"), Some("1")],
+            ],
+        );
+        cx.update(|cx| {
+            pane.update(cx, |pane, cx| {
+                pane.filter(
+                    Rows::Group(vec![
+                        (0, Match::Value("a".into())),
+                        (1, Match::Value("10".into())),
+                    ]),
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let delegate = pane.read(cx).table.read(cx).delegate();
+            assert_eq!(delegate.filter(), Some("doc = a · total = 10"));
+            assert_eq!(delegate.shown().rows(), 1);
+            assert_eq!(delegate.results().rows(), 3);
+        });
     }
 
     #[gpui::test]

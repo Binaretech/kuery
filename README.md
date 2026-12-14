@@ -21,7 +21,7 @@
 
 Kuery brings database administration and file analytics into one desktop app.
 Work with PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, Redis and MongoDB, or open CSV,
-JSON and Parquet files without a database connection. The same results grid and Profile
+JSON and Parquet files without a database connection. The same results grid and Visualize
 views help you move from a query to an explanation of the data.
 
 Built in Rust with [GPUI Kit](https://crates.io/crates/gpui-kit),
@@ -45,7 +45,7 @@ Windows and Linux.
 | **Database explorer** | Browse connections, schemas, tables, views and driver-supported routines, triggers and types. Filter, sort and page table data on the server; inspect columns, keys, indexes and definitions. |
 | **Local files** | Open CSV/TSV, JSON arrays, JSONL/NDJSON and Parquet. Inspect native/inferred types, adjust CSV options and distinguish a complete file from a limited preview. |
 | **SQL over files** | Use Polars SQL for SELECT, WITH, filters, aggregations, unions and joins across the files registered in a File SQL tab. Queries read complete inputs; the grid limits the displayed output. |
-| **Profile & charts** | Explore missing values, distinct values, distributions, percentiles, categories and timelines. Compare groups with box plots, cross tabs, time breakdowns and numeric correlations. Analysis runs when requested. |
+| **Visualize** | Explore missing values, distinct values, distributions, percentiles, categories and timelines. Compare groups with box plots, cross tabs, time breakdowns and numeric correlations. Analysis runs when requested. |
 | **Query plans** | Explore supported EXPLAIN output as a tree or graph, inspect step details and compare plans. PostgreSQL plans include timing, row-estimate comparisons and insights. |
 | **Schema diagrams** | Explore tables and foreign keys with crow's-foot relationships, keys-only views and saved card positions. |
 | **Controlled writes** | Start in read-only mode. Use explicit SQL write modes, transaction commit/rollback and impact previews where supported. Table edits are staged and checked before saving. Environment policies govern development, staging and production. |
@@ -70,13 +70,13 @@ time. The opening image shows this workflow.
 ### Explore the source data
 
 Read a file in the same virtualized grid used for SQL results. Switch between
-Data, Profile and Columns; change read options and reload when needed.
+Data and Columns, or open it in Visualize; change read options and reload when needed.
 
 ![CSV file opened in Kuery with typed columns, a complete-file row count and read controls](docs/screenshots/file-data.jpg)
 
-### Understand the result with Profile
+### Understand the result with Visualize
 
-Profile opens on every column at once (nulls, distinct values, range and
+Visualize opens on every column at once (nulls, distinct values, range and
 distribution) under a line that names what stands out: constant and mostly
 empty columns, outliers, repeated rows, values off their format, columns that
 move together. It works on the rows held by the current result.
@@ -84,7 +84,7 @@ move together. It works on the rows held by the current result.
 ![Kuery Profile listing every column of an orders file with its nulls, distinct values and distribution, under a line naming what stands out](docs/screenshots/file-profile.jpg)
 
 Open a column for its histogram and percentiles; click a bar to see its rows
-in the grid.
+in its grid, or **Chart** to start a chart from the column.
 
 ![Kuery Profile showing the histogram, quartiles and percentiles of a revenue column with its outliers left out](docs/screenshots/profile-column.jpg)
 
@@ -92,6 +92,12 @@ Correlations compares every two numeric columns; a pair opens its scatter
 plot.
 
 ![Kuery Profile listing the strongest correlations between numeric columns over a grid of every pair](docs/screenshots/profile-correlations.jpg)
+
+**Chart** builds charts by dragging fields onto Group by, Values and Color:
+columns, ranked bars, stacked bars, lines, area, donut, a pivot table with
+totals, scatter and KPIs. Order the groups by value, keep the Top or Bottom N
+(even across thousands of values), and click any mark to see its rows. Charts
+combine into a dashboard that filters together and saves as a view.
 
 ### Browse a database
 
@@ -116,9 +122,9 @@ For additional views, see the [query plan](docs/screenshots/plan-tree.png),
 | **SQLite** | Local database files, tables, views and definitions | SQL editor, query-only reads, explicit write modes | Existing files only; missing paths do not create an empty database. |
 | **Redis** | Standalone databases and keys, including streams | Dedicated command console | Read-only by default. Redis writes apply immediately and cannot be rolled back. |
 | **MongoDB** | Databases, collections, views and indexes; documents a page at a time | mongosh's commands (parsed, never evaluated) and [read-only SQL](docs/sql-for-documents.md) | Atlas, DocumentDB, Cosmos DB and FerretDB through the same driver. MongoDB has no read-only session: Kuery refuses writes itself; connect with a `read` user for a guarantee. |
-| **CSV / TSV** | File preview, inferred schema and Profile | Polars SQL | Comma, semicolon or tab; header and NULL options. |
-| **JSON / JSONL / NDJSON** | Object records, inferred schema and Profile | Polars SQL | JSON is an array of objects; JSONL/NDJSON has one object per nonblank line. |
-| **Parquet** | File preview, native schema and Profile | Polars SQL | Preserves native schema metadata; nested and binary values have readable representations. |
+| **CSV / TSV** | File preview, inferred schema and Visualize | Polars SQL | Comma, semicolon or tab; header and NULL options. |
+| **JSON / JSONL / NDJSON** | Object records, inferred schema and Visualize | Polars SQL | JSON is an array of objects; JSONL/NDJSON has one object per nonblank line. |
+| **Parquet** | File preview, native schema and Visualize | Polars SQL | Preserves native schema metadata; nested and binary values have readable representations. |
 
 Database SQL uses the selected database's dialect. File SQL uses Polars SQL;
 SQL features and functions are not interchangeable across engines.
@@ -229,7 +235,7 @@ cargo run --locked -p kuery
 
 1. Open a project folder.
 2. Choose **File → Open Data File…**, or press **⌘⇧O** on macOS / **Ctrl+Shift+O** elsewhere.
-3. Inspect **Data**, **Columns** or **Profile**. Use **Read options** for CSV settings and preview limits.
+3. Inspect **Data** or **Columns**, or open **Visualize**. Use **Read options** for CSV settings and preview limits.
 4. Open other files if you want to join them, then choose **Query files**.
 5. Use the table names listed above the SQL editor. Run with **⌘↵** / **Ctrl+Enter**.
 
@@ -310,7 +316,7 @@ with **Open Keymap File**, then apply edits with **Reload Keymap**.
 - **JSON:** regular JSON documents are limited to 32 MiB; JSONL/NDJSON has a
   32 MiB limit per record and, for File SQL, 256 MiB per file. Schema conflicts and unsupported integer ranges
   produce errors rather than silently discarding values.
-- **Statistics:** Profile analyzes the current displayed result. Numeric
+- **Statistics:** Visualize analyzes the current displayed result. Numeric
   statistics use f64; temporal grouping reads timestamp hours as written.
 - **File SQL lifecycle:** tabs are temporary and read-only. One statement runs
   at a time; file-path table functions and writes are disabled. Closing a
@@ -328,7 +334,7 @@ with **Open Keymap File**, then apply edits with **Reload Keymap**.
 Kuery keeps UI code, shared result handling and data engines separate. Database
 adapters implement a shared session contract; Polars stays behind the file
 crate and returns the same result representation consumed by the grid and
-Profile.
+Visualize.
 
 | Crate | Responsibility |
 | --- | --- |

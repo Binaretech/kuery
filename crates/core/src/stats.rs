@@ -583,6 +583,14 @@ pub fn kinds(set: &ResultSet) -> Vec<(ColumnKind, bool)> {
                     infer_kind(set.column_values(index).flatten().take(KIND_SAMPLE)),
                     true,
                 ),
+                // File readers report ISO dates as plain text; group them by
+                // period like a server's dates.
+                ColumnKind::Text => {
+                    match infer_kind(set.column_values(index).flatten().take(KIND_SAMPLE)) {
+                        kind @ (ColumnKind::Date | ColumnKind::Timestamp) => (kind, true),
+                        _ => (ColumnKind::Text, false),
+                    }
+                }
                 kind => (kind, false),
             },
         )
@@ -1065,7 +1073,7 @@ impl Buckets {
 /// The bucket of a wall-clock time: a running number for timelines (hours,
 /// days, Monday-based weeks, months or years since the epoch), the position
 /// in the cycle for the others (0 is Monday, or midnight).
-fn bucket(seconds: f64, granularity: Granularity) -> i64 {
+pub(crate) fn bucket(seconds: f64, granularity: Granularity) -> i64 {
     let hours = (seconds / 3_600.0).floor() as i64;
     let days = hours.div_euclid(24);
     match granularity {
@@ -1083,7 +1091,7 @@ fn bucket(seconds: f64, granularity: Granularity) -> i64 {
     }
 }
 
-fn bucket_label(key: i64, granularity: Granularity) -> String {
+pub(crate) fn bucket_label(key: i64, granularity: Granularity) -> String {
     let date = |days: i64| {
         let (year, month, day) = civil_from_days(days);
         format!("{year:04}-{month:02}-{day:02}")

@@ -1,4 +1,4 @@
-//! The Profile tab of a query's results. It opens on a table of every
+//! The Columns view of Visualize. It opens on a table of every
 //! column (nulls, distinct values, what it holds, a small chart) under a
 //! line naming what stands out: empty, constant and mostly NULL columns,
 //! outliers, likely keys. Clicking a column opens it in depth beside the
@@ -6,8 +6,12 @@
 //! is nothing to run: every choice updates what is on screen.
 //!
 //! A click on a bar, a value or a period of a column's chart asks for the
-//! rows behind it ([`ProfileEvent::ShowRows`]); the tab shows them in its
-//! grid.
+//! rows behind it ([`ProfileEvent::ShowRows`]); Visualize shows them in its
+//! grid. "Chart" hands the open column to the chart builder
+//! ([`ProfileEvent::Chart`]).
+//!
+//! The panel also holds the results Visualize works on: the query, file and
+//! file-query tabs fill it, and Visualize reads it.
 //!
 //! Very large results are not summarized until asked. Hidden columns, the
 //! open column and its options are kept by column name across runs.
@@ -40,6 +44,35 @@ use crate::profile_charts::{self as charts, CHART_HEIGHT, format_number, message
 use crate::results_pane::Rows;
 use crate::theme::{self, color};
 use crate::ui::thousands;
+
+mod visualize;
+pub(crate) use visualize::{SourceRequest, Studio, StudioInput};
+
+/// Opens the results in Visualize: their columns, charts and dashboard, in a
+/// tab of their own. Drawn like the result tabs beside it.
+pub(crate) fn visualize_button() -> Stateful<Div> {
+    h_flex()
+        .id("visualize")
+        .h(px(26.))
+        .gap(px(6.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color(theme::TEXT_TERTIARY))
+        .hover(|s| s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT)))
+        .child(Icon::new(AppIcon::Chart).size(px(13.)))
+        .child("Visualize")
+        .child(
+            Icon::new(IconName::ArrowRight)
+                .size(px(11.))
+                .text_color(color(theme::TEXT_QUIET)),
+        )
+        .tooltip(|window, cx| {
+            Tooltip::new("Explore columns and build charts in a new tab").build(window, cx)
+        })
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::commands::OpenStudio), cx))
+}
 
 const LIST_WIDTH: f32 = 280.;
 /// Cells (rows × columns) up to which every column is summarized when the
@@ -99,12 +132,15 @@ struct Shown {
 pub enum ProfileEvent {
     /// Show these rows in the grid.
     ShowRows(Rows),
+    /// Chart this column.
+    Chart(String),
 }
 
 impl EventEmitter<ProfileEvent> for ProfilePanel {}
 
 #[derive(Default)]
 pub struct ProfilePanel {
+    studio: Option<gpui_kit::WeakEntity<Studio>>,
     /// The results, with every column's kind filled in.
     set: Option<ResultSet>,
     /// Per column: whether its kind was inferred from the values.
@@ -143,6 +179,10 @@ impl ProfilePanel {
         self.shown = None;
         self.task = None;
         cx.notify();
+    }
+
+    pub(crate) fn studio(&self) -> Option<gpui_kit::Entity<Studio>> {
+        self.studio.as_ref()?.upgrade()
     }
 
     pub fn is_stale(&self) -> bool {
@@ -1428,6 +1468,17 @@ impl ProfilePanel {
             .child(self.compare_picker(cx))
             .children(self.analysis_picker(cx))
             .child(
+                action("profile-chart", AppIcon::Chart, "Chart")
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Open this column in the chart builder").build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(x) = this.x.clone() {
+                            cx.emit(ProfileEvent::Chart(x));
+                        }
+                    })),
+            )
+            .child(
                 chrome::icon_button(
                     "profile-close",
                     IconName::Close,
@@ -2187,7 +2238,7 @@ fn kind_icon(kind: ColumnKind) -> (AppIcon, u32) {
 
 /// A dropdown control: icon, text and a chevron.
 fn picker(
-    id: &'static str,
+    id: impl Into<ElementId>,
     icon: Option<(AppIcon, u32)>,
     text: SharedString,
     active: bool,
@@ -2220,6 +2271,29 @@ fn picker(
                         .text_color(color(theme::TEXT_TERTIARY)),
                 ),
         )
+}
+
+/// A button the size of a picker, for an action: icon and text.
+fn action(id: impl Into<ElementId>, icon: AppIcon, text: &'static str) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(30.))
+        .flex_shrink_0()
+        .gap(px(7.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .bg(color(theme::CONTROL))
+        .border_1()
+        .border_color(color(theme::CONTROL_BORDER))
+        .text_size(px(12.5))
+        .text_color(color(theme::TEXT))
+        .hover(|s| s.bg(color(theme::ACTIVE_STRONG)))
+        .child(
+            Icon::new(icon)
+                .size(px(13.))
+                .text_color(color(theme::ACCENT)),
+        )
+        .child(text)
 }
 
 /// The small chart of a column row.

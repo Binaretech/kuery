@@ -23,10 +23,10 @@ use gpui_kit::component::table::TableState;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, CursorStyle, DragMoveEvent, Empty, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, PromptLevel, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, actions, div, px,
+    App, AppContext as _, Context, CursorStyle, DragMoveEvent, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Pixels, PromptLevel, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, actions, div, px,
 };
 use kuery_core::analysis::{self, StatementKind};
 use kuery_core::export::{self, Format};
@@ -43,8 +43,7 @@ use crate::completion::{SharedCatalog, SqlCompletions};
 use crate::connection::{Db, ReconnectConnection, WriteKind};
 use crate::history::HistoryEntry;
 use crate::plan_view::{PlanEvent, PlanPanel};
-use crate::profile_charts;
-use crate::profile_view::{ProfileEvent, ProfilePanel};
+use crate::profile_view::ProfilePanel;
 use crate::project::with_connection_header;
 use crate::results::ResultsDelegate;
 use crate::results_pane::ResultsPane;
@@ -155,7 +154,6 @@ const MIN_PANEL_HEIGHT: Pixels = px(110.);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelTab {
     Results,
-    Profile,
     Plan,
     Output,
 }
@@ -244,7 +242,7 @@ pub struct QueryTab {
     panel_tab: PanelTab,
     output: Vec<OutputEntry>,
     write: WriteState,
-    profile: Entity<ProfilePanel>,
+    pub(crate) profile: Entity<ProfilePanel>,
     plan: Entity<PlanPanel>,
     plan_task: Option<Task<()>>,
     /// Whether the run in progress goes into the write transaction.
@@ -305,16 +303,8 @@ impl QueryTab {
             table.delegate_mut().set_row_menu(Some(row_menu))
         });
         let results = cx.new(|cx| ResultsPane::new(table.clone(), cx));
+        // The results' columns and charts, shown in the Visualize tab.
         let profile = cx.new(|_| ProfilePanel::default());
-        // A mark picked in the Profile tab shows its rows in the grid.
-        cx.subscribe(&profile, |this, _, event: &ProfileEvent, cx| {
-            let ProfileEvent::ShowRows(rows) = event;
-            this.results
-                .update(cx, |results, cx| results.filter(rows.clone(), cx));
-            this.panel_tab = PanelTab::Results;
-            cx.notify();
-        })
-        .detach();
         let plan = cx.new(|_| PlanPanel::default());
         cx.subscribe_in(
             &plan,
@@ -850,7 +840,7 @@ impl QueryTab {
                     changed,
                     applied,
                 };
-                if self.panel_tab == PanelTab::Profile {
+                if self.profile.read(cx).studio().is_some() {
                     self.compute_profile(cx);
                 }
                 self.show_typed_plan(cx);
@@ -1507,9 +1497,6 @@ impl QueryTab {
     fn select_panel_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
         self.panel_tab = tab;
         self.panel_collapsed = false;
-        if tab == PanelTab::Profile {
-            self.compute_profile(cx);
-        }
         cx.notify();
     }
 
@@ -1994,14 +1981,9 @@ impl QueryTab {
                 PanelTab::Results,
                 cx,
             ))
-            .child(tab(
-                "panel-profile",
-                AppIcon::Chart,
-                "Profile",
-                None,
-                PanelTab::Profile,
-                cx,
-            ))
+            .when(has_results && !self.is_running(), |row| {
+                row.child(crate::profile_view::visualize_button())
+            })
             .child(tab(
                 "panel-plan",
                 AppIcon::Plan,
@@ -2125,7 +2107,7 @@ impl QueryTab {
 
     /// Profiles the results, unless already done or a query is still
     /// running.
-    fn compute_profile(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn compute_profile(&mut self, cx: &mut Context<Self>) {
         if !self.profile.read(cx).is_stale() || self.is_running() {
             return;
         }
@@ -2134,27 +2116,6 @@ impl QueryTab {
             return;
         }
         self.profile.update(cx, |profile, cx| profile.load(set, cx));
-    }
-
-    fn render_profile(&self, cx: &App) -> AnyElement {
-        if !self.profile.read(cx).is_stale() {
-            return self.profile.clone().into_any_element();
-        }
-        let message = if self.is_running() {
-            "The profile is computed when the query finishes"
-        } else if self
-            .table
-            .read(cx)
-            .delegate()
-            .results()
-            .columns()
-            .is_empty()
-        {
-            "Run a query to profile its columns"
-        } else {
-            "Profiling columns…"
-        };
-        profile_charts::message(message).into_any_element()
     }
 
     /// Copies all the results to the clipboard as tab-separated text.
@@ -2329,7 +2290,6 @@ impl Render for QueryTab {
                         split.child(div().flex_1().min_h_0().child(match self.panel_tab {
                             PanelTab::Results => self.results.clone().into_any_element(),
                             PanelTab::Output => self.render_output(mono).into_any_element(),
-                            PanelTab::Profile => self.render_profile(cx),
                             PanelTab::Plan => self.plan.clone().into_any_element(),
                         }))
                     }),

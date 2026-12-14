@@ -84,25 +84,45 @@ fn run_query(sources: &[SqlSource], sql: &str, output: PreviewRequest) -> Result
         if name.is_empty() || !names.insert(name.to_string()) {
             return Err(Error::Sql("Table names must be nonempty and unique".into()));
         }
-        match source {
-            SqlSource::File(file) => {
-                let dataset = FileDataset::open(file.source.clone())?;
-                if dataset.fingerprint() != &file.fingerprint {
-                    return Err(Error::FileChanged(file.source.path.clone()));
-                }
-                context.register(name, dataset.sql_plan()?);
-                datasets.push(dataset);
-            }
-            SqlSource::Table(held) => context.register(name, table::frame(&held.results)?.lazy()),
-        }
+        context.register(name, plan(source, &mut datasets)?);
     }
-    let result = context
-        .execute(sql)
-        .and_then(|plan| plan.limit((output.row_limit + 1) as IdxSize).collect())
-        .map_err(|e| Error::Sql(e.to_string()))
+    collect(
+        context.execute(sql).map_err(|e| Error::Sql(e.to_string())),
+        &datasets,
+        output,
+    )
+}
+
+/// Build a read-only input for both File SQL and the Studio join editor.
+pub(crate) fn plan(source: &SqlSource, datasets: &mut Vec<FileDataset>) -> Result<LazyFrame> {
+    match source {
+        SqlSource::File(file) => {
+            let dataset = FileDataset::open(file.source.clone())?;
+            if dataset.fingerprint() != &file.fingerprint {
+                return Err(Error::FileChanged(file.source.path.clone()));
+            }
+            let plan = dataset.sql_plan()?;
+            datasets.push(dataset);
+            Ok(plan)
+        }
+        SqlSource::Table(held) => Ok(table::frame(&held.results)?.lazy()),
+    }
+}
+
+pub(crate) fn collect(
+    plan: Result<LazyFrame>,
+    datasets: &[FileDataset],
+    output: PreviewRequest,
+) -> Result<SqlResult> {
+    let result = plan
+        .and_then(|plan| {
+            plan.limit((output.row_limit + 1) as IdxSize)
+                .collect()
+                .map_err(|e| Error::Sql(e.to_string()))
+        })
         .and_then(|frame| convert::rows(&frame, None, output, false, Error::Sql));
     // Even a failed read may have raced with replacement. Never publish stale data.
-    for dataset in &datasets {
+    for dataset in datasets {
         dataset.check_unchanged()?;
     }
     let (results, scope, _) = result?;

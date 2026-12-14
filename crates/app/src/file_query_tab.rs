@@ -4,7 +4,7 @@ use crate::{
     chrome,
     completion::{SharedCatalog, SqlCompletions},
     file_jobs,
-    profile_view::{ProfileEvent, ProfilePanel},
+    profile_view::ProfilePanel,
     query_tab::{CancelQuery, FormatSql, RunQuery},
     results::ResultsDelegate,
     results_pane::ResultsPane,
@@ -174,8 +174,7 @@ pub struct FileQueryTab {
     editor: Entity<EditorState>,
     table: Entity<TableState<ResultsDelegate>>,
     results: Entity<ResultsPane>,
-    profile: Entity<ProfilePanel>,
-    show_profile: bool,
+    pub(crate) profile: Entity<ProfilePanel>,
     status: String,
     error: Option<String>,
     running: bool,
@@ -206,16 +205,8 @@ impl FileQueryTab {
         let table = cx.new(|cx| {
             TableState::new(ResultsDelegate::default(), window, cx).cell_selectable(true)
         });
+        // The results' columns and charts, shown in the Visualize tab.
         let profile = cx.new(|_| ProfilePanel::default());
-        // A mark picked in the Profile view shows its rows in the grid.
-        cx.subscribe(&profile, |this, _, event: &ProfileEvent, cx| {
-            let ProfileEvent::ShowRows(rows) = event;
-            this.results
-                .update(cx, |results, cx| results.filter(rows.clone(), cx));
-            this.show_profile = false;
-            cx.notify();
-        })
-        .detach();
         Self {
             sources,
             catalog,
@@ -223,7 +214,6 @@ impl FileQueryTab {
             results: cx.new(|cx| ResultsPane::new(table.clone(), cx)),
             table,
             profile,
-            show_profile: false,
             status: "Ready · full file inputs · read only".into(),
             error: None,
             running: false,
@@ -476,69 +466,41 @@ impl FileQueryTab {
             ))
     }
 
-    /// Results and Profile, as tabs; the run's figures are in the status bar.
+    /// The results, with their row count, and the way to chart them; the
+    /// run's figures are in the status bar.
     fn render_panel_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.table.read(cx).delegate().results();
-        let count = (!results.columns().is_empty()).then(|| thousands(results.rows() as u64));
-        let tab = |id: &'static str,
-                   icon: AppIcon,
-                   label: &'static str,
-                   count: Option<String>,
-                   profile: bool,
-                   cx: &mut Context<Self>| {
-            let active = self.show_profile == profile;
-            h_flex()
-                .id(id)
-                .h(px(26.))
-                .gap(px(6.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .font_weight(FontWeight::MEDIUM)
-                .when(active, |t| {
-                    t.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT))
-                })
-                .when(!active, |t| {
-                    t.text_color(color(theme::TEXT_TERTIARY))
-                        .hover(|s| s.text_color(color(theme::TEXT)))
-                })
-                .child(Icon::new(icon).size(px(13.)))
-                .child(label)
-                .children(count.map(|count| {
-                    div()
-                        .text_size(px(11.))
-                        .text_color(color(theme::TEXT_TERTIARY))
-                        .child(count)
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_profile = profile;
-                    cx.notify();
-                }))
-        };
+        let has_results = !results.columns().is_empty();
         h_flex()
             .h(px(36.))
             .px_2()
-            .gap(px(2.))
+            .gap(px(6.))
             .flex_shrink_0()
             .border_t_1()
             .border_b_1()
             .border_color(color(theme::HAIRLINE))
             .text_size(px(12.5))
-            .child(tab(
-                "file-sql-results",
-                AppIcon::Table,
-                "Results",
-                count,
-                false,
-                cx,
-            ))
-            .child(tab(
-                "file-sql-profile",
-                AppIcon::Chart,
-                "Profile",
-                None,
-                true,
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .h(px(26.))
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(color(theme::ACTIVE))
+                    .text_color(color(theme::TEXT))
+                    .child(Icon::new(AppIcon::Table).size(px(13.)))
+                    .child("Results")
+                    .when(has_results, |tab| {
+                        tab.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(color(theme::TEXT_TERTIARY))
+                                .child(thousands(results.rows() as u64)),
+                        )
+                    }),
+            )
+            .children(has_results.then(crate::profile_view::visualize_button))
     }
 }
 impl Focusable for FileQueryTab {
@@ -568,11 +530,7 @@ impl Render for FileQueryTab {
                     .clone()
                     .map(|e| div().p_3().text_color(color(theme::AMBER)).child(e)),
             )
-            .child(div().flex_1().min_h_0().child(if self.show_profile {
-                self.profile.clone().into_any_element()
-            } else {
-                self.results.clone().into_any_element()
-            }))
+            .child(div().flex_1().min_h_0().child(self.results.clone()))
     }
 }
 

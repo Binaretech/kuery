@@ -30,6 +30,9 @@ sentry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar = "2.7"
+resvg = { version = "0.46", default-features = false, features = ["text"] }
+pdf-writer = "0.15"
+miniz_oxide = "0.8"
 # Keychain entries are named after a digest of where the password goes.
 sha2.workspace = true
 toml.workspace = true

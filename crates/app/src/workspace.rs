@@ -50,6 +50,7 @@ use crate::file_query_tab::{self, FileQueryTab, Source};
 use crate::file_tab::FileTab;
 use crate::menus::CloseWindow;
 use crate::palette::{CommandPalette, PaletteEvent};
+use crate::profile_view::{ProfilePanel, Studio};
 use crate::project::{ProjectModel, query_connection};
 use crate::query_tab::{self, QueryRan, QuerySaved, QueryTab, ResultsToFileSql};
 use crate::recent::{self, RecentProject};
@@ -70,6 +71,7 @@ pub(crate) enum Tab {
     Diagram(Entity<DiagramTab>),
     Activity(Entity<ActivityTab>),
     File(Entity<FileTab>),
+    Studio(Entity<Studio>),
     FileQuery(Entity<FileQueryTab>),
 }
 
@@ -86,6 +88,7 @@ impl Tab {
             Tab::Activity(activity) => activity.entity_id(),
             Tab::File(file) => file.entity_id(),
             Tab::FileQuery(query) => query.entity_id(),
+            Tab::Studio(studio) => studio.entity_id(),
         }
     }
 
@@ -101,7 +104,7 @@ impl Tab {
             Tab::RedisConsole(console) => Some(console.read(cx).db().meta()),
             Tab::Collection(collection) => Some(collection.read(cx).db().meta()),
             Tab::DocumentConsole(console) => Some(console.read(cx).db().meta()),
-            Tab::File(_) | Tab::FileQuery(_) => None,
+            Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_) => None,
         }
     }
 
@@ -118,7 +121,8 @@ impl Tab {
             | Tab::Diagram(_)
             | Tab::Activity(_)
             | Tab::File(_)
-            | Tab::FileQuery(_) => false,
+            | Tab::FileQuery(_)
+            | Tab::Studio(_) => false,
         }
     }
 
@@ -135,7 +139,8 @@ impl Tab {
             | Tab::Diagram(_)
             | Tab::Activity(_)
             | Tab::File(_)
-            | Tab::FileQuery(_) => false,
+            | Tab::FileQuery(_)
+            | Tab::Studio(_) => false,
         }
     }
 
@@ -215,7 +220,7 @@ impl Tab {
                     view: console.chosen_view(),
                 }
             }
-            Tab::FileQuery(_) => return None,
+            Tab::FileQuery(_) | Tab::Studio(_) => return None,
         })
     }
 
@@ -234,7 +239,8 @@ impl Tab {
             | Tab::Collection(_)
             | Tab::DocumentConsole(_)
             | Tab::File(_)
-            | Tab::FileQuery(_) => None,
+            | Tab::FileQuery(_)
+            | Tab::Studio(_) => None,
         }
     }
 
@@ -270,6 +276,7 @@ impl Tab {
                 window.focus(&handle, cx);
             }
             Tab::File(file) => window.focus(&file.read(cx).focus_handle(cx), cx),
+            Tab::Studio(studio) => window.focus(&studio.read(cx).focus_handle(cx), cx),
             Tab::FileQuery(query) => window.focus(&query.read(cx).focus_handle(cx), cx),
         }
     }
@@ -1171,7 +1178,7 @@ impl WorkspaceView {
     /// server's activity can be watched.
     fn active_activity_source(&self, cx: &App) -> Option<ActivitySource> {
         let from_tab = match self.tabs.get(self.active) {
-            Some(Tab::File(_) | Tab::FileQuery(_)) => return None,
+            Some(Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_)) => return None,
             Some(Tab::Activity(tab)) => Some(tab.read(cx).source().clone()),
             Some(Tab::Collection(tab)) => Some(ActivitySource::Document(tab.read(cx).db().clone())),
             Some(Tab::DocumentConsole(tab)) => {
@@ -1754,7 +1761,7 @@ impl WorkspaceView {
     fn active_db(&self, cx: &App) -> Option<Db> {
         if matches!(
             self.tabs.get(self.active),
-            Some(Tab::File(_) | Tab::FileQuery(_))
+            Some(Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_))
         ) {
             return None;
         }
@@ -1769,7 +1776,7 @@ impl WorkspaceView {
     fn active_connection(&self, cx: &App) -> Option<ConnMeta> {
         if matches!(
             self.tabs.get(self.active),
-            Some(Tab::File(_) | Tab::FileQuery(_))
+            Some(Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_))
         ) {
             return None;
         }
@@ -2138,6 +2145,13 @@ impl WorkspaceView {
             .as_ref()
             .map(|connection| connection.server.clone());
         match self.tabs.get(self.active) {
+            Some(Tab::Studio(studio)) => {
+                left = h_flex().gap_4().min_w_0().child("Visualize · read only");
+                right = h_flex()
+                    .gap_4()
+                    .flex_shrink_0()
+                    .child(studio.read(cx).status());
+            }
             Some(Tab::FileQuery(query)) => {
                 left = h_flex().gap_4().min_w_0().child("Polars SQL · read only");
                 right = h_flex()
@@ -2387,6 +2401,7 @@ impl WorkspaceView {
                 Tab::Diagram(diagram) => (AppIcon::Link, diagram.read(cx).title(), false),
                 Tab::Activity(activity) => (AppIcon::Activity, activity.read(cx).title(), false),
                 Tab::File(file) => (AppIcon::Table, file.read(cx).title(), false),
+                Tab::Studio(studio) => (AppIcon::Chart, studio.read(cx).title(), false),
                 Tab::FileQuery(query) => (AppIcon::Code, query.read(cx).title(), false),
             };
             let tooltip: SharedString = match tab.connection(cx) {
@@ -2546,6 +2561,7 @@ impl WorkspaceView {
             Some(Tab::Diagram(diagram)) => diagram.clone().into_any_element(),
             Some(Tab::Activity(activity)) => activity.clone().into_any_element(),
             Some(Tab::File(file)) => file.clone().into_any_element(),
+            Some(Tab::Studio(studio)) => studio.clone().into_any_element(),
             Some(Tab::FileQuery(query)) => query.clone().into_any_element(),
             None => v_flex()
                 .size_full()
@@ -2605,6 +2621,37 @@ impl DataFileTabs for WorkspaceView {
             None => explorer.reveal_table("", None, cx),
         });
         cx.notify();
+    }
+
+    fn studio_source(tab: &Tab, cx: &mut App) -> Option<(Entity<ProfilePanel>, SharedString)> {
+        match tab {
+            Tab::File(file) => {
+                let file = file.read(cx);
+                Some((file.profile.clone(), file.title()))
+            }
+            Tab::FileQuery(query) => {
+                let query = query.read(cx);
+                Some((query.profile.clone(), query.title()))
+            }
+            Tab::Query(query) => {
+                query.update(cx, |query, cx| query.compute_profile(cx));
+                let query = query.read(cx);
+                Some((query.profile.clone(), query.title()))
+            }
+            _ => None,
+        }
+    }
+
+    fn as_studio(tab: &Tab) -> Option<&Entity<Studio>> {
+        if let Tab::Studio(studio) = tab {
+            Some(studio)
+        } else {
+            None
+        }
+    }
+
+    fn studio_tab(studio: Entity<Studio>) -> Tab {
+        Tab::Studio(studio)
     }
 
     fn as_file(tab: &Tab) -> Option<&Entity<FileTab>> {
@@ -2690,6 +2737,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::show_server_activity))
             .on_action(cx.listener(Self::open_data_file))
             .on_action(cx.listener(Self::query_data_files))
+            .on_action(cx.listener(Self::open_studio))
             .on_action(cx.listener(Self::close_window))
             .bg(color(theme::GROUND))
             .text_color(color(theme::TEXT))

@@ -1,0 +1,26 @@
+{
+  "kuery_studio": 2,
+  "relationships": [
+    {
+      "source": "regions.csv",
+      "file": true,
+      "left": "region",
+      "right": "region",
+      "join": "Left"
+    }
+  ],
+  "chart": "bars",
+  "group": { "name": "market", "occurrence": 0 },
+  "period": null,
+  "split": null,
+  "measures": [
+    {
+      "type": "column",
+      "field": { "name": "revenue", "occurrence": 0 },
+      "aggregate": "sum"
+    }
+  ],
+  "filters": [
+    [{ "name": "status", "occurrence": 0 }, "completed"]
+  ]
+}
