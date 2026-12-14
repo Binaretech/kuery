@@ -144,6 +144,7 @@ impl Handler {
             .filter(|tool| {
                 !disabled.contains(tool.name.as_ref())
                     && !(tool.name == "propose_edit" && disabled.contains("read_editor"))
+                    && !(tool.name == "propose_studio_view" && disabled.contains("read_studio"))
             })
             .collect();
         Self {
@@ -283,7 +284,18 @@ pub enum Operation {
         connection: String,
         sql: String,
     },
+    ReadStudio {},
+    ProposeStudioView {
+        view: String,
+    },
 }
+
+/// The Studio view format, as `read_studio` returns it and saved views use.
+const STUDIO_VIEW: &str = "Propose a chart or dashboard for the active Visualize tab, as Studio view JSON text in the format read_studio returns. The user reviews it before it replaces the current view; it never runs SQL or saves a file. \
+Format: {\"title\":\"…\",\"charts\":[CHART,…],\"filters\":[[FIELD,\"value\"],…]} for a dashboard of 1 to 12 charts, or CHART's keys at the top level for one chart. \
+CHART: {\"chart\":\"bars|stacked|lines|area|pivot|kpi|horizontal|donut|scatter\",\"group\":FIELD,\"period\":null|\"Day|Week|Month|Year\" (date fields only),\"split\":null|FIELD,\"measures\":[MEASURE,…] (1 to 12),\"wide\":false,\"sort\":\"natural|descending|ascending\",\"limit\":null|N}. \
+MEASURE: {\"type\":\"rows\"} | {\"type\":\"column\",\"field\":FIELD,\"aggregate\":\"count|sum|avg|min|max|median\"} (numeric fields except count) | {\"type\":\"formula\",\"name\":\"…\",\"expression\":\"SUM(revenue) / COUNT(DISTINCT order_id)\"}, each with an optional \"calculation\":\"percent_of_total|running_total|rank|difference|percent_change\". \
+FIELD: {\"name\":\"column\",\"occurrence\":0}, occurrence counting duplicate names. A filter value of null matches empty values. No relationships.";
 
 pub fn tools() -> Vec<Tool> {
     let tool = |name: &'static str, description: &'static str, fields: &[&str], read_only| {
@@ -422,6 +434,13 @@ pub fn tools() -> Vec<Tool> {
             true,
         ),
         tool(
+            "read_studio",
+            "Read the active Visualize tab: its fields and kinds, row count, a sample of rows, and the current chart or dashboard as a Studio view.",
+            &[],
+            true,
+        ),
+        tool("propose_studio_view", STUDIO_VIEW, &["view"], false),
+        tool(
             "request_write",
             "Only for an explicit user request. Ask the user to approve one INSERT, UPDATE or DELETE in a new transaction. Only the user can commit it.",
             &["connection", "sql"],
@@ -510,6 +529,16 @@ mod tests {
         for disabled in ["read_editor", "propose_edit"] {
             assert!(!advertised(&Handler::new([disabled.to_string()].into())));
         }
+        let shows_studio_views = |handler: &Handler| {
+            handler
+                .enabled
+                .iter()
+                .any(|tool| tool.name == "propose_studio_view")
+        };
+        assert!(shows_studio_views(&Handler::new(Default::default())));
+        assert!(!shows_studio_views(&Handler::new(
+            ["read_studio".to_string()].into()
+        )));
         for name in ["attach_history", "attach_plan"] {
             let call = serde_json::json!({"name":name,"arguments":{}});
             assert!(serde_json::from_value::<Operation>(call).is_err());

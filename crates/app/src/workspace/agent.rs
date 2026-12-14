@@ -340,8 +340,75 @@ impl WorkspaceView {
                 let db = resolve(&connection)?;
                 return self.request_agent_write(db, sql, window, cx);
             }
+            ReadStudio {} => {
+                let studio = self.agent_studio(allowed, cx)?;
+                let (set, mut state) = studio.read(cx).agent_state();
+                return Ok(cx.background_spawn(async move {
+                    state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
+                    Ok(state)
+                }));
+            }
+            ProposeStudioView { view } => {
+                let studio = self.agent_studio(allowed, cx)?;
+                let proposal = studio.read(cx).check_agent_view(&view)?;
+                let title = studio.read(cx).title();
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("Show the agent’s view in {title}?"),
+                    Some(&format!(
+                        "{}\n\nIt replaces the current chart or dashboard. Nothing is saved.",
+                        proposal.summary
+                    )),
+                    &["Cancel", "Show View"],
+                    cx,
+                );
+                let studio = studio.downgrade();
+                return Ok(cx.spawn(async move |_, cx| {
+                    if !matches!(answer.await, Ok(1)) {
+                        return Err("The user declined the view.".into());
+                    }
+                    studio
+                        .update(cx, |studio, cx| studio.apply_agent_view(proposal, cx))
+                        .map_err(|_| "Studio closed.".to_owned())?
+                        .await
+                }));
+            }
         };
         Ok(Task::ready(Ok(value)))
+    }
+
+    /// The active Visualize tab, if the agent may read its data: the tab it
+    /// came from must still be open and its connection shared, and it must
+    /// not join results from other tabs, which may come from any connection.
+    fn agent_studio(
+        &self,
+        allowed: &[SessionKey],
+        cx: &gpui_kit::App,
+    ) -> Result<gpui_kit::Entity<crate::profile_view::Studio>, String> {
+        let Some(Tab::Studio(studio)) = self.tabs.get(self.active) else {
+            return Err("Open a Visualize tab in Kuery first.".into());
+        };
+        let source = studio.read(cx).source_id();
+        let origin = self
+            .tabs
+            .iter()
+            .find(|tab| match tab {
+                Tab::File(file) => file.read(cx).profile.entity_id() == source,
+                Tab::FileQuery(query) => query.read(cx).profile.entity_id() == source,
+                Tab::Query(query) => query.read(cx).profile.entity_id() == source,
+                _ => false,
+            })
+            .ok_or("Reopen the tab this Visualize tab shows.")?;
+        if origin
+            .db(cx)
+            .is_some_and(|db| !allowed.iter().any(|key| key.matches(&db)))
+        {
+            return Err("The active connection is outside this session’s permissions.".into());
+        }
+        if studio.read(cx).joins_results() {
+            return Err("This Visualize tab joins other results. Share one without them.".into());
+        }
+        Ok(studio.clone())
     }
 
     fn request_agent_write(

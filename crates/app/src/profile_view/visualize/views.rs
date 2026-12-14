@@ -197,6 +197,15 @@ impl SavedChart {
     }
 }
 
+/// A view an agent proposed, checked against the data it would show.
+pub(crate) struct AgentView {
+    bound: Bound,
+    /// The data it was checked against.
+    version: u64,
+    /// What the user is asked to approve, one line per chart or filter.
+    pub summary: String,
+}
+
 struct Bound {
     title: String,
     charts: Vec<Chart>,
@@ -611,6 +620,174 @@ impl Studio {
             .ok();
         })
         .detach();
+    }
+
+    /// The results panel this Studio visualizes, to find the tab it came from.
+    pub(crate) fn source_id(&self) -> gpui_kit::EntityId {
+        self.source.entity_id()
+    }
+
+    /// Whether the data joins another tab's result, which may come from a
+    /// connection the agent is not allowed to read.
+    pub(crate) fn joins_results(&self) -> bool {
+        self.model
+            .links
+            .iter()
+            .any(|link| !matches!(link.right, kuery_files::SqlSource::File(_)))
+    }
+
+    /// The results this Studio shows (sampled by the caller) and what an agent
+    /// reads about them: the fields, the row count and the current view in
+    /// the saved-view format.
+    pub(crate) fn agent_state(&self) -> (ResultSet, serde_json::Value) {
+        let fields: Vec<_> = self
+            .visible()
+            .map(|(i, name)| serde_json::json!({"name": name, "kind": self.kind(i).label()}))
+            .collect();
+        let page = if self.columns_page {
+            "columns"
+        } else if self.dashboard.showing() {
+            "dashboard"
+        } else {
+            "chart"
+        };
+        let view = self
+            .capture_view()
+            .and_then(|view| serde_json::to_value(view).ok());
+        let state = serde_json::json!({
+            "title": self.title.as_ref(),
+            "page": page,
+            "rows": self.set.rows(),
+            "scope": self.scope,
+            "fields": fields,
+            "view": view,
+        });
+        (self.set.clone(), state)
+    }
+
+    /// Checks a view an agent proposes against this Studio's data, so the
+    /// user is only asked about one that applies. The view keeps the current
+    /// data: an agent cannot add relationships, which read other sources.
+    pub(crate) fn check_agent_view(&self, text: &str) -> Result<AgentView, String> {
+        if text.len() as u64 > LIMIT {
+            return Err("The view exceeds 1 MiB.".into());
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("Invalid Studio view. {e}"))?;
+        let object = value
+            .as_object_mut()
+            .ok_or("A Studio view is a JSON object.")?;
+        if object
+            .get("relationships")
+            .is_some_and(|links| links.as_array().is_none_or(|links| !links.is_empty()))
+        {
+            return Err(
+                "Relationships are edited in Kuery. Propose charts on the current fields.".into(),
+            );
+        }
+        // The version follows from the content: Kuery sets it.
+        object.insert("kuery_studio".into(), 1.into());
+        let mut view: View =
+            serde_json::from_value(value).map_err(|e| format!("Invalid Studio view. {e}"))?;
+        view.kuery_studio = view.required_version();
+        if self.set.columns().is_empty() {
+            return Err("Studio has no data to chart yet.".into());
+        }
+        let bound = view.bind(&self.set)?;
+        let columns = self.columns();
+        let mut summary = Vec::new();
+        if !bound.title.is_empty() {
+            summary.push(format!("“{}”", bound.title));
+        }
+        for chart in &bound.charts {
+            let shape = serde_json::to_value(chart.shape)
+                .ok()
+                .and_then(|shape| shape.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let measures: Vec<_> = chart
+                .measures
+                .iter()
+                .map(|m| m.base.label(columns))
+                .collect();
+            let mut line = format!(
+                "{shape}: {} by {}",
+                measures.join(", "),
+                columns[chart.spec.dimension]
+            );
+            if let Some(series) = chart.spec.series {
+                line.push_str(&format!(", split by {}", columns[series]));
+            }
+            summary.push(line);
+        }
+        for (i, condition) in &bound.filters {
+            let value = match condition {
+                Match::Null => "empty".to_owned(),
+                Match::Value(v) => format!("“{v}”"),
+                Match::Period { label, .. } => label.clone(),
+                _ => String::new(),
+            };
+            summary.push(format!("Filter: {} = {value}", columns[*i]));
+        }
+        Ok(AgentView {
+            bound,
+            version: self.analysis_version,
+            summary: summary.join("\n"),
+        })
+    }
+
+    /// Shows a view the user approved, on the data it was checked against.
+    pub(crate) fn apply_agent_view(
+        &mut self,
+        proposal: AgentView,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<serde_json::Value, String>> {
+        if proposal.version != self.analysis_version {
+            return Task::ready(Err("The Studio data changed. Read it again.".into()));
+        }
+        let set = self.set.clone();
+        let bound = proposal.bound;
+        cx.spawn(async move |this, cx| {
+            let (bound, results) = cx
+                .background_spawn(async move {
+                    let results = bound
+                        .charts
+                        .iter()
+                        .map(|chart| chart.build(&set, &bound.filters))
+                        .collect::<Result<Vec<_>, _>>();
+                    (bound, results)
+                })
+                .await;
+            let mut results = results.map_err(str::to_owned)?;
+            this.update(cx, |this, cx| {
+                if this.analysis_version != proposal.version
+                    || this.formula.is_some()
+                    || this.model.editing()
+                    || this.model.busy()
+                {
+                    return Err("Studio is busy or its data changed. Try again.".to_owned());
+                }
+                let charts = bound.charts.len();
+                this.analysis_version += 1;
+                this.task = None;
+                this.columns_page = false;
+                this.use_chart(&bound.charts[0]);
+                this.filters = bound.filters;
+                this.title_text.clone_from(&bound.title);
+                this.pending_title = Some(bound.title);
+                if bound.dashboard {
+                    this.output = None;
+                    this.dashboard =
+                        Dashboard::loaded(bound.charts, results.into_iter().map(Ok).collect());
+                } else {
+                    this.dashboard = Dashboard::default();
+                    this.output = results.pop().map(Ok);
+                }
+                this.view_notice = Some("Applied the agent’s view".into());
+                cx.notify();
+                Ok(serde_json::json!({"applied": true, "charts": charts, "dashboard": bound.dashboard}))
+            })
+            .map_err(|_| "Studio closed.".to_owned())?
+        })
     }
 
     /// Opening, saving and sharing the view; then its export.
