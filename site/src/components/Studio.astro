@@ -1,0 +1,137 @@
+---
+// The dashboard from public/examples/orders-dashboard.kuery.json, drawn from
+// the same orders.csv at build time so the numbers match the example files.
+import orders from '../../public/examples/orders.csv?raw';
+
+const rows = orders
+  .trim()
+  .split('\n')
+  .slice(1)
+  .map((line) => {
+    const [id, region, status, revenue] = line.split(',');
+    return { id, region, status, revenue: Number(revenue) };
+  });
+
+function group(key: 'region' | 'status', value: (list: typeof rows) => number) {
+  const groups = new Map<string, typeof rows>();
+  for (const row of rows) groups.set(row[key], [...(groups.get(row[key]) ?? []), row]);
+  return [...groups].map(([label, list]) => ({ label, value: value(list) }));
+}
+const sum = (list: typeof rows) => list.reduce((total, row) => total + row.revenue, 0);
+const revenue = sum(rows);
+const orderCount = new Set(rows.map((row) => row.id)).size;
+const kpis = [
+  { label: 'sum(revenue)', value: revenue.toLocaleString('en-US') },
+  { label: 'Orders', value: String(orderCount) },
+  { label: 'Revenue per order', value: (revenue / orderCount).toFixed(2) },
+];
+
+// Bars on a 300 × 150 plot, the tallest at the top.
+function bars(values: { label: string; value: number }[]) {
+  const max = Math.max(...values.map((v) => v.value));
+  const slot = 300 / values.length;
+  const width = Math.min(56, slot * 0.6);
+  return values.map((v, i) => {
+    const height = (v.value / max) * 118;
+    return { ...v, x: slot * i + (slot - width) / 2, y: 132 - height, width, height, center: slot * (i + 0.5) };
+  });
+}
+const charts = [
+  { title: 'sum(revenue) by region', bars: bars(group('region', sum)) },
+  { title: 'Row count by status', bars: bars(group('status', (list) => list.length)) },
+];
+const describe = (chart: (typeof charts)[number]) =>
+  `${chart.title}: ${chart.bars.map((b) => `${b.label} ${b.value}`).join(', ')}`;
+
+// The lines Kuery shows before it applies the agent's view.
+const summary = [
+  'kpi: sum(revenue), Orders, Revenue per order by region',
+  'bars: sum(revenue) by region',
+  'bars: Row count by status',
+  'pivot: sum(revenue) by region, split by status',
+];
+---
+
+<section id="visualize" class="sec wrap g12 studio-layout" aria-labelledby="visualize-title">
+  <div class="studio-intro">
+    <h2 class="h2" id="visualize-title">Charts and dashboards</h2>
+    <p>
+      Choose <strong>Visualize</strong> on a data file or a query result. Drag fields onto a chart, add
+      formulas such as <code class="mono">SUM(revenue) / COUNT(DISTINCT order_id)</code>, and lay up to 12
+      charts over one set of filters. Save the dashboard as a <code class="mono">.kuery.json</code> file,
+      or export it as HTML, PNG, SVG, PDF or CSV.
+    </p>
+    <h3 class="h3">Ask an agent for a dashboard</h3>
+    <p>
+      With Kuery tools connected, the agent reads the active Visualize tab and proposes a chart or a
+      dashboard. Kuery checks it against your fields and lists each chart. Nothing changes until you
+      choose <strong>Show View</strong>.
+    </p>
+    <a class="tlink" href={import.meta.env.BASE_URL + 'docs/studio/'}>
+      Read the Visualize guide
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M5 12h14" />
+        <path d="m13 6 6 6-6 6" />
+      </svg>
+    </a>
+  </div>
+
+  <figure class="studio-frame">
+    <div class="studio-bar">
+      <span class="studio-tab">Visualize · orders.csv</span>
+      <span class="studio-pages" aria-hidden="true">
+        <span>Columns</span><span>Chart</span><span class="on">Dashboard</span>
+      </span>
+    </div>
+    <div class="studio-board">
+      <dl class="studio-kpis">
+        {kpis.map(({ label, value }) => (
+          <div>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {charts.map((chart) => (
+        <div class="studio-chart">
+          <p>{chart.title}</p>
+          <svg viewBox="0 0 300 160" role="img" aria-label={describe(chart)}>
+            <line x1="0" y1="132.5" x2="300" y2="132.5" />
+            {chart.bars.map((bar) => (
+              <g>
+                <rect x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="2" />
+                <text x={bar.center} y={bar.y - 6} class="value">{bar.value}</text>
+                <text x={bar.center} y="150">{bar.label}</text>
+              </g>
+            ))}
+          </svg>
+        </div>
+      ))}
+    </div>
+    <div class="studio-ask" role="group" aria-label="Approval Kuery shows for an agent's dashboard">
+      <p class="studio-ask-title">Show the agent’s view in Visualize · orders.csv?</p>
+      <ul>
+        {summary.map((line) => <li>{line}</li>)}
+      </ul>
+      <p class="muted">It replaces the current chart or dashboard. Nothing is saved.</p>
+      <div class="studio-ask-actions" aria-hidden="true">
+        <span>Cancel</span>
+        <span class="on">Show View</span>
+      </div>
+    </div>
+    <figcaption class="muted">
+      The orders dashboard from <a href={import.meta.env.BASE_URL + 'examples/orders-dashboard.kuery.json'}>orders-dashboard.kuery.json</a>,
+      drawn from <a href={import.meta.env.BASE_URL + 'examples/orders.csv'}>orders.csv</a>.
+    </figcaption>
+  </figure>
+</section>
