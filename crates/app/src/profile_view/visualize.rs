@@ -2514,12 +2514,16 @@ mod tests {
         Entity<Studio>,
         Entity<ProfilePanel>,
     ) {
-        cx.update(|cx| {
+        let source = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             let source = cx.new(|_| ProfilePanel::default());
             source.update(cx, |p, cx| p.load(orders(), cx));
-            let (window, panel) = gpui_kit::open_window(
+            source
+        });
+        let studio_source = source.clone();
+        let (window, panel) = crate::test_support::open_test_window(cx, |cx| {
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -2528,11 +2532,12 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| Studio::new(&source, "Orders".into(), window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| Studio::new(&studio_source, "Orders".into(), window, cx))
+                },
             )
-            .unwrap();
-            (window, panel, source)
-        })
+        });
+        (window, panel, source)
     }
 
     #[gpui::test]

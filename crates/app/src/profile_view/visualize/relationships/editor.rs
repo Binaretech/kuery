@@ -285,13 +285,12 @@ mod tests {
 
     #[gpui::test]
     fn connects_open_files_and_reopens_saved_relationships(cx: &mut TestAppContext) {
-        let (window, files) = cx.update(|cx| {
+        let (window, files) = crate::test_support::open_test_window(cx, |cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| FileWindow::new(window, cx))
             })
-            .unwrap()
         });
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples");
         for name in ["orders.csv", "regions.csv"] {

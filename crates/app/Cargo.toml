@@ -40,7 +40,7 @@ tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
 # Headless windows for the sidebar bench; gpui-kit's own test-support clashes with the lock.
-gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

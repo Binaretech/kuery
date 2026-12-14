@@ -63,6 +63,8 @@ mod session;
 mod settings;
 mod shell_command;
 mod table_tab;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod tunnel;
 mod ui;
@@ -169,7 +171,7 @@ fn main() {
 /// Kuery to the front.
 fn open(targets: &[cli::Target], cx: &mut gpui_kit::App) {
     let opened = app::open_targets(targets, cx);
-    if !opened.any && cx.windows().is_empty() {
+    if !opened.any && !app::any_window(cx) {
         app::open_welcome(cx);
     }
     app::report_open_errors(&opened.errors, cx);

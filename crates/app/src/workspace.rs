@@ -2089,7 +2089,7 @@ impl WorkspaceView {
                     .with_appearance(resize_handle_appearance())
                     .on_drag(SidebarResize, |drag, _, _, cx| {
                         cx.stop_propagation();
-                        cx.new(|_| drag.as_ref().clone())
+                        cx.new(|_| drag.clone())
                     }),
             )
             .child(
@@ -2836,7 +2836,7 @@ mod tests {
         cx.executor().allow_parking();
         let db = db(dir);
         let root = dir.to_path_buf();
-        let (window, workspace) = cx.update(|cx| {
+        let (window, workspace) = crate::test_support::open_test_window(cx, |cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             let model = cx.new(|_| ProjectModel {
@@ -2858,7 +2858,6 @@ mod tests {
                 cx,
                 |window, cx| cx.new(|cx| WorkspaceView::new(model, window, cx)),
             )
-            .unwrap()
         });
         let query = cx
             .update_window(window, |_, window, cx| {

@@ -131,7 +131,7 @@ impl WriteSession {
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(
-            "secondary-shift-enter",
+            crate::keymap::secondary!("shift-enter"),
             Enter {
                 secondary: false,
                 shift: true,

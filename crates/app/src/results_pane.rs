@@ -533,7 +533,7 @@ mod tests {
     use super::*;
 
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ResultsPane>) {
-        cx.update(|cx| {
+        crate::test_support::open_test_window(cx, |cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             let bounds = Bounds {
@@ -554,7 +554,6 @@ mod tests {
                     cx.new(|cx| ResultsPane::new(table, cx))
                 },
             )
-            .unwrap()
         })
     }
 

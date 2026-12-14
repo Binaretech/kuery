@@ -18,13 +18,27 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::{App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
 use serde::Deserialize;
 
 use crate::commands::{self, COMMANDS, Command, OpenKeymapFile, ReloadKeymap};
 use crate::palette;
 
 const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// A static shortcut with the platform's secondary modifier: `cmd-` on macOS,
+/// `ctrl-` elsewhere. `KeyBinding::new` takes no OS, so it cannot resolve the
+/// `secondary-` alias itself.
+macro_rules! secondary {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+pub(crate) use secondary;
 
 struct KeymapState {
     /// gpui-component's bindings (inputs, tables…), captured before ours.
@@ -71,7 +85,7 @@ pub fn reload(cx: &mut App) {
     problems.extend(resolve_problems);
 
     let mut bindings = cx.global::<KeymapState>().base.clone();
-    let (command_bindings, shortcuts, binding_problems) = command_bindings(&resolved);
+    let (command_bindings, shortcuts, binding_problems) = command_bindings(&resolved, cx);
     bindings.extend(command_bindings);
     problems.extend(binding_problems);
     bindings.extend(crate::query_tab::bindings());
@@ -93,6 +107,7 @@ type Shortcuts = HashMap<&'static str, Vec<String>>;
 /// command's shortcuts, and the shortcuts that could not be parsed.
 fn command_bindings(
     resolved: &[(String, &'static Command)],
+    cx: &App,
 ) -> (Vec<KeyBinding>, Shortcuts, Vec<String>) {
     let mut bindings = Vec::new();
     let mut shortcuts = Shortcuts::new();
@@ -103,14 +118,7 @@ fn command_bindings(
             let context = context
                 .and_then(|c| KeyBindingContextPredicate::parse(&c).ok())
                 .map(Rc::new);
-            match KeyBinding::load(
-                keys,
-                (command.action)(),
-                context,
-                false,
-                None,
-                &DummyKeyboardMapper,
-            ) {
+            match KeyBinding::load(keys, (command.action)(), context, false, None, cx) {
                 Ok(binding) => bindings.push(binding),
                 Err(_) => valid = false,
             }
@@ -409,6 +417,21 @@ mod tests {
         assert_eq!(parse("").unwrap(), vec![]);
     }
 
+    /// The bindings for `resolved`, loaded as at startup.
+    fn test_command_bindings(resolved: &[(String, &'static Command)]) -> Vec<KeyBinding> {
+        gpui::TestAppContext::single().update(|cx| command_bindings(resolved, cx).0)
+    }
+
+    /// One typed keystroke, with `secondary-` resolved for this platform.
+    fn keystroke(keys: &str) -> gpui_kit::Keystroke {
+        let os = if IS_MAC {
+            gpui_kit::OperatingSystem::Mac
+        } else {
+            gpui_kit::OperatingSystem::Linux
+        };
+        gpui_kit::Keystroke::parse_with_os(keys, os).unwrap()
+    }
+
     fn command_for<'a>(resolved: &'a [(String, &'static Command)], keys: &str) -> Option<&'a str> {
         let keys = normalize(keys, IS_MAC);
         resolved.iter().find(|(k, _)| *k == keys).map(|(_, c)| c.id)
@@ -430,11 +453,11 @@ mod tests {
 
     fn action_in_editor(keys: &str, tab: &str) -> Option<String> {
         use gpui_kit::component::input::Enter;
-        use gpui_kit::{KeyContext, Keymap, Keystroke};
+        use gpui_kit::{KeyContext, Keymap};
 
         // The editor's own binding, registered before ours as at startup.
         let mut bindings = vec![KeyBinding::new(
-            "secondary-enter",
+            secondary!("enter"),
             Enter {
                 secondary: true,
                 shift: false,
@@ -442,14 +465,13 @@ mod tests {
             Some("Input"),
         )];
         let (resolved, _) = resolve(&[]);
-        bindings.extend(command_bindings(&resolved).0);
+        bindings.extend(test_command_bindings(&resolved));
         bindings.extend(crate::query_tab::bindings());
         bindings.extend(crate::document_console::bindings());
         let keymap = Keymap::new(bindings);
         let stack = ["Workspace", tab, "Input mode=editor"]
             .map(|context| KeyContext::parse(context).unwrap());
-        let keys = keys.replace("secondary", if IS_MAC { "cmd" } else { "ctrl" });
-        let (matched, _) = keymap.bindings_for_input(&[Keystroke::parse(&keys).unwrap()], &stack);
+        let (matched, _) = keymap.bindings_for_input(&[keystroke(keys)], &stack);
         matched
             .first()
             .map(|binding| binding.action().name().to_string())
@@ -525,18 +547,17 @@ mod tests {
     /// next to the find binding every text field has.
     fn action_in_contexts(keys: &str, stack: &[&str]) -> Option<String> {
         use gpui_kit::component::input::Search;
-        use gpui_kit::{KeyContext, Keymap, Keystroke};
+        use gpui_kit::{KeyContext, Keymap};
 
-        let mut bindings = vec![KeyBinding::new("secondary-f", Search, Some("Input"))];
+        let mut bindings = vec![KeyBinding::new(secondary!("f"), Search, Some("Input"))];
         let (resolved, _) = resolve(&[]);
-        bindings.extend(command_bindings(&resolved).0);
+        bindings.extend(test_command_bindings(&resolved));
         let keymap = Keymap::new(bindings);
         let stack: Vec<KeyContext> = stack
             .iter()
             .map(|context| KeyContext::parse(context).unwrap())
             .collect();
-        let keys = keys.replace("secondary", if IS_MAC { "cmd" } else { "ctrl" });
-        let (matched, _) = keymap.bindings_for_input(&[Keystroke::parse(&keys).unwrap()], &stack);
+        let (matched, _) = keymap.bindings_for_input(&[keystroke(keys)], &stack);
         matched
             .first()
             .map(|binding| binding.action().name().to_string())

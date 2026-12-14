@@ -116,7 +116,7 @@ const EXPORT_TIME: Duration = Duration::from_secs(60 * 60);
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(
-            "secondary-shift-enter",
+            crate::keymap::secondary!("shift-enter"),
             Enter {
                 secondary: false,
                 shift: true,
@@ -3775,7 +3775,7 @@ mod tests {
             None,
         )
         .with_frontends(kuery_mongo::DRIVER.frontends);
-        let console = cx.update(|cx| {
+        let (_, console) = crate::test_support::open_test_window(cx, |cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -3783,11 +3783,9 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            let (_, console) = gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| DocumentConsole::new(db, path, std::env::temp_dir(), window, cx))
             })
-            .unwrap();
-            console
         });
         run_until(cx, &console, |console| {
             matches!(console.session, SessionState::Ready(_))

@@ -1,5 +1,6 @@
-# gpui (via gpui-kit 0.7) uses APIs stabilized after Rust 1.93.
+# gpui 0.3 (via gpui-kit 1.0) tracks the latest stable Rust; 1.100 stabilized
+# the `str::trim_prefix` its macros use.
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]

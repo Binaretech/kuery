@@ -2251,7 +2251,7 @@ mod tests {
                 connections,
             },
         });
-        let explorer = cx.update(|cx| {
+        let (_, explorer) = crate::test_support::open_test_window(cx, |cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -2263,8 +2263,6 @@ mod tests {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Explorer::new(model, window, cx))
             })
-            .unwrap()
-            .1
         });
         (model, explorer)
     }

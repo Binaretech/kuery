@@ -435,13 +435,12 @@ mod tests {
 
     #[gpui::test]
     fn opening_studio_twice_reuses_the_csv_analysis(cx: &mut TestAppContext) {
-        let (window, files) = cx.update(|cx| {
+        let (window, files) = crate::test_support::open_test_window(cx, |cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| FileWindow::new(window, cx))
             })
-            .unwrap()
         });
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples/orders.csv");
