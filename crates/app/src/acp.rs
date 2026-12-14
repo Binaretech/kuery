@@ -147,6 +147,20 @@ pub async fn run(
     let _ = events.send(Event::Failed(message)).await;
 }
 
+/// Starts the agent with the PATH Kuery searched, unless its command sets
+/// one: an app opened from the Dock lacks the folders `node` and other
+/// helpers live in.
+fn with_search_path(agent: acp::AcpAgent) -> acp::AcpAgent {
+    let config = agent.into_config();
+    if config.environment().contains_key("PATH") {
+        return acp::AcpAgent::new(config);
+    }
+    match crate::agent_discovery::search_path().into_string() {
+        Ok(path) => acp::AcpAgent::new(config.env("PATH", path)),
+        Err(_) => acp::AcpAgent::new(config),
+    }
+}
+
 async fn connect(
     command: &str,
     root: PathBuf,
@@ -154,7 +168,7 @@ async fn connect(
     events: Sender<Event>,
     options: Options,
 ) -> acp::Result<()> {
-    let agent = command.parse::<acp::AcpAgent>()?;
+    let agent = with_search_path(command.parse::<acp::AcpAgent>()?);
     let root = std::path::absolute(root).map_err(acp::Error::into_internal_error)?;
     let session = Arc::new(OnceLock::<SessionId>::new());
     let active = session.clone();

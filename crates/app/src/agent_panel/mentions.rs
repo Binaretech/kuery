@@ -50,6 +50,12 @@ impl AgentPanel {
                 on("read_results"),
                 Operation::ReadResults {},
             ),
+            (
+                "studio",
+                "Fields, sample and view in Visualize",
+                on("read_studio"),
+                Operation::ReadStudio {},
+            ),
             ("plan", "Last plan in this tab", true, Operation::AttachPlan),
             (
                 "history",

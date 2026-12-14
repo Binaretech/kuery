@@ -1,26 +1,13 @@
 ---
 import Screenshot from './Screenshot.astro';
+// The programs Kuery looks for when Agent Chat opens (agent_discovery.rs).
 const agents = [
-  {
-    name: 'Codex',
-    url: 'https://github.com/zed-industries/codex-acp',
-    command: 'codex-acp',
-  },
-  {
-    name: 'Claude Code',
-    url: 'https://github.com/agentclientprotocol/claude-agent-acp',
-    command: 'claude-agent-acp',
-  },
-  {
-    name: 'Antigravity CLI',
-    url: 'https://antigravity.google/docs/cli/acp/',
-    command: 'agy acp',
-  },
-  {
-    name: 'OpenCode',
-    url: 'https://opencode.ai/docs/cli/acp/',
-    command: 'opencode acp',
-  },
+  { name: 'Claude Code', url: 'https://github.com/agentclientprotocol/claude-agent-acp', program: 'claude' },
+  { name: 'Codex', url: 'https://github.com/agentclientprotocol/codex-acp', program: 'codex' },
+  { name: 'Gemini CLI', url: 'https://geminicli.com', program: 'gemini' },
+  { name: 'GitHub Copilot', url: 'https://github.com/features/copilot/cli/', program: 'copilot' },
+  { name: 'OpenCode', url: 'https://opencode.ai/docs/cli/acp/', program: 'opencode' },
+  { name: 'Cursor', url: 'https://cursor.com/docs/cli/acp', program: 'cursor-agent' },
 ];
 ---
 
@@ -34,7 +21,8 @@ const agents = [
       <kbd class="kbd" data-mac="⌘⇧A" data-pc="Ctrl+Shift+A">
         ⌘⇧A
       </kbd>{' '}
-      to open Agent Chat. Paste the command for a trusted ACP agent or adapter you’ve installed.
+      to open Agent Chat. Kuery finds the ACP agents you’ve installed and selects the one you used last.
+      There’s no command to type.
     </p>
     <h3 class="h3">Chat only</h3>
     <p>
@@ -44,8 +32,9 @@ const agents = [
     <h3 class="h3">Connect with Kuery tools</h3>
     <p>
       Choose connections and tools in <strong>Permissions</strong>. Type <strong>@</strong> to attach a
-      table, results or a query plan. Review proposed SQL edits block by block before applying them.
-      Kuery asks before measuring a plan or running a write. You decide whether to
+      table, results, a query plan or a Visualize tab. Review proposed SQL edits block by block before
+      applying them, and choose <strong>Show View</strong> before an agent’s dashboard replaces yours.
+      Kuery asks before measuring a plan or running a write. You decide whether to{' '}
       <strong>Commit</strong> or <strong>Roll Back</strong>.
     </p>
     <a class="tlink" href={import.meta.env.BASE_URL + 'docs/agents/'}>
@@ -68,21 +57,19 @@ const agents = [
     <Screenshot file="agent-chat.png" sizes="(max-width: 900px) 94vw, (max-width: 1100px) 46vw, 39vw" />
   </div>
   <div class="agent-commands">
-    <h3 class="h3">ACP commands</h3>
+    <h3 class="h3">Agents Kuery finds</h3>
     <ul>
-      {agents.map(({ name, url, command }) => (
+      {agents.map(({ name, url, program }) => (
         <li>
           <a href={url}>{name}</a>
-          <code class="mono">{command}</code>
-          <button type="button" class="btn btn-sm" data-copy-agent aria-label={`Copy ${name} command`} hidden>
-            Copy
-          </button>
+          <code class="mono">{program}</code>
         </li>
       ))}
     </ul>
-    <p class="muted" role="status" data-agent-status>
-      Check the chat header for <strong>MCP</strong>. If it says <strong>MCP pending</strong>, the agent
-      hasn’t connected to Kuery’s tools yet.
+    <p class="muted">
+      Kiro CLI, Qwen Code, Google Antigravity and others too. With only <code class="mono">claude</code> or{' '}
+      <code class="mono">codex</code> installed, Kuery runs its ACP adapter through npx. Check the chat header
+      for <strong>MCP</strong> to see that the agent connected to Kuery’s tools.
     </p>
   </div>
 </section>

@@ -1032,6 +1032,8 @@ To compare revenue by region and order status, open
 | Values | `revenue`, `sum` |
 | Color | `status` |
 
+![Visualize Chart page with revenue summed by region and coloured by status in orders.csv](screenshots/visualize-chart.png)
+
 Pick a chart type in the bar above the chart:
 
 | Type | Shows |
@@ -1202,6 +1204,8 @@ it. Choose **Full width** or **Half width** to arrange charts in rows.
 Use **×** to remove a chart. Removing the last one takes you back to the
 single chart editor.
 
+![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
+
 All charts share the same result, joins and filters. Click a bar, point or
 pivot cell to filter the entire dashboard by its group and split. Click
 the same mark again to remove that selection. **Shift-click** opens the
@@ -1213,6 +1217,8 @@ Open view** and select `site/public/examples/orders-dashboard.kuery.json`.
 The six orders total 580. Click **Europe** to see three orders worth 275,
 then **completed** to see two orders worth 215. **Clear all** restores the
 six orders.
+
+![The same dashboard filtered to Europe: three orders worth 275, split into completed and refunded](screenshots/visualize-filter.png)
 
 **Save dashboard** stores the charts, order, widths, relationships and
 shared filters in one file. **Open view** restores the dashboard.
@@ -1275,6 +1281,10 @@ values. Open a compatible result and any secondary sources, then choose
 **Visualize → View → Paste view**. Visualize recalculates the charts with
 the recipient’s data. Save the resulting view to keep a separate copy.
 
+An agent in [Agent Chat](#charts-from-the-agent) can read the active
+Visualize tab and propose a chart or dashboard. Kuery shows it only after you
+choose **Show View**.
+
 ### Export, history and saved queries
 
 The download icon in the panel (or `secondary-shift-e`, the palette or the editor's
@@ -1303,13 +1313,14 @@ Open a project and choose **View → Toggle Agent Chat (ACP)** or press
 and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 
 1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
-   agent that supports v1 over stdio. Enter its command and arguments, for
-   example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
+   agent that supports v1 over stdio. Kuery lists the
+   [agents it finds](#agent-commands) and selects the last one you connected,
+   or else the first. Choose another to switch, or enter any command and
+   arguments, for example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
    Open **Permissions** to choose SQL connections and tools.
    Choose **Connect with Kuery tools** to share them or
    **Chat only** to share just your messages and the project path. Enter in
-   the command field starts chat only. If Kuery cannot find the executable,
-   use its full path. Quote paths that contain spaces.
+   the command field starts chat only. Quote paths that contain spaces.
 2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
    dialect and the text that **Run** would use to your editable draft.
    Select the exact fragment you want to share first. With no selection,
@@ -1347,14 +1358,43 @@ on its own.
 
 ### Agent commands
 
-Use the command for the agent or adapter installed on your machine.
+When Agent Chat opens, Kuery looks for these programs. It searches your
+PATH, the PATH your login shell sets up, and the folders that installers
+for Node.js, Bun and Homebrew use. Kuery starts the agent with the same
+PATH, so an agent installed with npm finds `node` even when Kuery was opened
+from the Dock. If an agent is missing from the list, install it and choose
+**Look Again**, or enter its full path.
 
-| Agent | ACP command | Kuery tools |
-| --- | --- | --- |
-| [Codex adapter](https://github.com/zed-industries/codex-acp) | `codex-acp` | Supports client-provided MCP servers. |
-| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | `claude-agent-acp` | Supports client-provided MCP servers when allowed by organizational settings. |
-| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | `agy acp` | Check the MCP indicator in Kuery. ACP chat can work even if the agent ignores client-provided servers. |
-| [OpenCode](https://opencode.ai/docs/cli/acp/) | `opencode acp` | Supports client-provided MCP servers. |
+| Agent | Kuery runs |
+| --- | --- |
+| Claude Code | `claude-agent-acp`, or with only `claude` installed, `npx -y @agentclientprotocol/claude-agent-acp@latest` |
+| Codex | `codex-acp`, or with only `codex` installed, `npx -y @agentclientprotocol/codex-acp@latest` |
+| Gemini CLI | `gemini --acp` |
+| GitHub Copilot | `copilot --acp` |
+| OpenCode | `opencode acp` |
+| Cursor | `cursor-agent acp` |
+| Google Antigravity | `agy acp` |
+| Kiro CLI | `kiro-cli acp` |
+| Qwen Code | `qwen --acp` |
+| Devin | `devin acp` |
+| Kimi CLI | `kimi acp` |
+| Mistral Vibe | `vibe-acp` |
+
+The `npx` commands need Node.js. npx downloads the adapter from npm the
+first time, so that connection takes longer. Kuery never installs or runs
+an agent until you choose **Connect with Kuery tools** or **Chat only**.
+
+Support for client-provided MCP servers, which Kuery tools need, varies:
+
+| Agent | Kuery tools |
+| --- | --- |
+| [Codex adapter](https://github.com/zed-industries/codex-acp) | Supports client-provided MCP servers. |
+| [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp) | Supports client-provided MCP servers when allowed by organizational settings. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | Not documented. Check the MCP indicator. |
+| [OpenCode](https://opencode.ai/docs/cli/acp/) | Supports client-provided MCP servers. |
+
+Check the **MCP** indicator after connecting. ACP chat can work even if the
+agent ignores client-provided servers.
 
 Kuery passes the project directory to the agent when connecting. The agent
 runs locally with your OS permissions. It can access files independently,
@@ -1363,9 +1403,10 @@ memory for this window.
 
 ### Default agent
 
-To prefill the command across projects, add this optional section to
-`settings.toml` in the [user config directory](configuration.md#file-locations).
-Opening a project never launches the command.
+Kuery remembers the last agent that connected and selects it in every
+project. It stores the command in `settings.toml` in the
+[user config directory](configuration.md#file-locations), where you can also
+set it yourself. Opening a project never launches the command.
 
 ```toml
 [acp]
@@ -1411,7 +1452,8 @@ to disable. Click **Done**, then **Connect with Kuery tools**.
 - `read_editor` and `read_results` also cover File SQL. Turn them off to
   keep local file queries and results out of automatic reads. **Attach SQL**
   still lets you share a fragment manually in either chat mode.
-- Turning off `read_editor` also disables `propose_edit`.
+- Turning off `read_editor` also disables `propose_edit`, and turning off
+  `read_studio` also disables `propose_studio_view`.
 
 ### AI SQL completions
 
@@ -1462,10 +1504,11 @@ remove anything sensitive before pressing Enter again to send.
 | `@results` | A sample of the active result grid. |
 | `@plan` | The last database query plan in the active SQL tab. Run Explain first. |
 | `@history` | Up to five recent SQL queries from project history matching shared connection names, including failed queries. |
+| `@studio` | The fields, row count, a sample of rows and the current chart or dashboard in the active Visualize tab. |
 
 Table and schema suggestions come from loaded catalogs on shared connections.
 They use `describe_table` and `list_tables`. The editor and grid use
-`read_editor` and `read_results`. The plan and history shortcuts attach data
+`read_editor` and `read_results`, and Visualize uses `read_studio`. The plan and history shortcuts attach data
 only when you select them. They add no MCP tools.
 
 ### Review SQL edits
@@ -1484,6 +1527,30 @@ the comparison can contain up to 32 KiB.
 
 Applying an edit leaves the SQL unexecuted. Check the combined query before
 running it. A single **Undo** restores the previous text.
+
+### Charts from the agent
+
+Open a local file or a result in [Visualize](#build-a-chart-or-pivot-table-in-visualize),
+keep its tab active and connect with Kuery tools. Ask “Read the Studio and
+build a dashboard of revenue by region and order status.” The agent reads
+the tab with `read_studio`: its fields and their kinds, the row count, a
+sample of up to 100 rows and the current chart or dashboard in the saved-view
+format. Type `@studio` to attach the same snapshot to a message yourself.
+
+The agent answers with `propose_studio_view`. Kuery checks the view against
+the tab's fields before asking you, then lists each chart's measures, group
+and split, and each filter. Choose **Show View** to replace the current chart
+or dashboard, or **Cancel** to keep it. Nothing is saved: use **Save
+dashboard** or **Save view** to keep the result. A proposal holds 1 to 12 charts with
+filters, formulas and table calculations, in the format of a `.kuery.json`
+view.
+
+The agent can read a Visualize tab while the tab it came from is open and,
+for a SQL result, while its connection is shared with the chat. A Visualize
+tab that joins results from other tabs stays private, because those rows can
+come from any connection; joins with data files are allowed. Proposals use
+the current fields and cannot add relationships. If the data changes before
+you answer, Kuery rejects the view and the agent has to read the tab again.
 
 ### Kuery tools (MCP)
 
@@ -1510,6 +1577,8 @@ describe the orders table and open a query to count orders by month.”
 | `propose_migration` | Ask to open a migration script of up to 32 KiB in a new read-only query tab for inspection. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
 | `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
+| `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
+| `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |

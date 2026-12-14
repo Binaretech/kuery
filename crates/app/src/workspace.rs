@@ -3380,6 +3380,103 @@ input()
     }
 
     #[gpui::test]
+    async fn the_agent_reads_studio_and_shows_an_approved_view(cx: &mut TestAppContext) {
+        use crate::commands::OpenStudio;
+        use crate::data_file_tabs::DataFileTabs as _;
+        use crate::mcp::Operation::*;
+
+        let dir = temp_dir("mcp-studio");
+        let (window, workspace, _) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let run = |cx: &mut TestAppContext, operation| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    view.agent_operation(operation, &[], window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let wait = |cx: &mut TestAppContext, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            for _ in 0..500 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("timed out");
+        };
+        // The query tab is active: there is no Studio to read.
+        assert!(run(cx, ReadStudio {}).await.is_err());
+
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/public/examples");
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |view, cx| {
+                view.open_data_path(examples.join("orders.csv"), window, cx)
+            })
+        })
+        .unwrap();
+        // Visualize opens once the file's rows are in.
+        wait(cx, &|cx| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    if matches!(view.tabs.get(view.active), Some(Tab::File(_))) {
+                        view.open_studio(&OpenStudio, window, cx);
+                    }
+                    matches!(view.tabs.get(view.active), Some(Tab::Studio(studio))
+                        if studio.read(cx).status().contains("6 rows"))
+                })
+            })
+            .unwrap()
+        });
+
+        let state = run(cx, ReadStudio {}).await.unwrap();
+        assert_eq!(state["rows"], 6);
+        let fields = state["fields"].as_array().unwrap();
+        assert!(
+            fields.contains(&serde_json::json!({"name":"revenue","kind":"integer"})),
+            "{fields:?}"
+        );
+        assert_eq!(state["sample"]["rows"].as_array().unwrap().len(), 6);
+
+        let propose = |view: &str| ProposeStudioView { view: view.into() };
+        for bad in [
+            "not json",
+            r#"{"chart":"bars","group":{"name":"missing","occurrence":0},"period":null,"split":null,"measures":[{"type":"rows"}],"filters":[]}"#,
+            r#"{"relationships":[{"source":"regions.csv","file":true,"left":"region","right":"region","join":"Left"}],"chart":"bars","group":{"name":"region","occurrence":0},"period":null,"split":null,"measures":[{"type":"rows"}],"filters":[]}"#,
+        ] {
+            assert!(run(cx, propose(bad)).await.is_err(), "{bad}");
+            assert!(!cx.has_pending_prompt());
+        }
+
+        let dashboard =
+            std::fs::read_to_string(examples.join("orders-dashboard.kuery.json")).unwrap();
+        let declined = run(cx, propose(&dashboard));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        assert!(declined.await.is_err());
+
+        let shown = run(cx, propose(&dashboard));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Show View");
+        let mut shown = shown;
+        let answer = loop {
+            cx.run_until_parked();
+            if let Some(answer) = futures::FutureExt::now_or_never(&mut shown) {
+                break answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(
+            answer.unwrap(),
+            serde_json::json!({"applied":true,"charts":4,"dashboard":true})
+        );
+        let state = run(cx, ReadStudio {}).await.unwrap();
+        assert_eq!(state["page"], "dashboard");
+        assert_eq!(state["view"]["charts"].as_array().unwrap().len(), 4);
+    }
+
+    #[gpui::test]
     async fn mcp_respects_the_project_read_boundary_and_write_approval(cx: &mut TestAppContext) {
         use crate::mcp::Operation::*;
         use kuery_core::session::{RunOptions, collect};

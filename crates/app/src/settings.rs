@@ -94,6 +94,11 @@ pub fn agent_command() -> String {
     read(&path()).acp.command
 }
 
+/// Remembers the agent the user last connected, to prefill next time.
+pub fn set_agent_command(command: &str) -> std::io::Result<()> {
+    set_in(&path(), "acp", "command", command.into())
+}
+
 // Opt-in belongs to this user, not to a project file a collaborator can edit.
 pub fn inline_enabled(root: &Path) -> bool {
     inline_enabled_in(&path(), root)
