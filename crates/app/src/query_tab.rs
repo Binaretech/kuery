@@ -258,7 +258,9 @@ pub struct QueryTab {
 }
 
 impl QueryTab {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
+        workspace: gpui_kit::WeakEntity<crate::workspace::WorkspaceView>,
         db: Db,
         title: impl Into<SharedString>,
         sql: &str,
@@ -275,8 +277,14 @@ impl QueryTab {
                 .language("sql")
                 .line_number(true)
                 .default_value(sql);
-            editor.lsp_mut().completion_provider =
-                Some(Rc::new(SqlCompletions::new(completion_catalog.clone())));
+            let target = crate::completion::InlineTarget {
+                workspace,
+                editor: cx.weak_entity(),
+            };
+            editor.lsp_mut().completion_provider = Some(Rc::new(SqlCompletions::for_query(
+                completion_catalog.clone(),
+                target,
+            )));
             editor
         });
         cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
@@ -1060,6 +1068,10 @@ impl QueryTab {
         )));
     }
 
+    pub(crate) fn uses_editor(&self, editor: &gpui_kit::WeakEntity<EditorState>) -> bool {
+        self.editor.downgrade() == *editor
+    }
+
     pub fn db(&self) -> &Db {
         &self.db
     }
@@ -1069,6 +1081,7 @@ impl QueryTab {
     /// connection) and reloading completions.
     pub fn set_db(&mut self, db: Db, cx: &mut Context<Self>) {
         self.db = db;
+        *self.completion_catalog.borrow_mut() = Default::default();
         self.write = WriteState::Off;
         self.idle_watch = None;
         self.connection_lost = false;

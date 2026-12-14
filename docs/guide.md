@@ -1144,6 +1144,40 @@ to disable. Click **Done**, then **Connect with Kuery tools**.
   still lets you share a fragment manually in either chat mode.
 - Turning off `read_editor` also disables `propose_edit`.
 
+### AI SQL completions
+
+Inline suggestions are off by default. To try them, open a database query
+tab and **Agent Chat**. In **Permissions**, select the connection and enable
+**AI SQL completions for this project**. Keep `read_editor`, `list_schemas`,
+`list_tables` and `describe_table` enabled. Choose **Connect with Kuery tools**.
+You can also toggle suggestions above the conversation while connected.
+
+1. Type `SELECT * ` with a trailing space, then pause at the end of the line.
+2. After 750 ms, Kuery can ask the agent for a single line of SQL. The
+   local completion menu takes priority while open.
+3. Press **Tab** to insert the gray text, or **Esc** to dismiss it. Typing or
+   moving the cursor cancels the pending suggestion. **Undo** removes an
+   accepted suggestion. Review the SQL before running it.
+
+Kuery automatically sends context from the current statement, the dialect
+and up to eight relevant tables with up to 20 column names and types each.
+It skips comments and masks literal values recognized by the SQL tokenizer.
+Queries and identifiers can still contain sensitive information. Turn the
+feature off for sensitive work. The prompt excludes result rows, history
+and connection settings.
+
+The first request launches the same agent command in a separate ACP session
+with its default model and no Kuery MCP tools. The agent runs with your
+permissions, may retain prompts and may charge for usage. Switching to
+another shared connection starts a separate session on the next request.
+Hiding the chat keeps suggestions active. Turning them off or disconnecting
+stops the completion process.
+
+The preference is saved per project in your local settings. **Chat only**,
+File SQL and unshared connections keep their usual local completions.
+If the agent times out or returns an unusable response, keep typing or
+press **Ctrl+Space** for the local menu.
+
 ### Context mentions
 
 In **Connect with Kuery tools**, type `@` in the message or click **@ Context**.

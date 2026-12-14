@@ -798,7 +798,9 @@ impl WorkspaceView {
         });
         let sql = sql.unwrap_or_else(|| "select 1;\n".into());
         let queries_dir = self.model.read(cx).project.queries_dir();
-        let tab = cx.new(|cx| QueryTab::new(db, title, &sql, file, queries_dir, window, cx));
+        let workspace = cx.weak_entity();
+        let tab =
+            cx.new(|cx| QueryTab::new(workspace, db, title, &sql, file, queries_dir, window, cx));
         cx.subscribe_in(
             &tab,
             window,
@@ -1573,6 +1575,30 @@ impl WorkspaceView {
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.set_sidebar_visible(!self.sidebar_visible, window, cx);
+    }
+
+    pub(crate) fn inline_agent(
+        &self,
+        editor: &gpui_kit::WeakEntity<gpui_kit::component::input::EditorState>,
+        cx: &App,
+    ) -> Option<(Entity<AgentPanel>, Db)> {
+        let panel = self.agent.as_ref()?;
+        let Tab::Query(tab) = self.tabs.get(self.active)? else {
+            return None;
+        };
+        let tab = tab.read(cx);
+        let db = tab.db();
+        if !tab.uses_editor(editor)
+            || !panel.read(cx).allows_inline(db)
+            || !self
+                .explorer
+                .read(cx)
+                .db_by_name(&db.name)
+                .is_some_and(|current| current.same_session(db))
+        {
+            return None;
+        }
+        Some((panel.clone(), db.clone()))
     }
 
     fn show_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentPanel> {
@@ -3014,6 +3040,138 @@ mod tests {
             );
             assert!(!cx.has_pending_prompt());
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn inline_agent_reuses_a_separate_session_without_mcp(cx: &mut TestAppContext) {
+        // Exercise the production process and event loop without a provider account.
+        let code = r#"
+import json
+def read():
+    return json.loads(input())
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0",**fields)),flush=True)
+init=read()
+assert init["method"]=="initialize"
+send(id=init["id"],result=dict(protocolVersion=1,agentCapabilities={}))
+new=read()
+assert new["method"]=="session/new" and not new["params"]["mcpServers"]
+send(id=new["id"],result=dict(sessionId="inline"))
+for i in range(2):
+    req=read()
+    assert req["method"]=="session/prompt" and req["params"]["sessionId"]=="inline"
+    assert req["params"]["prompt"][0]["text"]==str(i)
+    send(method="session/update",params=dict(sessionId="inline",update=dict(
+        sessionUpdate="agent_message_chunk",content=dict(type="text",text=json.dumps({"insert":"FROM items"})))))
+    send(id=req["id"],result=dict(stopReason="end_turn"))
+input()
+"#;
+        let command = serde_json::json!({"command":"python3","args":["-c",code]}).to_string();
+        let dir = temp_dir("inline-wire");
+        let (window, ws, query) = open_edited_query(cx, &dir, dir.join("test.sql"));
+        let db = query.read_with(cx, |query, _| query.db().clone());
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.run_until_parked();
+        let panel = ws.read_with(cx, |ws, _| ws.agent.clone().unwrap());
+        let client = panel.update(cx, |_, cx| {
+            crate::completion::InlineClient::start(&db, command, dir.clone(), cx)
+        });
+        for i in 0..2 {
+            let raw = client.request(i.to_string()).unwrap().await.unwrap();
+            let data: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(data["insert"], "FROM items");
+        }
+        drop(client);
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn inline_sql_uses_tab_escape_and_cancels_stale_requests(cx: &mut TestAppContext) {
+        use crate::acp::{Command, Event};
+        use agent_client_protocol::schema::v1::StopReason;
+        let dir = temp_dir("inline");
+        let (window, ws, query) = open_edited_query(cx, &dir, dir.join("test.sql"));
+        let db = query.read_with(cx, |q, _| q.db().clone());
+        ws.update(cx, |ws, cx| {
+            ws.explorer
+                .update(cx, |tree, _| tree.add_test_database(db.clone()))
+        });
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.run_until_parked();
+        let panel = ws.read_with(cx, |ws, _| ws.agent.clone().unwrap());
+        crate::agent_panel::check_draft(&panel, window, cx);
+        let (commands, output) = panel.update(cx, |panel, cx| panel.mock_inline(&db, cx));
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.update_window(window, |_, window, cx| {
+            let editor = ws
+                .read(cx)
+                .agent_target(cx)
+                .unwrap()
+                .editor
+                .upgrade()
+                .unwrap();
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.set_value("SELECT", window, cx);
+                editor.set_selected_range(6..6, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let tick = |cx: &mut TestAppContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        let respond = |insert: &str| {
+            let text = serde_json::json!({"insert":insert}).to_string();
+            output.try_send(Event::Text(text[..4].into())).unwrap();
+            output.try_send(Event::Text(text[4..].into())).unwrap();
+            output
+                .try_send(Event::Finished(StopReason::EndTurn))
+                .unwrap();
+        };
+        cx.simulate_keystrokes(window, "space");
+        tick(cx, 500);
+        assert!(commands.is_empty());
+        tick(cx, 300);
+        let Command::Prompt(mut first) = commands.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(first.text.contains("SELECT "));
+        assert!(first.text.contains("SQLite"));
+        cx.simulate_keystrokes(window, "*");
+        cx.run_until_parked();
+        assert_eq!(first.cancel.try_recv().unwrap(), Some(()));
+        respond("stale");
+        tick(cx, 800);
+        assert!(matches!(commands.try_recv(), Ok(Command::Prompt(_))));
+        respond(" FROM rejected");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window, "escape space");
+        tick(cx, 800);
+        assert!(matches!(commands.try_recv(), Ok(Command::Prompt(_))));
+        respond("FROM items");
+        cx.run_until_parked();
+        assert_eq!(query.read_with(cx, |q, cx| q.text(cx)), "SELECT * ");
+        cx.simulate_keystrokes(window, "tab");
+        cx.run_until_parked();
+        assert_eq!(
+            query.read_with(cx, |q, cx| q.text(cx)),
+            "SELECT * FROM items"
+        );
+        cx.simulate_keystrokes(
+            window,
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(query.read_with(cx, |q, cx| q.text(cx)), "SELECT * ");
         let _ = std::fs::remove_dir_all(dir);
     }
 
