@@ -275,35 +275,6 @@
     });
   }
 
-  // Keep the command selectable even where clipboard access is unavailable.
-  const agentStatus = $('[data-agent-status]');
-  if (agentStatus) {
-    const hint = [...agentStatus.childNodes];
-    const buttons = $$('[data-copy-agent]');
-    let timer;
-    buttons.forEach((button) => {
-      const command = $('code', button.closest('li'));
-      button.hidden = false;
-      button.addEventListener('click', async () => {
-        let copied = false;
-        try {
-          await navigator.clipboard.writeText(command.textContent);
-          copied = true;
-          agentStatus.textContent = `Copied ${command.textContent}. Paste it into Agent Chat in Kuery.`;
-        } catch {
-          window.getSelection().selectAllChildren(command);
-          agentStatus.textContent = 'Clipboard access is unavailable. Copy the selected command manually.';
-        }
-        buttons.forEach((b) => { b.textContent = b === button && copied ? 'Copied' : 'Copy'; });
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          button.textContent = 'Copy';
-          agentStatus.replaceChildren(...hint);
-        }, 3500);
-      });
-    });
-  }
-
   // --- keymap: macOS or Windows and Linux
   const keyButtons = $$('[data-keys]');
   keyButtons.forEach((b) => b.addEventListener('click', () => {
