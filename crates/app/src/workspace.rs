@@ -3711,7 +3711,10 @@ input()
             cx.observe(&query, move |_, _| counted.set(counted.get() + 1))
                 .detach()
         });
-        assert_eq!(second(cx), 10);
+        // SQLite reports the columns from its own thread, which redraws the
+        // tab too, once and at any moment: the quietest second has only the
+        // timer's redraws.
+        assert_eq!((0..5).map(|_| second(cx)).min(), Some(10));
 
         send(cx, Box::new(CancelQuery));
         for _ in 0..500 {
