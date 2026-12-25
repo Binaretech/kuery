@@ -127,6 +127,9 @@ jobs:
           # Where crash reports go, after the user agrees; empty in forks,
           # whose builds then never send one.
           KUERY_SENTRY_DSN: ${{ secrets.KUERY_SENTRY_DSN }}
+          # The C runtime goes inside kuery.exe: Windows does not come with
+          # the Visual C++ one. Only the Windows target reads this.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p kuery --target ${{ matrix.target }}
 
       - name: Archive name
