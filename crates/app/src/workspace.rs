@@ -3653,6 +3653,80 @@ input()
     }
 
     #[gpui::test]
+    fn a_running_query_redraws_ten_times_a_second_until_it_ends(cx: &mut TestAppContext) {
+        use crate::query_tab::{CancelQuery, RunAll};
+
+        let dir = temp_dir("elapsed");
+        let (window, workspace, _) = open_edited_query(cx, &dir, dir.join("query.sql"));
+        let endless = "with recursive n(i) as (select 1 union all select i + 1 from n) \
+                       select count(*) from n;";
+        let query = cx
+            .update_window(window, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    let tab = workspace.new_query_tab(
+                        db(&dir),
+                        None,
+                        Some(endless.into()),
+                        None,
+                        window,
+                        cx,
+                    );
+                    let Tab::Query(query) = &tab else {
+                        unreachable!()
+                    };
+                    let query = query.clone();
+                    workspace.tabs.push(tab);
+                    workspace.active = workspace.tabs.len() - 1;
+                    cx.notify();
+                    query
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let send = |cx: &mut TestAppContext, action: Box<dyn gpui_kit::Action>| {
+            cx.update_window(window, |_, window, cx| {
+                query.update(cx, |query, cx| query.focus_editor(window, cx));
+                window.dispatch_action(action, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let running = |cx: &mut TestAppContext| {
+            cx.update(|cx| query.read(cx).run_status(cx).0.contains("streaming"))
+        };
+        let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+        let second = |cx: &mut TestAppContext| {
+            redraws.set(0);
+            for _ in 0..10 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            redraws.get()
+        };
+
+        send(cx, Box::new(RunAll));
+        assert!(running(cx));
+        let counted = redraws.clone();
+        cx.update(|cx| {
+            cx.observe(&query, move |_, _| counted.set(counted.get() + 1))
+                .detach()
+        });
+        assert_eq!(second(cx), 10);
+
+        send(cx, Box::new(CancelQuery));
+        for _ in 0..500 {
+            if !running(cx) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert!(!running(cx));
+        assert_eq!(second(cx), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_query_that_cannot_be_saved_stays_open(cx: &mut TestAppContext) {
         let dir = temp_dir("unsaved");
         // A file where the query's folder should be: writing it fails.

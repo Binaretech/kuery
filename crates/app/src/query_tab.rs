@@ -82,6 +82,9 @@ actions!(
 const IDLE_ROLLBACK: Duration = Duration::from_secs(10 * 60);
 /// The transaction bar counts down over the last stretch.
 const IDLE_WARNING: Duration = Duration::from_secs(2 * 60);
+/// How often a running query's elapsed time is redrawn: it shows tenths of a
+/// second, and a redraw per frame keeps a slow processor busy.
+const ELAPSED_REFRESH: Duration = Duration::from_millis(100);
 
 /// Write mode of a tab.
 enum WriteState {
@@ -185,6 +188,8 @@ enum RunState {
     Idle,
     Running {
         started: Instant,
+        /// Refreshes the elapsed time; dropped, and so stopped, with the state.
+        _tick: Task<()>,
     },
     Done {
         rows: usize,
@@ -735,6 +740,7 @@ impl QueryTab {
         });
         self.run = RunState::Running {
             started: Instant::now(),
+            _tick: Self::tick(cx),
         };
         self.connection_lost = false;
         self.run_writes = writes;
@@ -1514,6 +1520,18 @@ impl QueryTab {
         matches!(self.run, RunState::Running { .. })
     }
 
+    /// Redraws the tab every [`ELAPSED_REFRESH`] while a query runs.
+    fn tick(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ELAPSED_REFRESH).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.is_running();
         let mac = cfg!(target_os = "macos");
@@ -1878,7 +1896,7 @@ impl QueryTab {
         let memory = self.table.read(cx).delegate().memory_size() as f64 / 1_048_576.0;
         match &self.run {
             RunState::Idle => ("Ready".to_string(), theme::TEXT_TERTIARY),
-            RunState::Running { started } => (
+            RunState::Running { started, .. } => (
                 format!(
                     "{} rows · {:.1} s · streaming…",
                     thousands(loaded as u64),
@@ -2209,12 +2227,7 @@ impl Focusable for QueryTab {
 }
 
 impl Render for QueryTab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.is_running() {
-            // Refreshes the elapsed-time counter while results stream in.
-            window.request_animation_frame();
-        }
-
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let collapsed = self.panel_collapsed;
         let mono = cx.theme().mono_font_family.clone();
 
