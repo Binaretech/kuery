@@ -84,7 +84,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The binary needs the glibc it is built with or a newer one, so
+          # this is the oldest Ubuntu GitHub offers, not the latest.
+          # GitHub retires it on 2027-04-17 (actions/runner-images#14254);
+          # from then on, build in an ubuntu:22.04 container.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -114,13 +118,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          # With the OS version: objects built on a newer glibc do not link
+          # or run on an older one.
+          key: ${{ matrix.os }}-${{ matrix.target }}
 
       - name: Build
         env:
           # Where crash reports go, after the user agrees; empty in forks,
           # whose builds then never send one.
           KUERY_SENTRY_DSN: ${{ secrets.KUERY_SENTRY_DSN }}
+          # The C runtime goes inside kuery.exe: Windows does not come with
+          # the Visual C++ one. Only the Windows target reads this.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p kuery --target ${{ matrix.target }}
 
       - name: Archive name
