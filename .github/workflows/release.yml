@@ -84,7 +84,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The binary needs the glibc it is built with or a newer one, so
+          # this is the oldest Ubuntu GitHub offers, not the latest.
+          # GitHub retires it on 2027-04-17 (actions/runner-images#14254);
+          # from then on, build in an ubuntu:22.04 container.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -114,7 +118,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          # With the OS version: objects built on a newer glibc do not link
+          # or run on an older one.
+          key: ${{ matrix.os }}-${{ matrix.target }}
 
       - name: Build
         env:
