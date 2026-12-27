@@ -196,18 +196,27 @@ impl IconNamed for AppIcon {
     }
 }
 
+gpui_kit::assets::icon_assets!(
+    AgentIcons,
+    [Unplug, Paperclip, AtSign, MessageSquareText, Sparkles]
+);
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match own(path) {
             Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
-            None => KitAssets.load(path),
+            None => match AgentIcons.load(path)? {
+                Some(bytes) => Ok(Some(bytes)),
+                None => KitAssets.load(path),
+            },
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut names = KitAssets.list(path)?;
+        names.extend(AgentIcons.list(path)?);
         for (name, _) in FONTS.iter().chain(ICONS).chain(BRANDING) {
             if name.starts_with(path) && !names.iter().any(|n| n == name) {
                 names.push((*name).into());

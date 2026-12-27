@@ -189,7 +189,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         id: "agent.toggle",
-        title: "Toggle Agent Chat (ACP)",
+        title: "Toggle Agent Chat",
         category: "View",
         action: action!(ToggleAgentChat),
         defaults: &["secondary-shift-a"],

@@ -230,6 +230,7 @@ fn command_icon(id: &str) -> Icon {
         "tab.next" => Icon::new(IconName::ChevronRight),
         "tab.previous" => Icon::new(IconName::ChevronLeft),
         "sidebar.toggle" => Icon::new(IconName::PanelLeft),
+        "agent.toggle" => Icon::new(gpui_kit::assets::IconName::Sparkles),
         "query.run" => Icon::new(IconName::Play),
         "query.run_all" => Icon::new(AppIcon::RunAll),
         "query.format" => Icon::new(AppIcon::Format),

@@ -142,7 +142,7 @@ pub async fn run(
         Err(err) if err.code == acp::ErrorCode::AuthRequired => {
             "Sign in to the agent outside Kuery, then reconnect.".to_owned()
         }
-        Err(err) => format!("ACP connection failed. {err}"),
+        Err(err) => format!("Agent connection failed. {err}"),
     };
     let _ = events.send(Event::Failed(message)).await;
 }
@@ -261,13 +261,13 @@ async fn connect(
             if init.protocol_version != ProtocolVersion::V1 {
                 return Err(acp::Error::new(
                     -32600,
-                    "This agent does not support ACP v1.",
+                    "This agent version is incompatible with Kuery.",
                 ));
             }
             let name = init
                 .agent_info
                 .map(|info| info.title.unwrap_or(info.name))
-                .unwrap_or_else(|| "ACP agent".into());
+                .unwrap_or_else(|| "Agent".into());
             // Ask the agent for history only on demand. Never create an empty
             // session just to list old ones, or persist transcripts in the project.
             let resume = if options.history {

@@ -1306,27 +1306,30 @@ The repository is itself a project: `cargo run -p kuery -- .` opens it with
 connections to the dev Postgres (which trusts local connections, so no
 password is needed) and a couple of saved queries.
 
-## Agent chat (ACP)
+## Agent chat
 
-Open a project and choose **View → Toggle Agent Chat (ACP)** or press
-`Cmd+Shift+A` on macOS or `Ctrl+Shift+A` elsewhere. The command palette
+Open a project and click **Agent** at the right of the title bar, choose
+**View → Toggle Agent Chat** or press `Cmd+Shift+A` on macOS or
+`Ctrl+Shift+A` elsewhere. The command palette
 and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 
-1. Install and sign in to a trusted [ACP](https://agentclientprotocol.com/protocol/v1/initialization)
-   agent that supports v1 over stdio. Kuery lists the
-   [agents it finds](#agent-commands) and selects the last one you connected,
-   or else the first. Choose another to switch, or enter any command and
-   arguments, for example [`opencode acp`](https://opencode.ai/docs/cli/acp/).
-   Open **Permissions** to choose SQL connections and tools.
-   Choose **Connect with Kuery tools** to share them or
-   **Chat only** to share just your messages and the project path. Enter in
-   the command field starts chat only. Quote paths that contain spaces.
+1. Install and sign in to a compatible agent you trust.
+   The agent menu below the message
+   field lists [agents Kuery finds](#agent-commands). Kuery preselects the
+   last one you used, or the first available one. Select an agent to
+   start a new **Chat only** session. To add or change agents, choose
+   **Configure agents…** or the gear in the panel header; see
+   [Agent settings](#agent-settings). **Load models** connects the selected
+   provider without sending your draft. To share SQL connections and tools,
+   open **Chat only → Permissions…**, then **Connect with Kuery tools**.
 2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
    dialect and the text that **Run** would use to your editable draft.
    Select the exact fragment you want to share first. With no selection,
    review the draft carefully because the editor can fall back to the whole
    script. Remove any sensitive values.
-3. Press Enter to send or Shift+Enter for a new line. **Stop** requests
+3. Press Enter to send or Shift+Enter for a new line. Sending before you
+   connect starts a **Chat only** session with the selected provider. Editing
+   the draft while it connects cancels that send. **Stop** requests
    cancellation. **Copy** copies the reply. Review any SQL before running
    it in the editor. **Disconnect** stops the agent, even if it is waiting
    for a response. Connecting again starts a fresh conversation unless you
@@ -1362,8 +1365,8 @@ When Agent Chat opens, Kuery looks for these programs. It searches your
 PATH, the PATH your login shell sets up, and the folders that installers
 for Node.js, Bun and Homebrew use. Kuery starts the agent with the same
 PATH, so an agent installed with npm finds `node` even when Kuery was opened
-from the Dock. If an agent is missing from the list, install it and choose
-**Look Again**, or enter its full path.
+from the Dock. If an agent is missing from the list, install it and choose **Look again**
+in [Agent settings](#agent-settings), or configure its full path there.
 
 | Agent | Kuery runs |
 | --- | --- |
@@ -1381,8 +1384,9 @@ from the Dock. If an agent is missing from the list, install it and choose
 | Mistral Vibe | `vibe-acp` |
 
 The `npx` commands need Node.js. npx downloads the adapter from npm the
-first time, so that connection takes longer. Kuery never installs or runs
-an agent until you choose **Connect with Kuery tools** or **Chat only**.
+first time, so that connection takes longer. Opening the panel only
+discovers providers. Selecting one, loading models, starting or resuming
+a chat, or sending a message can start the agent.
 
 Support for client-provided MCP servers, which Kuery tools need, varies:
 
@@ -1393,7 +1397,7 @@ Support for client-provided MCP servers, which Kuery tools need, varies:
 | [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | Not documented. Check the MCP indicator. |
 | [OpenCode](https://opencode.ai/docs/cli/acp/) | Supports client-provided MCP servers. |
 
-Check the **MCP** indicator after connecting. ACP chat can work even if the
+Hover over **Kuery tools** to check the MCP status. Chat can work even if the
 agent ignores client-provided servers.
 
 Kuery passes the project directory to the agent when connecting. The agent
@@ -1401,22 +1405,49 @@ runs locally with your OS permissions. It can access files independently,
 send data to a provider and retain its own history. Kuery keeps the chat in
 memory for this window.
 
-### Default agent
+### Agent settings
 
-Kuery remembers the last agent that connected and selects it in every
-project. It stores the command in `settings.toml` in the
-[user config directory](configuration.md#file-locations), where you can also
-set it yourself. Opening a project never launches the command.
+Click the gear in the Agent panel header, or choose **Configure agents…** in
+the agent menu. **External agents** lists every agent Kuery knows, with its
+status: **Installed**, **Not installed** or **Default**, the one new chats
+start with.
+
+- **Use** makes an installed agent the default.
+- **Install** opens the agent's install page.
+- **Configure** (the gear on a row) sets a different command, such as the
+  full path of a program Kuery didn't find, and environment variables for
+  that agent only, one `NAME=value` per line, for example an API key.
+  **Reset** goes back to what Kuery found.
+- **Look again** searches for agents installed since the panel opened.
+
+Under **Custom agents**, choose **Add agent** and enter the name, launch
+command, arguments and environment variables. Quote paths that contain spaces.
+The agent must support [protocol version 1](https://agentclientprotocol.com/protocol/v1/initialization)
+over stdio. Open its gear to change or **Remove** it.
+
+Kuery remembers the last agent you used in every project. Agent settings
+live in `settings.toml` in the
+[user config directory](configuration.md#file-locations), in plain text, so
+keep API keys there only on a computer you trust. Opening a project never
+launches an agent.
 
 ```toml
 [acp]
 command = "opencode acp"
+
+[acp.providers."Claude Code"]
+env = { ANTHROPIC_API_KEY = "…" }
+
+[[acp.custom]]
+name = "My agent"
+command = "my-agent --acp"
 ```
 
 ### Models and history
 
-Between messages, use **Model**, **Mode** or **Reasoning** above the
-conversation. Each control appears only when the agent offers that setting.
+Between messages, use the model, mode and reasoning menus below the
+message field. Each menu shows the current value. **Default model** means
+the provider does not offer a model picker for this session.
 The agent confirms changes. If it declines, the chat stays open.
 
 Replies support Markdown. Use **Copy** on a code block to copy just that
@@ -1424,9 +1455,8 @@ block. When the agent shares a task plan, Kuery shows the steps and how many
 are complete. Expand a tool call to inspect its input and output. The panel
 shows up to 8 KiB of each. Rows marked **Kuery** show calls handled locally.
 
-To continue an earlier chat, disconnect first. Enter the same agent command,
-check **Resume from history** and choose **Chat only** or **Connect with Kuery
-tools**. Choose a conversation for this project folder. **Load more** requests
+To continue an earlier chat, select the same provider and click the clock
+in the panel header. Choose **Chat only** or **With Kuery tools**. Choose a conversation for this project folder. **Load more** requests
 the next page when available. The agent must support both `session/list`
 and `session/load`. If it doesn't, start a new chat.
 
@@ -1436,9 +1466,9 @@ future calls. The agent may still remember content shared earlier.
 
 ### Tool permissions
 
-Open your SQL connections before connecting the agent. In **Permissions**,
+Open your SQL connections first. In **Chat only → Permissions…**,
 choose the connections to share and uncheck any individual tools you want
-to disable. Click **Done**, then **Connect with Kuery tools**.
+to disable. Click **Done**, then **Chat only → Connect with Kuery tools**.
 
 - Open development and staging connections start selected. Production
   connections require an explicit selection for each chat.
@@ -1461,7 +1491,7 @@ Inline suggestions are off by default. To try them, open a database query
 tab and **Agent Chat**. In **Permissions**, select the connection and enable
 **AI SQL completions for this project**. Keep `read_editor`, `list_schemas`,
 `list_tables` and `describe_table` enabled. Choose **Connect with Kuery tools**.
-You can also toggle suggestions above the conversation while connected.
+You can also toggle suggestions in the **Kuery tools** menu while connected.
 
 1. Type `SELECT * ` with a trailing space, then pause at the end of the line.
 2. After 750 ms, Kuery can ask the agent for a single line of SQL. The
@@ -1477,7 +1507,7 @@ Queries and identifiers can still contain sensitive information. Turn the
 feature off for sensitive work. The prompt excludes result rows, history
 and connection settings.
 
-The first request launches the same agent command in a separate ACP session
+The first request launches the same agent command in a separate session
 with its default model and no Kuery MCP tools. The agent runs with your
 permissions, may retain prompts and may charge for usage. Switching to
 another shared connection starts a separate session on the next request.
@@ -1491,20 +1521,34 @@ press **Ctrl+Space** for the local menu.
 
 ### Context mentions
 
-In **Connect with Kuery tools**, type `@` in the message or click **@ Context**.
-Type to filter and select a match. Enter picks an exact or unique match.
-Kuery inserts an editable snapshot into your draft. Check the values and
-remove anything sensitive before pressing Enter again to send.
+With **Kuery tools** connected, type `@` in the message or click **@**.
+Search by name, or type `@tab`, `@result` or `@table` to find a specific
+kind of context. Click a match or use **↑** and **↓** followed by **Enter**.
+Enter also picks an exact or unique match. **Esc** dismisses the menu
+and keeps the text you typed.
+
+Each pick adds a chip above your message. Click it to preview the snapshot
+the agent will receive, or click **×** to remove it. You can attach several
+items from different tabs without switching tabs or running any SQL.
+Review the values before sending. For example, attach two query results and
+ask which customers appear in both samples.
 
 | Mention | What it adds |
 | --- | --- |
 | `@orders` | The table definition. Search for `@public.orders` to narrow the matches and check the connection name. |
 | `@public` | Tables in that schema on the chosen connection. |
+| `@tab` | The full text of a chosen SQL or File SQL console, up to 32 KiB. |
+| `@result` | A sample from a completed SQL or File SQL grid, with the executed SQL when `read_editor` is enabled and it fits in 32 KiB. |
 | `@editor` | The SQL selection, current statement or fallback script. |
 | `@results` | A sample of the active result grid. |
 | `@plan` | The last database query plan in the active SQL tab. Run Explain first. |
 | `@history` | Up to five recent SQL queries from project history matching shared connection names, including failed queries. |
 | `@studio` | The fields, row count, a sample of rows and the current chart or dashboard in the active Visualize tab. |
+
+Results reflect the grid's filters. Samples include up to 100 rows and
+128 columns within a 64 KiB budget. If the result changes or its tab closes,
+remove the chip or pick the result again before sending. Picking the same
+console or result again replaces its snapshot. Disconnecting clears the chips.
 
 Table and schema suggestions come from loaded catalogs on shared connections.
 They use `describe_table` and `list_tables`. The editor and grid use
@@ -1555,7 +1599,7 @@ you answer, Kuery rejects the view and the agent has to read the tab again.
 ### Kuery tools (MCP)
 
 **Connect with Kuery tools** registers a session-specific stdio server in
-the [ACP session](https://agentclientprotocol.com/protocol/v1/session-setup).
+the [agent session](https://agentclientprotocol.com/protocol/v1/session-setup).
 The agent must support MCP servers supplied by its client. Kuery starts a
 local relay with a temporary token. There is no server to install or port
 to configure. **MCP pending** changes to **MCP** when the agent connects

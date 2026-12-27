@@ -2,7 +2,9 @@
 //! back to this window, through the MCP request queue.
 
 mod activity;
+mod composer;
 mod mentions;
+mod providers;
 mod review;
 use activity::Activity;
 pub(crate) use review::Target;
@@ -11,10 +13,11 @@ use std::path::PathBuf;
 
 use agent_client_protocol::schema::v1::{SessionInfo, StopReason};
 use futures::channel::oneshot;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
@@ -39,7 +42,8 @@ struct Conversation {
     selectors: Vec<acp::Selector>,
     legacy: Option<acp::Selector>,
     changing: bool,
-    picker: Option<usize>,
+    // Only an explicit send may submit a draft after the handshake.
+    first_message: Option<String>,
     history: Option<History>,
     replaying: bool,
     name: Option<String>,
@@ -72,6 +76,7 @@ impl Permissions {
 #[derive(Default)]
 struct Turn {
     question: String,
+    context: Vec<String>,
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
@@ -91,7 +96,11 @@ pub struct AgentPanel {
     inline_enabled: bool,
     root: PathBuf,
     workspace: WeakEntity<WorkspaceView>,
-    command: Entity<InputState>,
+    command: String,
+    /// Changes to known agents and the agents added by hand, from settings.
+    provider_config: std::collections::BTreeMap<String, settings::AgentConfig>,
+    custom_agents: Vec<settings::CustomAgent>,
+    settings: Option<providers::SettingsView>,
     /// Agents found on this computer; `None` while Kuery looks.
     agents: Option<Vec<Found>>,
     _discovery: Task<()>,
@@ -99,9 +108,10 @@ pub struct AgentPanel {
     conversation: Option<Conversation>,
     permissions: Permissions,
     attachment: Option<Task<()>>,
+    context: mentions::Attachments,
+    picker: mentions::Picker,
     review: Option<review::Review>,
     editing_permissions: bool,
-    history: bool,
     turns: Vec<Turn>,
     scroll: ScrollHandle,
     pending: Option<Pending>,
@@ -115,28 +125,16 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let command = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Or enter an ACP command and arguments")
-                .default_value(settings::agent_command())
-        });
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 9)
                 .submit_on_enter(true)
                 .placeholder("Ask about SQL…")
         });
-        cx.subscribe_in(
-            &command,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.connect(false, window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        )
-        .detach();
         cx.subscribe_in(&draft, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.picker = Default::default();
+            }
             if matches!(event, InputEvent::PressEnter { shift: false, .. })
                 && this.review.is_none()
                 && !this.complete_mention(window, cx)
@@ -147,20 +145,30 @@ impl AgentPanel {
         })
         .detach();
         let discovery = Self::discover_agents(window, cx);
+        // Tests must not depend on this user's agents.
+        let (provider_config, custom_agents) = if cfg!(test) {
+            Default::default()
+        } else {
+            settings::agent_providers()
+        };
         Self {
             inline_enabled: settings::inline_enabled(&root),
             root,
             workspace,
-            command,
+            command: settings::agent_command(),
+            provider_config,
+            custom_agents,
+            settings: None,
             agents: None,
             _discovery: discovery,
             draft,
             conversation: None,
             permissions: Permissions::default(),
             attachment: None,
+            context: Default::default(),
+            picker: Default::default(),
             review: None,
             editing_permissions: false,
-            history: false,
             turns: Vec::new(),
             scroll: ScrollHandle::new(),
             pending: None,
@@ -175,85 +183,21 @@ impl AgentPanel {
             let found = cx
                 .background_spawn(async { agent_discovery::discover() })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| this.found_agents(found, window, cx));
+            let _ = this.update(cx, |this, cx| this.found_agents(found, cx));
         })
     }
 
-    fn found_agents(&mut self, found: Vec<Found>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.command.read(cx).value().trim().is_empty()
-            && let Some(first) = found.first()
-        {
-            let command = first.command.clone();
-            self.command
-                .update(cx, |input, cx| input.set_value(command, window, cx));
-        }
+    fn found_agents(&mut self, found: Vec<Found>, cx: &mut Context<Self>) {
         self.agents = Some(found);
-        cx.notify();
-    }
-
-    fn agent_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.command.read(cx).value().trim().to_owned();
-        let secondary =
-            |text: &'static str| div().text_color(color(theme::TEXT_SECONDARY)).child(text);
-        let list = v_flex().gap_1();
-        let Some(found) = &self.agents else {
-            return list.child(secondary("Looking for installed agents…"));
-        };
-        if found.is_empty() {
-            let again = Button::new("agents-again")
-                .small()
-                .label("Look Again")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.agents = None;
-                    this._discovery = Self::discover_agents(window, cx);
-                    cx.notify();
-                }));
-            return list
-                .child(secondary(
-                    "No ACP agent found on this computer. Install one, such as Claude Code, Codex, Gemini CLI or OpenCode, then choose Look Again, or enter its command.",
-                ))
-                .child(h_flex().child(again));
+        if self.command.is_empty()
+            && let Some(first) = self
+                .available()
+                .iter()
+                .find_map(providers::Provider::launch)
+        {
+            self.command = first;
         }
-        list.children(found.iter().enumerate().map(|(i, agent)| {
-            let selected = agent.command == current;
-            let command = agent.command.clone();
-            v_flex()
-                .id(("agent-choice", i))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(color(if selected {
-                    theme::ACCENT
-                } else {
-                    theme::CONTROL_BORDER
-                }))
-                .when(selected, |row| row.bg(color(theme::ACTIVE)))
-                .cursor_pointer()
-                .hover(|row| row.bg(color(theme::HAIRLINE)))
-                .child(div().font_weight(FontWeight::MEDIUM).child(agent.name))
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(crate::assets::MONO_FAMILY)
-                        .text_color(color(theme::TEXT_SECONDARY))
-                        .child(agent.command.clone()),
-                )
-                .when(agent.downloads, |row| {
-                    row.child(
-                        div()
-                            .text_color(color(theme::TEXT_TERTIARY))
-                            .child("npx downloads the adapter the first time."),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let command = command.clone();
-                    this.command
-                        .update(cx, |input, cx| input.set_value(command, window, cx));
-                    this.error = None;
-                    cx.notify();
-                }))
-        }))
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -269,6 +213,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.editing_permissions = false;
+        self.settings = None;
         self.error = match content {
             Err(error) => Some(error),
             Ok(text) if text.len() > 128 * 1024 => {
@@ -336,23 +281,32 @@ impl AgentPanel {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if self.conversation.is_some() {
+        if self.settings.is_none() {
             self.draft.update(cx, |input, cx| input.focus(window, cx));
-        } else {
-            self.command.update(cx, |input, cx| input.focus(window, cx));
         }
     }
 
-    fn connect(&mut self, tools: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conversation.is_some() || self.editing_permissions {
+    fn busy(&self) -> bool {
+        self.pending.is_some()
+            || self.review.is_some()
+            || self
+                .conversation
+                .as_ref()
+                .is_some_and(|chat| chat.changing || chat.name.is_none())
+    }
+
+    fn connect(&mut self, tools: bool, history: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() || self.editing_permissions || self.settings.is_some() {
             return;
         }
-        let command = self.command.read(cx).value().trim().to_owned();
+        let command = self.command.clone();
         if command.is_empty() {
-            self.error =
-                Some("Choose an agent or enter the command of an installed ACP agent.".into());
+            self.error = Some("Choose a provider first.".into());
             cx.notify();
             return;
+        }
+        if self.conversation.is_some() {
+            self.disconnect();
         }
         let allowed = self
             .databases(cx)
@@ -373,17 +327,17 @@ impl AgentPanel {
             output,
             acp::Options {
                 tools,
-                history: self.history,
+                history,
                 disabled: self.permissions.disabled.clone(),
             },
         ));
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             // Cancelling the UI task must also drop the transport.
             let _worker = worker;
             while let Ok(event) = events.recv().await {
                 if this
-                    .update(cx, |this, cx| {
-                        this.receive(event);
+                    .update_in(cx, |this, window, cx| {
+                        this.receive(event, window, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -401,8 +355,8 @@ impl AgentPanel {
             selectors: Vec::new(),
             legacy: None,
             changing: false,
-            picker: None,
-            history: self.history.then(|| History {
+            first_message: None,
+            history: history.then(|| History {
                 loading: true,
                 ..Default::default()
             }),
@@ -418,6 +372,8 @@ impl AgentPanel {
 
     fn disconnect(&mut self) {
         self.attachment = None;
+        self.context = Default::default();
+        self.picker = Default::default();
         self.conversation = None;
         self.pending = None;
         self.review = None;
@@ -426,7 +382,7 @@ impl AgentPanel {
         }
     }
 
-    fn receive(&mut self, event: Event) {
+    fn receive(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.conversation.as_mut() else {
             return;
         };
@@ -444,7 +400,6 @@ impl AgentPanel {
             }
             Event::Selectors(selectors) => {
                 chat.selectors = selectors;
-                chat.picker = None;
             }
             Event::Configured(result) => {
                 chat.changing = false;
@@ -513,11 +468,14 @@ impl AgentPanel {
                     self.turns.clear();
                 }
                 chat.replaying = false;
-                self.history = false;
                 self.scroll.scroll_to_bottom();
+                if let Some(message) = chat.first_message.take()
+                    && self.draft.read(cx).value().trim() == message
+                {
+                    self.send(window, cx);
+                }
             }
             Event::Failed(message) => {
-                self.history = false;
                 self.error = Some(message);
                 self.disconnect();
             }
@@ -540,24 +498,39 @@ impl AgentPanel {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = &mut self.conversation else {
-            return;
-        };
         let text = self.draft.read(cx).value().trim().to_string();
-        if chat.name.is_none()
-            || chat.changing
+        if self.busy()
+            || self.editing_permissions
+            || self.settings.is_some()
             || self.attachment.is_some()
-            || self.pending.is_some()
-            || text.is_empty()
+            || (text.is_empty() && self.context.is_empty())
         {
             return;
         }
+        let Some(chat) = &mut self.conversation else {
+            self.connect(false, false, window, cx);
+            if let Some(chat) = &mut self.conversation {
+                chat.first_message = Some(text);
+            }
+            return;
+        };
+        let prompt = match self
+            .context
+            .prompt(&text, &self.workspace, &chat.allowed, cx)
+        {
+            Ok(prompt) => prompt,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
         let (stop, cancel) = oneshot::channel();
         let (calls, incoming) = async_channel::bounded::<mcp::Call>(4);
         if chat
             .prompts
             .try_send(Command::Prompt(Prompt {
-                text: text.clone(),
+                text: prompt,
                 cancel,
                 calls,
             }))
@@ -565,7 +538,6 @@ impl AgentPanel {
         {
             self.error = Some("Could not send the message. Reconnect the agent.".into());
         } else {
-            chat.picker = None;
             let workspace = self.workspace.clone();
             let allowed = chat.allowed.clone();
             let task = cx.spawn_in(window, async move |panel, cx| {
@@ -618,8 +590,11 @@ impl AgentPanel {
             self.error = None;
             self.turns.push(Turn {
                 question: text,
+                context: self.context.labels(),
                 ..Default::default()
             });
+            self.context = Default::default();
+            self.picker = Default::default();
             self.draft
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.scroll.scroll_to_bottom();
@@ -656,23 +631,100 @@ impl AgentPanel {
             .track_scroll(&self.scroll)
             .p_3()
             .gap_3()
+            .when(self.turns.is_empty() && self.error.is_none(), |col| {
+                let none = self.command.is_empty() && self.agents.is_some();
+                let (title, hint) = if none {
+                    (
+                        "No agent set up",
+                        "Install Claude Code or Codex, or add your own agent.",
+                    )
+                } else if self.conversation.as_ref().is_some_and(|chat| chat.tools) {
+                    ("New chat", "Type @ to add context from your project.")
+                } else {
+                    ("New chat", "Attach a query or ask a question about SQL.")
+                };
+                col.child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .px_4()
+                        .text_center()
+                        .text_color(color(theme::TEXT_TERTIARY))
+                        .child(Icon::new(IconName::Sparkles).size(px(22.)).mb_1())
+                        .child(
+                            div()
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(div().text_size(px(12.)).child(hint))
+                        .when(none, |col| {
+                            col.child(
+                                Button::new("set-up-agent")
+                                    .small()
+                                    .mt_2()
+                                    .icon(Icon::new(IconName::Settings2).size(px(13.)))
+                                    .label("Set up an agent")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(window, cx)
+                                    })),
+                            )
+                        }),
+                )
+            })
             .children(self.turns.iter().enumerate().map(|(index, turn)| {
                 v_flex()
                     .flex_shrink_0()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("You"))
-                    .child(turn.question.clone())
+                    .when(
+                        !turn.question.is_empty() || !turn.context.is_empty(),
+                        |col| {
+                            col.child(
+                                v_flex()
+                                    .gap_1()
+                                    .rounded(px(8.))
+                                    .bg(color(theme::ACTIVE))
+                                    .px_3()
+                                    .py_2()
+                                    .when(!turn.context.is_empty(), |col| {
+                                        col.child(h_flex().gap_1().flex_wrap().children(
+                                            turn.context.iter().map(|label| {
+                                                div()
+                                                    .rounded_md()
+                                                    .bg(color(theme::GROUND))
+                                                    .px_1()
+                                                    .text_size(px(12.))
+                                                    .child(label.clone())
+                                            }),
+                                        ))
+                                    })
+                                    .when(!turn.question.is_empty(), |col| {
+                                        col.child(turn.question.clone())
+                                    }),
+                            )
+                        },
+                    )
                     .child(
                         h_flex()
                             .justify_between()
                             .mt_1()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Agent"))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(color(theme::TEXT_SECONDARY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Agent"),
+                            )
                             .when(!turn.reply.is_empty(), |row| {
                                 row.child(
                                     Button::new(("copy-reply", index))
                                         .ghost()
                                         .small()
-                                        .label("Copy")
+                                        .icon(IconName::Copy)
+                                        .tooltip("Copy reply")
+                                        .accessibility_label("Copy reply")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(turn) = this.turns.get(index) {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -724,91 +776,6 @@ impl AgentPanel {
                 self.error
                     .clone()
                     .map(|error| div().text_color(color(theme::AMBER)).child(error)),
-            )
-    }
-
-    fn stop_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("stop-agent")
-            .small()
-            .label("Stop")
-            .disabled(matches!(self.pending, Some(Pending::Stopping)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(Pending::Waiting { stop, .. }) = this.pending.replace(Pending::Stopping)
-                {
-                    let _ = stop.send(());
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn composer(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let action = if self.pending.is_some() {
-            self.stop_button(cx)
-        } else {
-            Button::new("send-agent")
-                .small()
-                .primary()
-                .label("Send")
-                .disabled(
-                    !ready
-                        || self.attachment.is_some()
-                        || self.draft.read(cx).value().trim().is_empty(),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-        };
-        v_flex()
-            .flex_shrink_0()
-            .gap_2()
-            .p_3()
-            .border_t_1()
-            .border_color(color(theme::HAIRLINE))
-            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                if self.conversation.as_ref().is_some_and(|chat| chat.changing) {
-                    "Updating session settings…"
-                } else if ready {
-                    "Enter to send · Shift+Enter for a new line"
-                } else {
-                    "Connecting to agent…"
-                },
-            ))
-            .when(self.attachment.is_some(), |column| {
-                column.child("Preparing context…")
-            })
-            .when_some(self.mention_menu(cx), |column, menu| column.child(menu))
-            .child(Textarea::new(&self.draft).aria_label("Message to agent"))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        Button::new("attach-sql")
-                            .small()
-                            .label("Attach SQL")
-                            .tooltip("Add the selection or current statement to your draft")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.attach_sql(window, cx)),
-                            ),
-                    )
-                    .when(
-                        self.conversation.as_ref().is_some_and(|chat| chat.tools),
-                        |row| {
-                            row.child(
-                                Button::new("mention")
-                                    .small()
-                                    .label("@ Context")
-                                    .disabled(!ready || self.attachment.is_some())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.draft.update(cx, |draft, cx| {
-                                            let prefix =
-                                                if draft.cursor() == 0 { "@" } else { " @" };
-                                            draft.replace(prefix, window, cx);
-                                            draft.focus(window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    )
-                    .child(action),
             )
     }
 
@@ -870,20 +837,24 @@ impl AgentPanel {
             .checked(self.inline_enabled && available)
             .disabled(!available)
             .on_click(cx.listener(|this, on: &bool, _, cx| {
-                match settings::set_inline_enabled(&this.root, *on) {
-                    Ok(()) => {
-                        this.inline_enabled = *on;
-                        this.error = None;
-                        if !*on && let Some(chat) = &mut this.conversation {
-                            chat.inline = None;
-                        }
-                    }
-                    Err(err) => {
-                        this.error = Some(format!("Could not save AI completion preference: {err}"))
-                    }
-                }
-                cx.notify();
+                this.set_inline(*on, cx);
             }))
+    }
+
+    fn set_inline(&mut self, on: bool, cx: &mut Context<Self>) {
+        match settings::set_inline_enabled(&self.root, on) {
+            Ok(()) => {
+                self.inline_enabled = on;
+                self.error = None;
+                if !on && let Some(chat) = &mut self.conversation {
+                    chat.inline = None;
+                }
+            }
+            Err(err) => {
+                self.error = Some(format!("Could not save AI completion preference: {err}"))
+            }
+        }
+        cx.notify();
     }
 
     fn permission_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1007,205 +978,10 @@ impl AgentPanel {
             .when(history.loading, |list| list.child("Loading conversations…"))
             .when(history.more && !history.loading, |list| list.child(more))
     }
-
-    fn session_settings(&self, chat: &Conversation, cx: &mut Context<Self>) -> impl IntoElement {
-        let legacy = chat
-            .legacy
-            .iter()
-            .filter(|_| !chat.selectors.iter().any(|s| s.label == "Mode"));
-        let settings: Vec<_> = chat.selectors.iter().chain(legacy).collect();
-        let controls = settings.iter().enumerate().map(|(i, select)| {
-            let current = select
-                .choices
-                .iter()
-                .find(|(value, _)| *value == select.current)
-                .map(|(_, name)| name.clone())
-                .unwrap_or_else(|| select.current.0.to_string());
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(color(theme::TEXT_SECONDARY))
-                        .child(select.label),
-                )
-                .child(
-                    h_flex()
-                        .id(("setting", i))
-                        .cursor_pointer()
-                        .gap_1()
-                        .rounded_md()
-                        .bg(color(theme::CONTROL))
-                        .p_1()
-                        .hover(|row| row.bg(color(theme::ACTIVE)))
-                        .child(div().flex_1().min_w_0().truncate().child(current))
-                        .child(if chat.picker == Some(i) { "▴" } else { "▾" })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(chat) = &mut this.conversation
-                                && this.pending.is_none()
-                                && !chat.changing
-                            {
-                                chat.picker = (chat.picker != Some(i)).then_some(i);
-                                cx.notify();
-                            }
-                        })),
-                )
-        });
-        let active = chat.picker.and_then(|index| settings.get(index));
-        v_flex()
-            .px_3()
-            .py_1()
-            .gap_1()
-            .flex_shrink_0()
-            .when(!settings.is_empty(), |col| {
-                col.child(h_flex().gap_2().children(controls))
-            })
-            .when_some(active, |column, select| {
-                let choices = select
-                    .choices
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (value, label))| {
-                        let config = select.config.clone();
-                        let value = value.clone();
-                        div()
-                            .id(("setting-value", i))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .truncate()
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(|row| row.bg(color(theme::HAIRLINE)))
-                            .when(value == select.current, |row| {
-                                row.font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .child(label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(chat) = &mut this.conversation else {
-                                    return;
-                                };
-                                if this.pending.is_some() || chat.changing {
-                                    return;
-                                }
-                                chat.picker = None;
-                                chat.changing = chat
-                                    .prompts
-                                    .try_send(Command::Configure(config.clone(), value.clone()))
-                                    .is_ok();
-                                this.error = (!chat.changing).then(|| {
-                                    "Could not change settings. Reconnect the agent.".into()
-                                });
-                                cx.notify();
-                            }))
-                    });
-                column.child(
-                    v_flex()
-                        .id("agent-choices")
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .children(choices),
-                )
-            })
-    }
-
-    fn setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let resume = Checkbox::new("agent-resume")
-            .label("Resume from history")
-            .checked(self.history)
-            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                this.history = *checked;
-                cx.notify();
-            }));
-        let permissions = Button::new("agent-permissions")
-            .small()
-            .ghost()
-            .label("Permissions")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.editing_permissions = true;
-                cx.notify();
-            }));
-        v_flex()
-            .p_3()
-            .gap_2()
-            .flex_shrink_0()
-            .child("Run a trusted ACP agent")
-            .child(self.agent_choices(cx))
-            .when(!self.draft.read(cx).value().is_empty(), |col| col.child("Draft ready. Connect to review it before sending."))
-            .when(self.attachment.is_some(), |col| col.child("Preparing context…"))
-            .child(Input::new(&self.command).aria_label("ACP command"))
-            .child(
-                div()
-                    .text_color(color(theme::TEXT_SECONDARY))
-                    .child("The agent runs with your permissions and receives the project path. Kuery tools can read selected databases, SQL and results. Production is off by default."),
-            )
-            .child(h_flex().justify_between().child(resume).child(permissions))
-            .child(
-                h_flex().gap_2().child(Button::new("connect-agent")
-                    .primary()
-                    .small()
-                    .label("Connect with Kuery tools")
-                    .on_click(cx.listener(|this, _, window, cx| this.connect(true, window, cx))))
-                    .child(Button::new("chat-only").small().label("Chat only")
-                        .on_click(cx.listener(|this, _, window, cx| this.connect(false, window, cx)))),
-            )
-    }
 }
 
 impl Render for AgentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .conversation
-            .as_ref()
-            .and_then(|chat| chat.name.as_deref());
-        let connected = self.conversation.is_some();
-        let header = h_flex()
-            .h(px(38.))
-            .flex_shrink_0()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(color(theme::HAIRLINE))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.unwrap_or("Agent Chat (ACP)").to_owned()),
-            )
-            .when_some(
-                self.conversation
-                    .as_ref()
-                    .filter(|chat| chat.tools && chat.history.is_none()),
-                |row, chat| {
-                    row.child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                        if chat.mcp_connected {
-                            "MCP"
-                        } else {
-                            "MCP pending"
-                        },
-                    ))
-                },
-            )
-            .when(self.review.is_some() && self.pending.is_some(), |row| {
-                row.child(self.stop_button(cx))
-            })
-            .when(connected, |row| {
-                row.child(
-                    Button::new("disconnect-agent")
-                        .ghost()
-                        .small()
-                        .label("Disconnect")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.disconnect();
-                            this.error = None;
-                            this.focus(window, cx);
-                            cx.notify();
-                        })),
-                )
-            });
         v_flex()
             .h_full()
             .w(px(380.))
@@ -1214,7 +990,7 @@ impl Render for AgentPanel {
             .border_l_1()
             .border_color(color(theme::HAIRLINE))
             .bg(color(theme::SIDEBAR))
-            .child(header)
+            .child(self.header(cx))
             .map(|column| {
                 if let Some(review) = &self.review {
                     return column.child(self.review_view(review, cx));
@@ -1222,39 +998,17 @@ impl Render for AgentPanel {
                 if self.editing_permissions {
                     return column.child(self.permission_list(cx));
                 }
-                let Some(chat) = &self.conversation else {
-                    return column.child(self.setup(cx)).child(self.transcript(cx));
-                };
-                if let Some(history) = &chat.history {
+                if let Some(view) = &self.settings {
+                    return column.child(self.settings_view(view, cx));
+                }
+                if let Some(history) = self
+                    .conversation
+                    .as_ref()
+                    .and_then(|chat| chat.history.as_ref())
+                {
                     return column.child(self.session_list(history, cx));
                 }
-                column
-                    .when(name.is_some(), |column| {
-                        column.child(self.session_settings(chat, cx)).when(
-                            chat.tools && self.inline_permissions(),
-                            |col| {
-                                let hint = if self.inline_enabled {
-                                    "Tab accepts · Esc dismisses"
-                                } else {
-                                    "Sends SQL and schema context as you type."
-                                };
-                                col.child(
-                                    v_flex()
-                                        .px_3()
-                                        .py_1()
-                                        .gap_1()
-                                        .child(self.inline_switch(cx))
-                                        .child(
-                                            div()
-                                                .text_color(color(theme::TEXT_SECONDARY))
-                                                .child(hint),
-                                        ),
-                                )
-                            },
-                        )
-                    })
-                    .child(self.transcript(cx))
-                    .child(self.composer(name.is_some() && !chat.changing, cx))
+                column.child(self.transcript(cx)).child(self.composer(cx))
             })
     }
 }
@@ -1267,32 +1021,27 @@ pub(crate) fn check_draft(
 ) {
     // Found agents prefill an empty command and never replace a typed one.
     cx.run_until_parked();
-    cx.update_window(window, |_, window, cx| {
+    cx.update_window(window, |_, _, cx| {
         panel.update(cx, |panel, cx| {
             assert_eq!(panel.agents, Some(Vec::new()));
             let found = vec![
                 Found {
                     name: "OpenCode",
                     command: "opencode acp".into(),
-                    downloads: false,
                 },
                 Found {
                     name: "Codex",
                     command: "codex-acp".into(),
-                    downloads: false,
                 },
             ];
-            let value = |panel: &AgentPanel, cx: &App| panel.command.read(cx).value().to_string();
-            panel
-                .command
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            panel.found_agents(found.clone(), window, cx);
-            assert_eq!(value(panel, cx), "opencode acp");
-            panel
-                .command
-                .update(cx, |input, cx| input.set_value("codex-acp", window, cx));
-            panel.found_agents(found, window, cx);
-            assert_eq!(value(panel, cx), "codex-acp");
+            panel.command.clear();
+            panel.found_agents(found.clone(), cx);
+            assert_eq!(panel.command, "codex-acp", "the first known agent found");
+            panel.command = "opencode acp".into();
+            panel.found_agents(found, cx);
+            assert_eq!(panel.command, "opencode acp");
+            let names: Vec<_> = panel.available().into_iter().map(|p| p.name).collect();
+            assert_eq!(names, ["Codex", "OpenCode"]);
         })
     })
     .unwrap();
@@ -1312,26 +1061,12 @@ pub(crate) fn check_draft(
             assert!(!panel.permissions.allows(&db));
             panel.permissions.overrides.push((db.session_key(), true));
             assert!(panel.permissions.allows(&db));
-            panel.conversation = Some(Conversation {
-                command: String::new(),
-                inline: None,
-                _task: Task::ready(()),
-                prompts,
-                allowed: vec![panel.databases(cx)[0].session_key()],
-                selectors: Vec::new(),
-                legacy: None,
-                changing: false,
-                picker: None,
-                history: None,
-                replaying: true,
-                name: None,
-                tools: true,
-                mcp_connected: true,
-            });
-            panel.receive(Event::UserText("Which ".into()));
-            panel.receive(Event::UserText("rows?".into()));
-            panel.receive(Event::Text("Two.".into()));
-            panel.receive(Event::Ready("test".into()));
+            panel.mock_tools(&db, prompts);
+            panel.conversation.as_mut().unwrap().replaying = true;
+            panel.receive(Event::UserText("Which ".into()), window, cx);
+            panel.receive(Event::UserText("rows?".into()), window, cx);
+            panel.receive(Event::Text("Two.".into()), window, cx);
+            panel.receive(Event::Ready("test".into()), window, cx);
             assert_eq!(panel.turns[0].question, "Which rows?");
             assert_eq!(panel.turns[0].reply, "Two.");
             panel.turns.clear();
@@ -1346,8 +1081,38 @@ pub(crate) fn check_draft(
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         panel.update(cx, |panel, cx| {
-            assert!(panel.draft.read(cx).value().contains("select 2;"));
+            assert!(panel.draft.read(cx).value().is_empty());
+            assert_eq!(panel.context.labels(), ["@editor"]);
+            panel.toggle_preview(0, window, cx);
             assert!(requests.is_empty());
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.remove_chip(0, window, cx);
+            assert!(panel.context.is_empty());
+        });
+    })
+    .unwrap();
+    let label = panel.read_with(cx, |panel, cx| {
+        let ws = panel.workspace.upgrade().unwrap();
+        let target = ws.read(cx).agent_target(cx).unwrap();
+        format!("SQL · {}", target.title)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "@ t a b escape");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.draft.read(cx).value().as_ref(), "@tab");
+        assert!(panel.context.is_empty());
+    });
+    cx.simulate_keystrokes(window, "backspace backspace backspace down enter");
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            assert!(requests.is_empty());
+            assert_eq!(panel.context.labels(), [label.as_str()]);
+            assert!(panel.draft.read(cx).value().is_empty());
             panel
                 .draft
                 .update(cx, |draft, cx| draft.set_value("Explain", window, cx));
@@ -1362,7 +1127,19 @@ pub(crate) fn check_draft(
     let Command::Prompt(prompt) = requests.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(prompt.text, "Explain\n\nSQLite\n```sql\nselect 2;\n\n```");
+    assert!(
+        prompt
+            .text
+            .starts_with("Explain\n\nSQLite\n```sql\nselect 2;\n\n```")
+    );
+    assert!(prompt.text.contains(&label));
+    assert!(prompt.text.contains(r#""sql": "select 2;\n""#));
+    assert!(!prompt.text.contains("@editor"));
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.context.is_empty());
+        assert_eq!(panel.turns[0].context, [label.as_str()]);
+        assert!(!panel.turns[0].question.contains("json"));
+    });
     let (reply, mut response) = oneshot::channel();
     prompt
         .calls
@@ -1375,25 +1152,49 @@ pub(crate) fn check_draft(
     cx.run_until_parked();
     let answer = response.try_recv().unwrap().unwrap().unwrap();
     assert_eq!(answer["sql"], "select 2;\n");
-    cx.update(|cx| {
+    cx.update_window(window, |_, window, cx| {
         panel.update(cx, |panel, cx| {
             assert_eq!(panel.turns[0].tools[0].title, "Kuery · read_editor");
             assert_eq!(panel.turns[0].tools[0].status, "Done");
             assert!(panel.draft.read(cx).value().is_empty());
-            panel.receive(Event::Text("One ".into()));
-            panel.receive(Event::Text("row.".into()));
-            panel.receive(Event::Finished(StopReason::EndTurn));
+            panel.receive(Event::Text("One ".into()), window, cx);
+            panel.receive(Event::Text("row.".into()), window, cx);
+            panel.receive(Event::Finished(StopReason::EndTurn), window, cx);
             assert_eq!(panel.turns[0].reply, "One row.");
             panel.turns[0].reply.push_str("\n\n```sql\nSELECT 2;\n```");
             assert!(panel.pending.is_none());
             cx.notify();
         })
-    });
+    })
+    .unwrap();
     cx.run_until_parked();
 }
 
 #[cfg(test)]
 impl AgentPanel {
+    pub(crate) fn mock_tools(&mut self, db: &Db, prompts: async_channel::Sender<Command>) {
+        self.conversation = Some(Conversation {
+            command: String::new(),
+            inline: None,
+            _task: Task::ready(()),
+            prompts,
+            allowed: vec![db.session_key()],
+            selectors: Vec::new(),
+            legacy: None,
+            changing: false,
+            first_message: None,
+            history: None,
+            replaying: false,
+            name: Some("test".into()),
+            tools: true,
+            mcp_connected: true,
+        });
+    }
+
+    pub(crate) fn context_count(&self) -> usize {
+        self.context.labels().len()
+    }
+
     pub(crate) fn mock_inline(
         &mut self,
         db: &Db,

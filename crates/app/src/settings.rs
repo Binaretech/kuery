@@ -7,11 +7,20 @@
 //!
 //! [updates]
 //! check_automatically = true
+//!
+//! [acp.providers."Claude Code"]
+//! env = { ANTHROPIC_API_KEY = "…" }
+//!
+//! [[acp.custom]]
+//! name = "My agent"
+//! command = "my-agent --acp"
 //! ```
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 /// The sidebar's width when nothing else was chosen, in pixels.
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
@@ -35,6 +44,35 @@ struct Acp {
     inline_completion: std::collections::BTreeMap<String, bool>,
     #[serde(default)]
     command: String,
+    #[serde(default)]
+    providers: BTreeMap<String, AgentConfig>,
+    #[serde(default)]
+    custom: Vec<CustomAgent>,
+}
+
+/// How to start a known agent, when the user changed what Kuery found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct AgentConfig {
+    /// The program and its arguments; empty keeps the one Kuery found.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl AgentConfig {
+    pub fn is_empty(&self) -> bool {
+        self.command.is_empty() && self.env.is_empty()
+    }
+}
+
+/// An ACP agent the user added by hand.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CustomAgent {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -97,6 +135,30 @@ pub fn agent_command() -> String {
 /// Remembers the agent the user last connected, to prefill next time.
 pub fn set_agent_command(command: &str) -> std::io::Result<()> {
     set_in(&path(), "acp", "command", command.into())
+}
+
+/// Changes to known agents, by name, and the agents added by hand.
+pub fn agent_providers() -> (BTreeMap<String, AgentConfig>, Vec<CustomAgent>) {
+    let acp = read(&path()).acp;
+    (acp.providers, acp.custom)
+}
+
+pub fn set_agent_providers(
+    providers: &BTreeMap<String, AgentConfig>,
+    custom: &[CustomAgent],
+) -> std::io::Result<()> {
+    set_providers_in(&path(), providers, custom)
+}
+
+fn set_providers_in(
+    file: &Path,
+    providers: &BTreeMap<String, AgentConfig>,
+    custom: &[CustomAgent],
+) -> std::io::Result<()> {
+    let providers = toml::Value::try_from(providers).map_err(std::io::Error::other)?;
+    set_in(file, "acp", "providers", providers)?;
+    let custom = toml::Value::try_from(custom).map_err(std::io::Error::other)?;
+    set_in(file, "acp", "custom", custom)
 }
 
 // Opt-in belongs to this user, not to a project file a collaborator can edit.
@@ -203,6 +265,33 @@ mod tests {
         set_in(&file, "acp", "command", "opencode acp".into()).unwrap();
         set_sidebar_width_in(&file, 312.).unwrap();
         assert_eq!(read(&file).acp.command, "opencode acp");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn agent_providers_round_trip_and_keep_the_command() {
+        let file = temp_file("providers");
+        set_in(&file, "acp", "command", "codex-acp".into()).unwrap();
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "Claude Code".to_owned(),
+            AgentConfig {
+                command: String::new(),
+                env: [("ANTHROPIC_API_KEY".to_owned(), "secret".to_owned())].into(),
+            },
+        );
+        let custom = vec![CustomAgent {
+            name: "Local".into(),
+            command: "/opt/agent --acp".into(),
+            env: BTreeMap::new(),
+        }];
+        set_providers_in(&file, &providers, &custom).unwrap();
+        let acp = read(&file).acp;
+        assert_eq!(acp.command, "codex-acp");
+        assert_eq!(acp.providers, providers);
+        assert_eq!(acp.custom, custom);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("command = \"\""), "{text}");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

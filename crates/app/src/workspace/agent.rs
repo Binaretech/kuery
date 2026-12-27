@@ -8,7 +8,7 @@ use crate::connection::SessionKey;
 use crate::history::HistoryEntry;
 use crate::mcp::{Answer, Operation};
 use crate::write_mode::{self, Review};
-use gpui_kit::{AppContext as _, Context, PromptLevel, Task, Window};
+use gpui_kit::{App, AppContext as _, Context, EntityId, PromptLevel, SharedString, Task, Window};
 use kuery_core::catalog::TableRef;
 use kuery_core::result_set::ResultSet;
 use kuery_core::session::{Access, Event, QueryError, RunOptions};
@@ -20,7 +20,111 @@ const MAX_ROWS: usize = 100;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_SQL: usize = 32 * 1024;
 
+impl Tab {
+    fn agent_grid<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> Option<(&'a crate::results::ResultsDelegate, &'a str)> {
+        match self {
+            Tab::Query(tab) => tab.read(cx).agent_grid(cx),
+            Tab::FileQuery(tab) => tab.read(cx).agent_grid(cx),
+            _ => None,
+        }
+    }
+}
+
+/// Local picker only. Listing tabs never copies SQL or materializes result rows.
+pub(crate) struct MentionTab<'a> {
+    tab: &'a Tab,
+    pub id: EntityId,
+    pub title: SharedString,
+    pub connection: SharedString,
+    pub active: bool,
+    dialect: &'static str,
+}
+
+impl MentionTab<'_> {
+    pub fn result(&self, cx: &App) -> Option<(u64, usize)> {
+        let (grid, _) = self.tab.agent_grid(cx)?;
+        Some((grid.generation(), grid.shown().rows()))
+    }
+
+    pub fn snapshot(
+        &self,
+        generation: Option<u64>,
+        read_editor: bool,
+        cx: &App,
+    ) -> Result<Task<Answer>, String> {
+        let mut data = json!({"tab": self.title.as_str(), "connection": self.connection.as_str(), "dialect": self.dialect});
+        if let Some(generation) = generation {
+            let (grid, sql) = self
+                .tab
+                .agent_grid(cx)
+                .filter(|(grid, _)| grid.generation() == generation)
+                .ok_or("Results changed. Select the result again.")?;
+            let set = grid.shown().clone();
+            data["visible_rows"] = json!(set.rows());
+            if read_editor && sql.len() <= MAX_SQL {
+                data["executed_sql"] = json!(sql);
+            }
+            return Ok(cx.background_spawn(async move {
+                data["sample"] = sample(&set)?;
+                Ok(data)
+            }));
+        }
+        if !read_editor {
+            return Err("Reading SQL is disabled.".into());
+        }
+        let sql = match self.tab {
+            Tab::Query(tab) => tab.read(cx).text(cx),
+            Tab::FileQuery(tab) => tab.read(cx).text(cx),
+            _ => return Err("Choose an SQL tab.".into()),
+        };
+        if sql.trim().is_empty() || sql.len() > MAX_SQL {
+            return Err(
+                "Choose a nonempty SQL tab up to 32 KiB or use @editor for a selection.".into(),
+            );
+        }
+        data["sql"] = sql.into();
+        Ok(Task::ready(Ok(data)))
+    }
+}
+
 impl WorkspaceView {
+    pub(crate) fn mention_tabs<'a>(
+        &'a self,
+        allowed: &'a [SessionKey],
+        cx: &'a App,
+    ) -> impl Iterator<Item = MentionTab<'a>> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, tab)| {
+                let (title, connection, dialect) = match tab {
+                    Tab::Query(query) => {
+                        let query = query.read(cx);
+                        let db = query.db();
+                        if !allowed.iter().any(|key| key.matches(db)) {
+                            return None;
+                        }
+                        (query.title(), db.name.clone(), db.session.dialect().name)
+                    }
+                    Tab::FileQuery(query) => {
+                        (query.read(cx).title(), "Local files".into(), "Polars SQL")
+                    }
+                    _ => return None,
+                };
+                Some(MentionTab {
+                    tab,
+                    id: tab.id(),
+                    title,
+                    connection,
+                    dialect,
+                    active: index == self.active,
+                })
+            })
+    }
+
     pub(crate) fn agent_target(&self, cx: &gpui_kit::App) -> Option<crate::agent_panel::Target> {
         match self.tabs.get(self.active)? {
             Tab::Query(tab) => Some(tab.read(cx).agent_target(cx)),
@@ -155,12 +259,12 @@ impl WorkspaceView {
                 json!({"status":"awaiting user review","applied":false,"executed":false})
             }
             ReadResults {} => {
-                let set = match self.tabs.get(self.active) {
-                    Some(Tab::Query(tab)) => tab.read(cx).agent_results(cx),
-                    Some(Tab::FileQuery(tab)) => tab.read(cx).agent_results(cx),
-                    _ => None,
-                }
-                .ok_or("No completed SQL result in the active tab.")?;
+                let (grid, _) = self
+                    .tabs
+                    .get(self.active)
+                    .and_then(|tab| tab.agent_grid(cx))
+                    .ok_or("No completed SQL result in the active tab.")?;
+                let set = grid.shown().clone();
                 return Ok(cx.background_spawn(async move { sample(&set) }));
             }
             ListSchemas { connection } => {

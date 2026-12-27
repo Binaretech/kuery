@@ -1947,19 +1947,45 @@ impl WorkspaceView {
                                 }))
                             }),
                         )
+                        .child(div().w(px(1.)).h(px(16.)).mx_1().bg(color(theme::HAIRLINE)))
                         .child(
-                            chrome::icon_button(
-                                "title-toggle-agent",
-                                IconName::PanelRight,
-                                "Toggle Agent Chat (ACP)",
-                                true,
-                            )
-                            .when(self.agent_visible, |b| b.bg(color(theme::ACTIVE)))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
+                            // Labelled, so the agent is easy to find, unlike the plain panel toggles.
+                            h_flex()
+                                .id("title-toggle-agent")
+                                .h(px(26.))
+                                .px_2()
+                                .gap(px(6.))
+                                .flex_shrink_0()
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(color(if self.agent_visible {
+                                    theme::ACTIVE_STRONG
+                                } else {
+                                    theme::HAIRLINE
+                                }))
+                                .when(self.agent_visible, |b| b.bg(color(theme::ACTIVE)))
+                                .text_size(px(12.))
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .hover(|s| {
+                                    s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT))
+                                })
+                                .child(
+                                    Icon::new(gpui_kit::assets::IconName::Sparkles)
+                                        .size(px(14.))
+                                        .text_color(color(theme::ACCENT)),
+                                )
+                                .child("Agent")
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(if mac {
+                                        "Toggle Agent Chat  ⇧⌘A"
+                                    } else {
+                                        "Toggle Agent Chat  Ctrl+Shift+A"
+                                    })
+                                    .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_agent_chat(&ToggleAgentChat, window, cx);
-                                },
-                            )),
+                                })),
                         ),
                 ),
         )
@@ -2934,6 +2960,136 @@ mod tests {
             assert_eq!(workspace.read(cx).agent.as_ref(), Some(&panel));
             assert_eq!(query.read(cx).text(cx), "select 2;\n");
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn agent_mentions_mix_tables_consoles_and_inactive_results(cx: &mut TestAppContext) {
+        use crate::acp::Command;
+        use crate::query_tab::RunQuery;
+        use kuery_core::session::{RunOptions, collect};
+
+        let dir = temp_dir("mentions");
+        let (window, workspace, query) = open_edited_query(cx, &dir, dir.join("sales.sql"));
+        let db = query.read_with(cx, |tab, _| tab.db().clone());
+        collect(db.session.run_autocommit(
+            "create table items (sku text)".into(),
+            RunOptions::default(),
+        ))
+        .await
+        .unwrap();
+        let explorer = workspace.read_with(cx, |view, _| view.explorer.clone());
+        explorer.update(cx, |tree, cx| {
+            tree.add_test_database(db.clone());
+            tree.load_test_catalog(cx);
+        });
+        cx.condition(&explorer, |tree, _| tree.open_tables().next().is_some())
+            .await;
+
+        cx.update_window(window, |_, window, cx| {
+            query.update(cx, |tab, cx| tab.focus_editor(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(window, RunQuery);
+        cx.condition(&query, |tab, cx| tab.agent_grid(cx).is_some())
+            .await;
+        let generation = query.read_with(cx, |tab, cx| tab.agent_grid(cx).unwrap().0.generation());
+        let without_sql = workspace
+            .read_with(cx, |ws, cx| {
+                let allowed = [db.session_key()];
+                let tab = ws.mention_tabs(&allowed, cx).next().unwrap();
+                assert!(tab.snapshot(None, false, cx).is_err());
+                tab.snapshot(Some(generation), false, cx).unwrap()
+            })
+            .await
+            .unwrap();
+        assert!(without_sql.get("executed_sql").is_none());
+        assert_eq!(without_sql["sample"]["rows"][0][0], "2");
+        let (prompts, requests) = async_channel::bounded(1);
+        let panel = cx
+            .update_window(window, |_, window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.open_query(
+                        db.clone(),
+                        Some("Other console".into()),
+                        Some("select 99;".into()),
+                        None,
+                        window,
+                        cx,
+                    );
+                    assert_eq!(ws.mention_tabs(&[], cx).count(), 0);
+                    let panel = ws.show_agent(window, cx);
+                    panel.update(cx, |panel, cx| {
+                        panel.mock_tools(&db, prompts);
+                        panel.focus(window, cx);
+                        cx.notify();
+                    });
+                    panel
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        for (i, keys) in [
+            "@ i t e m s enter",
+            "@ s a l e s down enter",
+            "@ r e s u l t down enter",
+        ]
+        .iter()
+        .enumerate()
+        {
+            cx.simulate_keystrokes(window, keys);
+            cx.condition(&panel, |panel, _| panel.context_count() == i + 1)
+                .await;
+            assert!(requests.is_empty());
+        }
+        workspace.read_with(cx, |ws, cx| {
+            assert_eq!(ws.agent_sql(cx).unwrap().1, "select 99;")
+        });
+        // A rerun invalidates the previous sample even if the row count is unchanged.
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.activate(0, window, cx));
+            let editor = workspace
+                .read(cx)
+                .agent_target(cx)
+                .unwrap()
+                .editor
+                .upgrade()
+                .unwrap();
+            editor.update(cx, |editor, cx| editor.set_value("select 42;", window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(window, RunQuery);
+        cx.condition(&query, |tab, cx| {
+            tab.agent_grid(cx)
+                .is_some_and(|(grid, _)| grid.generation() != generation)
+        })
+        .await;
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.activate(1, window, cx));
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window, "enter");
+        assert!(requests.is_empty());
+        cx.simulate_keystrokes(window, "@ r e s u l t down enter");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.context_count()), 3);
+        cx.simulate_keystrokes(window, "c o m p a r e enter");
+        let Command::Prompt(prompt) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(prompt.text.starts_with("compare"));
+        assert!(prompt.text.contains("@items (local · main)"));
+        assert!(prompt.text.contains("sku"));
+        assert!(prompt.text.contains("SQL · sales"));
+        assert!(prompt.text.contains("Results · sales"));
+        assert!(prompt.text.contains("executed_sql"));
+        assert!(prompt.text.contains("visible_rows"));
+        assert!(prompt.text.contains("select 2;"));
+        assert!(prompt.text.contains("select 42;"));
+        assert!(!prompt.text.contains("select 99"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

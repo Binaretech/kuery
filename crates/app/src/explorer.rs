@@ -2194,6 +2194,10 @@ mod tests {
     use crate::project::Project;
 
     impl Explorer {
+        pub(crate) fn load_test_catalog(&mut self, cx: &mut Context<Self>) {
+            self.load_catalog(0, cx);
+        }
+
         pub(crate) fn add_test_database(&mut self, db: Db) {
             self.connections.push(ConnectionNode {
                 spec: spec(&db.name, "sqlite", 0),
