@@ -42,4 +42,4 @@ If the editor cannot find `orders`, check the table name above the editor. Kuery
 
 - [Query multiple files](guide.md#sql-over-open-files) to combine CSV, JSON and Parquet data.
 - [Connect to a database](../README.md#connect-to-a-database) to browse tables and run SQL.
-- [Set up agent chat](guide.md#agent-chat-acp) to ask an external agent about your SQL.
+- [Set up agent chat](guide.md#agent-chat) to ask an external agent about your SQL.

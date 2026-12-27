@@ -92,7 +92,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Command Palette…", OpenCommandPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
-            MenuItem::action("Toggle Agent Chat (ACP)", ToggleAgentChat),
+            MenuItem::action("Toggle Agent Chat", ToggleAgentChat),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

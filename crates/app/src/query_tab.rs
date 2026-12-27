@@ -688,9 +688,10 @@ impl QueryTab {
         self.execute_reporting(sql, writes, None, cx);
     }
 
-    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
-        matches!(self.run, RunState::Done { .. })
-            .then(|| self.table.read(cx).delegate().shown().clone())
+    pub(crate) fn agent_grid<'a>(&'a self, cx: &'a App) -> Option<(&'a ResultsDelegate, &'a str)> {
+        let grid = self.table.read(cx).delegate();
+        (matches!(self.run, RunState::Done { .. }) && !grid.shown().columns().is_empty())
+            .then_some((grid, &self.last_sql))
     }
 
     /// Only for a fresh tab after explicit confirmation in the project window.

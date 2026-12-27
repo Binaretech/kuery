@@ -9,7 +9,7 @@ export const screenshots = {
   'write-review.png': 'Write review flagging an UPDATE without a WHERE clause as risky.',
   'redis-console.png': 'Redis console showing product name, price, category and stock returned by HGETALL.',
   'agent-chat.png':
-    'Agent Chat with the OpenCode ACP command and the choice to connect with Kuery tools or chat only.',
+    'Agent Chat with the OpenCode command and the choice to connect with Kuery tools or chat only.',
   'visualize-chart.png':
     'Visualize Chart page with revenue summed by region and coloured by status in orders.csv.',
   'visualize-dashboard.png':

@@ -24,7 +24,7 @@ These are all the keys Kuery reads from `settings.toml`. You can omit any sectio
 | --- | --- | --- |
 | `sidebar.width` | `256.0` | Width in pixels. Kuery limits it to 200–480 and saves the new width when you drag the divider. |
 | `updates.check_automatically` | `true` | Check for updates 10 seconds after launch and every 6 hours when the updater is available. |
-| `acp.command` | `""` | Command line to prefill in [Agent chat](guide.md#agent-chat-acp). An empty string leaves the field blank. |
+| `acp.command` | `""` | Command line to prefill in [Agent chat](guide.md#agent-chat). An empty string leaves the field blank. |
 | `acp.inline_completion` | `{}` | Map of project folder paths to booleans. **AI SQL completions for this project** saves the current project's choice here. An absent path means off. |
 
 For example, to widen the sidebar, check for updates manually and prefill an installed agent command, save the following in `settings.toml`.
@@ -44,7 +44,7 @@ After editing the file, restart Kuery to apply all three preferences. If Kuery c
 
 **Toggle Automatic Update Checks** changes the saved preference. **Check for Updates…** still works with automatic checks off on supported release builds.
 
-Kuery reads the agent command only from your user settings. Opening a project never starts the agent. Choose connections and tools in **Permissions** before selecting **Connect with Kuery tools**. Production access lasts for one chat. Model selection and history depend on the agent. Kuery manages the port and token automatically.
+Kuery reads the agent command only from your user settings. Opening a project never starts the agent. Choose connections and tools in **Chat only → Permissions…** below the message field before selecting **Connect with Kuery tools**. Production access lasts for one chat. Model selection and history depend on the agent. Kuery manages the port and token automatically.
 
 To enable [AI SQL completions](guide.md#ai-sql-completions) for one project, use the checkbox in **Agent Chat** or add its absolute folder path to your user settings. This preference only applies to shared connections while connected with Kuery tools. It allows automatic requests containing SQL and schema context.
 

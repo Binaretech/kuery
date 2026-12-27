@@ -178,6 +178,7 @@ pub struct FileQueryTab {
     status: String,
     error: Option<String>,
     running: bool,
+    last_sql: String,
     generation: u64,
     task: Option<Task<()>>,
     focus: FocusHandle,
@@ -217,6 +218,7 @@ impl FileQueryTab {
             status: "Ready · full file inputs · read only".into(),
             error: None,
             running: false,
+            last_sql: String::new(),
             generation: 0,
             task: None,
             focus: cx.focus_handle(),
@@ -246,14 +248,17 @@ impl FileQueryTab {
     pub fn status(&self) -> &str {
         &self.status
     }
-    pub(crate) fn agent_results(&self, cx: &App) -> Option<ResultSet> {
-        (!self.running
-            && self.error.is_none()
-            && !self.table.read(cx).delegate().shown().columns().is_empty())
-        .then(|| self.table.read(cx).delegate().shown().clone())
+    pub(crate) fn agent_grid<'a>(&'a self, cx: &'a App) -> Option<(&'a ResultsDelegate, &'a str)> {
+        let grid = self.table.read(cx).delegate();
+        (!self.running && self.error.is_none() && !grid.shown().columns().is_empty())
+            .then_some((grid, &self.last_sql))
+    }
+
+    pub(crate) fn text(&self, cx: &App) -> String {
+        self.editor.read(cx).text().to_string()
     }
     pub(crate) fn sql_to_run(&self, cx: &App) -> String {
-        let text = self.editor.read(cx).text().to_string();
+        let text = self.text(cx);
         let range = self.sql_range(&text, cx);
         if range.len() == text.len() {
             text
@@ -289,6 +294,7 @@ impl FileQueryTab {
         if sql.trim().is_empty() {
             return;
         }
+        self.last_sql = sql.clone();
         self.generation += 1;
         let generation = self.generation;
         self.running = true;
