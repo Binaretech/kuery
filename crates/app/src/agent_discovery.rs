@@ -21,91 +21,65 @@ pub struct Found {
 enum Launch {
     /// The CLI speaks ACP itself: the program and its arguments.
     Native(&'static str, &'static str),
-    /// An adapter with its own executable. When only the CLI is installed,
-    /// npx runs the adapter package instead.
-    Adapter {
-        program: &'static str,
+    /// Kuery's adapter runs the CLI. Without the CLI, an adapter installed
+    /// by hand still works on its own.
+    Adapted {
         cli: &'static str,
-        package: &'static str,
+        adapter: &'static str,
     },
 }
 
 // From the ACP registry (cdn.agentclientprotocol.com/registry/v1), limited
 // to programs whose name nothing else on a typical machine uses.
-const KNOWN: &[(&str, Launch, &str)] = &[
+const KNOWN: &[(&str, Launch)] = &[
     (
         "Claude Code",
-        Launch::Adapter {
-            program: "claude-agent-acp",
+        Launch::Adapted {
             cli: "claude",
-            package: "@agentclientprotocol/claude-agent-acp@latest",
+            adapter: "claude-agent-acp",
         },
-        "https://github.com/agentclientprotocol/claude-agent-acp",
     ),
     (
         "Codex",
-        Launch::Adapter {
-            program: "codex-acp",
+        Launch::Adapted {
             cli: "codex",
-            package: "@agentclientprotocol/codex-acp@latest",
+            adapter: "codex-acp",
         },
-        "https://github.com/agentclientprotocol/codex-acp",
     ),
-    (
-        "Gemini CLI",
-        Launch::Native("gemini", "--acp"),
-        "https://geminicli.com",
-    ),
-    (
-        "GitHub Copilot",
-        Launch::Native("copilot", "--acp"),
-        "https://github.com/features/copilot/cli/",
-    ),
-    (
-        "OpenCode",
-        Launch::Native("opencode", "acp"),
-        "https://opencode.ai",
-    ),
-    (
-        "Cursor",
-        Launch::Native("cursor-agent", "acp"),
-        "https://cursor.com/docs/cli/acp",
-    ),
-    (
-        "Google Antigravity",
-        Launch::Native("agy", "acp"),
-        "https://antigravity.google/docs/ide/extensions",
-    ),
-    (
-        "Kiro CLI",
-        Launch::Native("kiro-cli", "acp"),
-        "https://kiro.dev/docs/cli/acp/",
-    ),
-    (
-        "Qwen Code",
-        Launch::Native("qwen", "--acp"),
-        "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
-    ),
-    (
-        "Devin",
-        Launch::Native("devin", "acp"),
-        "https://docs.devin.ai/cli",
-    ),
-    (
-        "Kimi CLI",
-        Launch::Native("kimi", "acp"),
-        "https://moonshotai.github.io/kimi-cli/",
-    ),
-    (
-        "Mistral Vibe",
-        Launch::Native("vibe-acp", ""),
-        "https://mistral.ai/products/vibe",
-    ),
+    ("Gemini CLI", Launch::Native("gemini", "--acp")),
+    ("GitHub Copilot", Launch::Native("copilot", "--acp")),
+    ("OpenCode", Launch::Native("opencode", "acp")),
+    ("Cursor", Launch::Native("cursor-agent", "acp")),
+    ("Google Antigravity", Launch::Native("agy", "acp")),
+    ("Kiro CLI", Launch::Native("kiro-cli", "acp")),
+    ("Qwen Code", Launch::Native("qwen", "--acp")),
+    ("Devin", Launch::Native("devin", "acp")),
+    ("Kimi CLI", Launch::Native("kimi", "acp")),
+    ("Mistral Vibe", Launch::Native("vibe-acp", "")),
 ];
 
-/// Every agent Kuery looks for, with the page that explains how to install it.
-pub fn known() -> impl Iterator<Item = (&'static str, &'static str)> {
-    KNOWN.iter().map(|(name, _, url)| (*name, *url))
+/// Every agent Kuery looks for.
+pub fn known() -> impl Iterator<Item = &'static str> {
+    KNOWN.iter().map(|(name, _)| *name)
+}
+
+/// Rewrites a command saved by an earlier version, which ran the adapter
+/// through npx, to the installed CLI it stands for. Keeps its variables.
+pub fn modernize(command: &str, found: &[Found]) -> Option<String> {
+    KNOWN.iter().find_map(|(name, launch)| {
+        let Launch::Adapted { cli, adapter } = launch else {
+            return None;
+        };
+        found
+            .iter()
+            .find(|agent| agent.name == *name && agent.command == *cli)?;
+        let variables = command
+            .strip_suffix(&format!("npx -y @agentclientprotocol/{adapter}@latest"))
+            .or_else(|| command.strip_suffix(adapter))?;
+        let only_variables = variables.is_empty()
+            || variables.ends_with(' ') && variables.split_whitespace().all(|v| v.contains('='));
+        only_variables.then(|| format!("{variables}{cli}"))
+    })
 }
 
 /// The PATH the last search used, which every agent process also gets.
@@ -132,18 +106,15 @@ pub fn search_path() -> OsString {
 
 fn discover_in(path: &OsStr) -> Vec<Found> {
     let has = |program: &str| find(program, path).is_some();
-    let npx = has("npx");
     KNOWN
         .iter()
-        .filter_map(|(name, launch, _)| {
+        .filter_map(|(name, launch)| {
             let command = match *launch {
                 Launch::Native(program, args) if has(program) => {
                     format!("{program} {args}").trim_end().to_owned()
                 }
-                Launch::Adapter { program, .. } if has(program) => program.to_owned(),
-                Launch::Adapter { cli, package, .. } if npx && has(cli) => {
-                    format!("npx -y {package}")
-                }
+                Launch::Adapted { cli, .. } if has(cli) => cli.to_owned(),
+                Launch::Adapted { adapter, .. } if has(adapter) => adapter.to_owned(),
                 _ => return None,
             };
             Some(Found { name, command })
@@ -334,13 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn finds_installed_agents_in_order_and_adapts_bare_clis_with_npx() {
+    fn finds_installed_agents_in_order_and_prefers_the_cli() {
         let first = tempdir();
         let second = tempdir();
         tool(first.path(), "opencode");
         tool(first.path(), "claude");
+        tool(second.path(), "claude-agent-acp");
         tool(second.path(), "codex-acp");
-        tool(second.path(), "npx");
         tool(second.path(), "gemini");
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
 
@@ -349,10 +320,7 @@ mod tests {
         assert_eq!(
             commands,
             [
-                (
-                    "Claude Code",
-                    "npx -y @agentclientprotocol/claude-agent-acp@latest"
-                ),
+                ("Claude Code", "claude"),
                 ("Codex", "codex-acp"),
                 ("Gemini CLI", "gemini --acp"),
                 ("OpenCode", "opencode acp"),
@@ -361,11 +329,21 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_without_its_adapter_or_npx_is_not_offered() {
-        let dir = tempdir();
-        tool(dir.path(), "claude");
-        tool(dir.path(), "codex");
-        assert!(discover_in(dir.path().as_os_str()).is_empty());
+    fn a_command_saved_with_npx_becomes_the_installed_cli() {
+        let codex = [Found {
+            name: "Codex",
+            command: "codex".into(),
+        }];
+        let new = |command| modernize(command, &codex);
+        let old = "npx -y @agentclientprotocol/codex-acp@latest";
+        assert_eq!(new(old).as_deref(), Some("codex"));
+        assert_eq!(new("codex-acp").as_deref(), Some("codex"));
+        let with_key = format!("KEY=v {old}");
+        assert_eq!(modernize(&with_key, &codex).as_deref(), Some("KEY=v codex"));
+        assert_eq!(new("/opt/codex-acp"), None);
+        assert_eq!(new("sh codex-acp"), None);
+        assert_eq!(new("opencode acp"), None);
+        assert_eq!(modernize(old, &[]), None);
     }
 
     #[cfg(unix)]

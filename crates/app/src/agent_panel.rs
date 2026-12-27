@@ -6,6 +6,7 @@ mod composer;
 mod mentions;
 mod providers;
 mod review;
+mod status;
 use activity::Activity;
 pub(crate) use review::Target;
 use std::collections::BTreeSet;
@@ -46,6 +47,9 @@ struct Conversation {
     first_message: Option<String>,
     history: Option<History>,
     replaying: bool,
+    /// Kuery is installing this agent's adapter.
+    preparing: bool,
+    deadline: Option<Task<()>>,
     name: Option<String>,
     tools: bool,
     mcp_connected: bool,
@@ -116,6 +120,7 @@ pub struct AgentPanel {
     scroll: ScrollHandle,
     pending: Option<Pending>,
     error: Option<String>,
+    failed: Option<status::Failed>,
 }
 
 impl AgentPanel {
@@ -173,6 +178,7 @@ impl AgentPanel {
             scroll: ScrollHandle::new(),
             pending: None,
             error: None,
+            failed: None,
         }
     }
 
@@ -188,6 +194,9 @@ impl AgentPanel {
     }
 
     fn found_agents(&mut self, found: Vec<Found>, cx: &mut Context<Self>) {
+        if let Some(command) = agent_discovery::modernize(&self.command, &found) {
+            self.command = command;
+        }
         self.agents = Some(found);
         if self.command.is_empty()
             && let Some(first) = self
@@ -301,7 +310,7 @@ impl AgentPanel {
         }
         let command = self.command.clone();
         if command.is_empty() {
-            self.error = Some("Choose a provider first.".into());
+            self.error = Some("Choose an agent first.".into());
             cx.notify();
             return;
         }
@@ -361,11 +370,14 @@ impl AgentPanel {
                 ..Default::default()
             }),
             replaying: false,
+            preparing: false,
+            deadline: Some(Self::start_deadline(window, cx)),
             name: None,
             mcp_connected: false,
             tools,
         });
         self.error = None;
+        self.failed = None;
         self.focus(window, cx);
         cx.notify();
     }
@@ -391,7 +403,13 @@ impl AgentPanel {
         }
         match event {
             Event::McpConnected(connected) => chat.mcp_connected = connected,
+            Event::Preparing(preparing) => {
+                chat.preparing = preparing;
+                // Installing has its own, longer limit.
+                chat.deadline = (!preparing).then(|| Self::start_deadline(window, cx));
+            }
             Event::History(sessions, more) => {
+                chat.deadline = None;
                 if let Some(history) = chat.history.as_mut() {
                     history.sessions.extend(sessions);
                     history.more = more;
@@ -454,6 +472,7 @@ impl AgentPanel {
                 self.turns.last_mut().unwrap().reply.push_str(&text);
             }
             Event::Ready(name) => {
+                chat.deadline = None;
                 chat.name = Some(name);
                 // The agent that connected becomes the one to prefill.
                 // Tests never touch the user's settings file.
@@ -475,10 +494,7 @@ impl AgentPanel {
                     self.send(window, cx);
                 }
             }
-            Event::Failed(message) => {
-                self.error = Some(message);
-                self.disconnect();
-            }
+            Event::Failed(failure) => self.fail(failure, window, cx),
             _ if self.pending.is_none() => {}
             Event::Text(chunk) => self.turns.last_mut().unwrap().reply.push_str(&chunk),
             Event::PermissionDenied => self.turns.last_mut().unwrap().denied = true,
@@ -631,49 +647,10 @@ impl AgentPanel {
             .track_scroll(&self.scroll)
             .p_3()
             .gap_3()
-            .when(self.turns.is_empty() && self.error.is_none(), |col| {
-                let none = self.command.is_empty() && self.agents.is_some();
-                let (title, hint) = if none {
-                    (
-                        "No agent set up",
-                        "Install Claude Code or Codex, or add your own agent.",
-                    )
-                } else if self.conversation.as_ref().is_some_and(|chat| chat.tools) {
-                    ("New chat", "Type @ to add context from your project.")
-                } else {
-                    ("New chat", "Attach a query or ask a question about SQL.")
-                };
-                col.child(
-                    v_flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .px_4()
-                        .text_center()
-                        .text_color(color(theme::TEXT_TERTIARY))
-                        .child(Icon::new(IconName::Sparkles).size(px(22.)).mb_1())
-                        .child(
-                            div()
-                                .text_color(color(theme::TEXT_SECONDARY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .child(div().text_size(px(12.)).child(hint))
-                        .when(none, |col| {
-                            col.child(
-                                Button::new("set-up-agent")
-                                    .small()
-                                    .mt_2()
-                                    .icon(Icon::new(IconName::Settings2).size(px(13.)))
-                                    .label("Set up an agent")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    })),
-                            )
-                        }),
-                )
-            })
+            .when(
+                self.turns.is_empty() && self.error.is_none() && self.failed.is_none(),
+                |col| col.child(self.empty_view(cx)),
+            )
             .children(self.turns.iter().enumerate().map(|(index, turn)| {
                 v_flex()
                     .flex_shrink_0()
@@ -776,6 +753,11 @@ impl AgentPanel {
                 self.error
                     .clone()
                     .map(|error| div().text_color(color(theme::AMBER)).child(error)),
+            )
+            .children(
+                self.failed
+                    .as_ref()
+                    .map(|failed| self.failure_view(failed, cx)),
             )
     }
 
@@ -1096,6 +1078,17 @@ pub(crate) fn check_draft(
         });
     })
     .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            let chat = panel.conversation.take();
+            let db = panel.databases(cx).remove(0);
+            panel.mock_tools(&db, async_channel::bounded(1).0);
+            status::check_failure(panel, window, cx);
+            panel.conversation = chat;
+        });
+    })
+    .unwrap();
+    status::check_states(panel, window, cx);
     let label = panel.read_with(cx, |panel, cx| {
         let ws = panel.workspace.upgrade().unwrap();
         let target = ws.read(cx).agent_target(cx).unwrap();
@@ -1185,6 +1178,8 @@ impl AgentPanel {
             first_message: None,
             history: None,
             replaying: false,
+            preparing: false,
+            deadline: None,
             name: Some("test".into()),
             tools: true,
             mcp_connected: true,

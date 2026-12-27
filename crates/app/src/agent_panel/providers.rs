@@ -15,8 +15,6 @@ pub(super) struct Provider {
     /// The command discovery found; `None` for one that is not installed.
     pub found: Option<String>,
     pub config: AgentConfig,
-    /// The page that explains how to install a known agent.
-    pub url: Option<&'static str>,
     /// Its place in the list of agents added by hand.
     pub custom: Option<usize>,
 }
@@ -105,12 +103,14 @@ pub(super) struct Editor {
 #[derive(Default)]
 pub(super) struct SettingsView {
     editor: Option<Editor>,
+    /// Shows commands, variables and agents Kuery did not find.
+    pub(super) advanced: bool,
 }
 
 impl AgentPanel {
     /// Every known agent, installed or not, then the ones added by hand.
     pub(super) fn providers(&self) -> Vec<Provider> {
-        let known = agent_discovery::known().map(|(name, url)| Provider {
+        let known = agent_discovery::known().map(|name| Provider {
             name: name.to_owned(),
             found: self
                 .agents
@@ -119,7 +119,6 @@ impl AgentPanel {
                 .find(|agent| agent.name == name)
                 .map(|agent| agent.command.clone()),
             config: self.provider_config.get(name).cloned().unwrap_or_default(),
-            url: Some(url),
             custom: None,
         });
         let custom = self
@@ -133,7 +132,6 @@ impl AgentPanel {
                     command: agent.command.clone(),
                     env: agent.env.clone(),
                 },
-                url: None,
                 custom: Some(i),
             });
         known.chain(custom).collect()
@@ -151,8 +149,11 @@ impl AgentPanel {
         self.editing_permissions = false;
         self.settings = Some(SettingsView::default());
         // Look again, so an agent installed since the panel opened shows up.
-        if self.agents.is_some() {
-            self.agents = None;
+        self.look_again(window, cx);
+    }
+
+    pub(super) fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agents.take().is_some() {
             self._discovery = Self::discover_agents(window, cx);
         }
         cx.notify();
@@ -165,7 +166,7 @@ impl AgentPanel {
     }
 
     /// Makes a provider the one new chats start with.
-    fn use_provider(&mut self, launch: String, cx: &mut Context<Self>) {
+    pub(super) fn use_provider(&mut self, launch: String, cx: &mut Context<Self>) {
         if !cfg!(test)
             && launch != settings::agent_command()
             && let Err(error) = settings::set_agent_command(&launch)
@@ -173,6 +174,7 @@ impl AgentPanel {
             self.error = Some(format!("Could not save the default agent: {error}"));
         }
         self.command = launch;
+        self.failed = None;
         cx.notify();
     }
 
@@ -273,7 +275,7 @@ impl AgentPanel {
                 };
                 let name = name
                     .unwrap_or_else(|| index.map(|i| custom[i].name.clone()).unwrap_or_default());
-                let taken = agent_discovery::known().any(|(known, _)| known == name)
+                let taken = agent_discovery::known().any(|known| known == name)
                     || custom
                         .iter()
                         .enumerate()
@@ -367,10 +369,12 @@ impl AgentPanel {
         view: &SettingsView,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let providers = self.providers();
-        let (known, custom): (Vec<_>, Vec<_>) =
-            providers.into_iter().partition(|p| p.custom.is_none());
+        let (ready, missing): (Vec<_>, Vec<_>) = self
+            .providers()
+            .into_iter()
+            .partition(|provider| provider.launch().is_some());
         let searching = self.agents.is_none();
+        let none = ready.is_empty();
         let rows = |list: Vec<Provider>| {
             list.into_iter()
                 .map(|provider| self.provider_row(provider, view, cx))
@@ -391,7 +395,7 @@ impl AgentPanel {
                 v_flex()
                     .gap_2()
                     .child(section_title(
-                        "External agents",
+                        "On this computer",
                         Some(
                             Button::new("look-again")
                                 .ghost()
@@ -399,50 +403,81 @@ impl AgentPanel {
                                 .icon(Icon::new(IconName::RefreshCw).size(px(13.)))
                                 .label(if searching { "Looking…" } else { "Look again" })
                                 .disabled(searching)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.agents = None;
-                                    this._discovery = Self::discover_agents(window, cx);
-                                    cx.notify();
-                                })),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.look_again(window, cx)),
+                                ),
                         ),
                     ))
-                    .child(note(
-                        "Sign in to each agent using its app or CLI before connecting.",
-                    ))
-                    .child(card().children(rows(known))),
+                    .when(none && !searching, |col| {
+                        col.child(note(
+                            "No agents found. Kuery uses the ones already on this computer, such as Claude Code, Codex or OpenCode.",
+                        ))
+                    })
+                    .when(!none, |col| {
+                        col.child(card().children(rows(ready)))
+                            .child(note("Each agent uses its own sign-in."))
+                    }),
             )
             .child(
                 v_flex()
                     .gap_2()
-                    .child(section_title(
-                        "Custom agents",
-                        Some(
-                            Button::new("add-agent")
+                    .child(
+                        h_flex().child(
+                            Button::new("agent-advanced")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(IconName::Plus).size(px(13.)))
-                                .label("Add agent")
-                                .disabled(adding.is_some())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.edit(Editing::New, window, cx)
+                                .icon(
+                                    Icon::new(if view.advanced {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(12.)),
+                                )
+                                .label("Advanced")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(view) = &mut this.settings {
+                                        view.advanced = !view.advanced;
+                                        view.editor = None;
+                                    }
+                                    cx.notify();
                                 })),
                         ),
-                    ))
-                    .when(custom.is_empty() && adding.is_none(), |col| {
-                        col.child(note("Add a compatible agent using its launch command."))
-                    })
-                    .when(!custom.is_empty() || adding.is_some(), |col| {
-                        col.child(
-                            card()
-                                .children(rows(custom))
-                                .when_some(adding, |card, editor| {
-                                    card.child(self.editor_form(editor, cx))
-                                }),
-                        )
+                    )
+                    .when(view.advanced, |col| {
+                        col.child(note(
+                            "Use the gear on an agent to change its command or variables.",
+                        ))
+                        .child(section_title(
+                            "Another agent",
+                            Some(
+                                Button::new("add-agent")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Plus).size(px(13.)))
+                                    .label("Add agent")
+                                    .disabled(adding.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.edit(Editing::New, window, cx)
+                                    })),
+                            ),
+                        ))
+                        .map(|col| match adding {
+                            Some(editor) => {
+                                col.child(card().pt_3().child(self.editor_form(editor, cx)))
+                            }
+                            None => col.child(note(
+                                "Add a compatible agent using its launch command.",
+                            )),
+                        })
+                        .when(!missing.is_empty() && !searching, |col| {
+                            col.child(section_title("Not found", None))
+                                .child(card().children(rows(missing)))
+                        })
                     }),
             )
             .child(note(
-                "Only run agents you trust. They get the project path, run with your permissions and may send what you share to their provider. Variables are kept in Kuery’s settings file.",
+                "Only use agents you trust. They get the project path, run with your permissions and may send what you share to their provider. Variables are kept in Kuery’s settings file.",
             ))
     }
 
@@ -461,16 +496,19 @@ impl AgentPanel {
         let default = launch.as_ref().is_some_and(|l| *l == self.command);
         let id = SharedString::from(provider.name.clone());
         let (dot, status) = match (&launch, provider.custom) {
-            (Some(_), _) if default => (theme::GREEN, "Default".to_owned()),
+            (Some(_), _) if default => (theme::GREEN, "Selected".to_owned()),
             (Some(_), Some(_)) => (theme::GREEN, "Added by you".to_owned()),
             (Some(_), None) if !provider.config.command.is_empty() => {
                 (theme::GREEN, "Your command".to_owned())
             }
             (Some(_), None) => (theme::GREEN, "Installed".to_owned()),
             (None, _) if self.agents.is_none() => (theme::TEXT_TERTIARY, "Looking…".to_owned()),
-            (None, _) => (theme::TEXT_TERTIARY, "Not installed".to_owned()),
+            (None, _) => (theme::TEXT_TERTIARY, "Not found".to_owned()),
         };
-        let detail = provider.command().map(str::to_owned);
+        let detail = provider
+            .command()
+            .filter(|_| view.advanced)
+            .map(str::to_owned);
         let env_count = provider.config.env.len();
         let actions =
             h_flex()
@@ -487,31 +525,20 @@ impl AgentPanel {
                             })),
                     )
                 })
-                .when(launch.is_none(), |row| {
-                    row.when_some(provider.url, |row, url| {
-                        row.child(
-                            Button::new(SharedString::from(format!("install-agent-{id}")))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::ExternalLink).size(px(13.)))
-                                .label("Install")
-                                .tooltip(url)
-                                .on_click(move |_, _, cx| cx.open_url(url)),
-                        )
-                    })
-                })
-                .child(
-                    Button::new(SharedString::from(format!("configure-agent-{id}")))
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Settings2).size(px(13.)))
-                        .accessibility_label(format!("Configure {}", provider.name))
-                        .tooltip("Configure")
-                        .disabled(editor.is_some())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit(editing.clone(), window, cx)
-                        })),
-                );
+                .when(view.advanced, |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!("configure-agent-{id}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Settings2).size(px(13.)))
+                            .accessibility_label(format!("Configure {}", provider.name))
+                            .tooltip("Configure")
+                            .disabled(editor.is_some())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit(editing.clone(), window, cx)
+                            })),
+                    )
+                });
         v_flex()
             .child(
                 h_flex()
@@ -800,7 +827,6 @@ mod tests {
             name: "Codex".into(),
             found: Some("codex-acp".into()),
             config: AgentConfig::default(),
-            url: None,
             custom: None,
         };
         assert_eq!(provider.launch().as_deref(), Some("codex-acp"));

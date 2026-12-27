@@ -1,6 +1,11 @@
 //! One ACP v1 conversation per project window. The UI owns the task driving
 //! the stdio transport, so dropping it also stops an unresponsive agent.
 
+mod adapter;
+mod failure;
+pub use adapter::forget;
+pub use failure::{Failure, Problem};
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -112,6 +117,8 @@ pub struct Prompt {
 
 #[derive(Debug)]
 pub enum Event {
+    /// Kuery started or finished installing the agent's adapter.
+    Preparing(bool),
     Ready(String),
     History(Vec<SessionInfo>, bool),
     UserText(String),
@@ -126,7 +133,7 @@ pub enum Event {
     Text(String),
     PermissionDenied,
     Finished(StopReason),
-    Failed(String),
+    Failed(Failure),
 }
 
 pub async fn run(
@@ -136,39 +143,25 @@ pub async fn run(
     events: Sender<Event>,
     options: Options,
 ) {
-    let result = connect(&command, root, prompts, events.clone(), options).await;
-    let message = match result {
-        Ok(()) => "Agent disconnected.".to_owned(),
-        Err(err) if err.code == acp::ErrorCode::AuthRequired => {
-            "Sign in to the agent outside Kuery, then reconnect.".to_owned()
+    let failure = match adapter::prepare(&command, events.clone()).await {
+        Ok(prepared) => {
+            match connect(prepared.agent, root, prompts, events.clone(), options).await {
+                Ok(()) => Problem::Disconnected.into(),
+                Err(error) => Failure::from_error(&error, prepared.adapter),
+            }
         }
-        Err(err) => format!("Agent connection failed. {err}"),
+        Err(failure) => failure,
     };
-    let _ = events.send(Event::Failed(message)).await;
-}
-
-/// Starts the agent with the PATH Kuery searched, unless its command sets
-/// one: an app opened from the Dock lacks the folders `node` and other
-/// helpers live in.
-fn with_search_path(agent: acp::AcpAgent) -> acp::AcpAgent {
-    let config = agent.into_config();
-    if config.environment().contains_key("PATH") {
-        return acp::AcpAgent::new(config);
-    }
-    match crate::agent_discovery::search_path().into_string() {
-        Ok(path) => acp::AcpAgent::new(config.env("PATH", path)),
-        Err(_) => acp::AcpAgent::new(config),
-    }
+    let _ = events.send(Event::Failed(failure)).await;
 }
 
 async fn connect(
-    command: &str,
+    agent: acp::AcpAgent,
     root: PathBuf,
     prompts: Receiver<Command>,
     events: Sender<Event>,
     options: Options,
 ) -> acp::Result<()> {
-    let agent = with_search_path(command.parse::<acp::AcpAgent>()?);
     let root = std::path::absolute(root).map_err(acp::Error::into_internal_error)?;
     let session = Arc::new(OnceLock::<SessionId>::new());
     let active = session.clone();
@@ -259,10 +252,7 @@ async fn connect(
                 .block_task()
                 .await?;
             if init.protocol_version != ProtocolVersion::V1 {
-                return Err(acp::Error::new(
-                    -32600,
-                    "This agent version is incompatible with Kuery.",
-                ));
+                return Err(acp::Error::new(-32600, failure::INCOMPATIBLE));
             }
             let name = init
                 .agent_info
@@ -273,10 +263,7 @@ async fn connect(
             let resume = if options.history {
                 let caps = &init.agent_capabilities;
                 if !caps.load_session || caps.session_capabilities.list.is_none() {
-                    return Err(acp::Error::new(
-                        -32601,
-                        "This agent cannot list and restore sessions. Start a new chat instead.",
-                    ));
+                    return Err(acp::Error::new(-32601, failure::NO_HISTORY));
                 }
                 let mut cursor: Option<String> = None;
                 let mut offered = Vec::new();
@@ -356,7 +343,7 @@ async fn connect(
                             .block_task()
                             .await
                             .map(|_| mode)
-                            .map_err(|error| format!("Could not change mode. {error}"));
+                            .map_err(|error| refused("Could not change mode.", &error));
                         let _ = events.send(Event::LegacyConfigured(result)).await;
                         continue;
                     }
@@ -370,7 +357,7 @@ async fn connect(
                             .block_task()
                             .await
                             .map(|response| selectors(response.config_options))
-                            .map_err(|error| format!("Could not change session settings. {error}"));
+                            .map_err(|error| refused("Could not change session settings.", &error));
                         let _ = events.send(Event::Configured(result)).await;
                         continue;
                     }
@@ -405,6 +392,13 @@ async fn connect(
         .await
 }
 
+fn refused(what: &str, error: &acp::Error) -> String {
+    match failure::summary(error) {
+        Some(reason) => format!("{what} {reason}"),
+        None => what.to_owned(),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -431,7 +425,10 @@ mod tests {
             while !ready || !mcp {
                 match events.recv().await.unwrap() {
                     Event::Ready(_) => ready = true,
-                    Event::Selectors(_) | Event::LegacyMode(_) | Event::ModeChanged(_) => {}
+                    Event::Preparing(_)
+                    | Event::Selectors(_)
+                    | Event::LegacyMode(_)
+                    | Event::ModeChanged(_) => {}
                     Event::McpConnected(connected) => mcp = connected,
                     other => panic!("{other:?}"),
                 }
@@ -441,6 +438,62 @@ mod tests {
         .expect("agent did not connect to the Kuery MCP server");
         worker.abort();
         let _ = worker.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "sends a real message through KUERY_TEST_ACP_COMMAND"]
+    async fn an_installed_agent_answers_with_a_kuery_tool() {
+        let command = std::env::var("KUERY_TEST_ACP_COMMAND").unwrap();
+        let (input, requests) = async_channel::bounded(1);
+        let (output, events) = async_channel::bounded(128);
+        let worker = tokio::spawn(run(
+            command,
+            std::env::current_dir().unwrap(),
+            requests,
+            output,
+            Options {
+                tools: true,
+                ..Default::default()
+            },
+        ));
+        let (calls, incoming) = async_channel::bounded::<mcp::Call>(4);
+        let answers = tokio::spawn(async move {
+            let mut used = false;
+            while let Ok(call) = incoming.recv().await {
+                used |= call.tool.as_deref() == Some("list_connections");
+                let _ = call.reply.send(Ok(serde_json::json!({
+                    "connections": [{"connection": "marmalade", "dialect": "SQLite"}]
+                })));
+            }
+            used
+        });
+        let (_stop, cancel) = oneshot::channel();
+        let mut prompt = Some(Prompt {
+            text: "Call the kuery list_connections tool once, then reply with only the connection's name.".into(),
+            cancel,
+            calls,
+        });
+        let mut reply = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(100), async {
+            loop {
+                match events.recv().await.unwrap() {
+                    Event::Ready(_) => input
+                        .send(Command::Prompt(prompt.take().unwrap()))
+                        .await
+                        .unwrap(),
+                    Event::Text(text) => reply.push_str(&text),
+                    Event::Finished(reason) => break assert_eq!(reason, StopReason::EndTurn),
+                    Event::Failed(failure) => panic!("{failure:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the agent did not answer");
+        worker.abort();
+        let _ = worker.await;
+        assert!(reply.contains("marmalade"), "{reply}");
+        assert!(answers.await.unwrap(), "the tool was not used");
     }
 
     // Exercise the wire protocol against a local process without a provider,

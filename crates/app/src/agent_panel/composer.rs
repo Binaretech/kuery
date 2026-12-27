@@ -92,6 +92,7 @@ impl AgentPanel {
                             this.disconnect();
                             this.turns.clear();
                             this.error = None;
+                            this.failed = None;
                             this.focus(window, cx);
                             cx.notify();
                         })),
@@ -102,6 +103,7 @@ impl AgentPanel {
                             cx.listener(|this, _, window, cx| {
                                 this.disconnect();
                                 this.error = None;
+                                this.failed = None;
                                 this.focus(window, cx);
                                 cx.notify();
                             }),
@@ -114,6 +116,14 @@ impl AgentPanel {
                     ),
                 )
             })
+    }
+
+    /// The chosen agent's name, for sentences about it.
+    pub(super) fn agent_name(&self) -> String {
+        match self.provider_name() {
+            name if name == "Custom" || self.command.is_empty() => "The agent".into(),
+            name => name,
+        }
     }
 
     fn provider_name(&self) -> String {
@@ -145,9 +155,9 @@ impl AgentPanel {
         let available = self.available();
         let connected = self.conversation.is_some();
         let label = if connected {
-            "Switch provider and start a new chat"
+            "Switch agent and start a new chat"
         } else {
-            "Connect to a provider"
+            "Choose an agent"
         };
         picker("agent-provider", &self.provider_name(), label, 116.)
             .disabled(self.busy())
@@ -178,7 +188,7 @@ impl AgentPanel {
                     );
                 }
                 menu.separator()
-                    .item(item("Configure agents…", &panel, Self::open_settings))
+                    .item(item("Agent settings…", &panel, Self::open_settings))
             })
     }
 
@@ -327,6 +337,8 @@ impl AgentPanel {
             Some("Preparing context…")
         } else if chat.is_some_and(|chat| chat.changing) {
             Some("Updating settings…")
+        } else if chat.is_some_and(|chat| chat.preparing) {
+            Some("Preparing the agent…")
         } else if chat.is_some() && ready.is_none() {
             Some("Connecting…")
         } else {

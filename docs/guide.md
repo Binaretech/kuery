@@ -1318,7 +1318,7 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    field lists [agents Kuery finds](#agent-commands). Kuery preselects the
    last one you used, or the first available one. Select an agent to
    start a new **Chat only** session. To add or change agents, choose
-   **Configure agents…** or the gear in the panel header; see
+   **Agent settings…** or the gear in the panel header; see
    [Agent settings](#agent-settings). **Load models** connects the selected
    provider without sending your draft. To share SQL connections and tools,
    open **Chat only → Permissions…**, then **Connect with Kuery tools**.
@@ -1366,12 +1366,12 @@ PATH, the PATH your login shell sets up, and the folders that installers
 for Node.js, Bun and Homebrew use. Kuery starts the agent with the same
 PATH, so an agent installed with npm finds `node` even when Kuery was opened
 from the Dock. If an agent is missing from the list, install it and choose **Look again**
-in [Agent settings](#agent-settings), or configure its full path there.
+in [Agent settings](#agent-settings), or enter its full path there under **Advanced**.
 
 | Agent | Kuery runs |
 | --- | --- |
-| Claude Code | `claude-agent-acp`, or with only `claude` installed, `npx -y @agentclientprotocol/claude-agent-acp@latest` |
-| Codex | `codex-acp`, or with only `codex` installed, `npx -y @agentclientprotocol/codex-acp@latest` |
+| Claude Code | `claude`, through its [adapter](https://github.com/agentclientprotocol/claude-agent-acp) |
+| Codex | `codex`, through its [adapter](https://github.com/agentclientprotocol/codex-acp) |
 | Gemini CLI | `gemini --acp` |
 | GitHub Copilot | `copilot --acp` |
 | OpenCode | `opencode acp` |
@@ -1383,10 +1383,19 @@ in [Agent settings](#agent-settings), or configure its full path there.
 | Kimi CLI | `kimi acp` |
 | Mistral Vibe | `vibe-acp` |
 
-The `npx` commands need Node.js. npx downloads the adapter from npm the
-first time, so that connection takes longer. Opening the panel only
-discovers providers. Selecting one, loading models, starting or resuming
-a chat, or sending a message can start the agent.
+Codex and Claude Code need a small adapter to talk to Kuery. The first time
+you connect, Kuery downloads a fixed version of it from npm into its cache
+folder and points it at the program you already have, so your own version
+and sign-in are used. This needs Node.js (22 or later for Claude Code),
+Codex 0.166.0 or later and Claude Code 2.1.327 or later.
+
+Opening the panel only looks for agents. Selecting one from the menu, loading
+models, starting or resuming a chat, or sending a message can start the agent.
+
+If an agent can't start, the panel says why and offers a way to try again or
+to use another agent. Your message stays in the draft. **Technical details**
+shows what the agent itself reported. **Repair and retry** downloads the
+adapter again. Kuery gives up on an agent that hasn't started after 90 seconds.
 
 Support for client-provided MCP servers, which Kuery tools need, varies:
 
@@ -1407,20 +1416,19 @@ memory for this window.
 
 ### Agent settings
 
-Click the gear in the Agent panel header, or choose **Configure agents…** in
-the agent menu. **External agents** lists every agent Kuery knows, with its
-status: **Installed**, **Not installed** or **Default**, the one new chats
-start with.
+Click the gear in the Agent panel header, or choose **Agent settings…** in
+the agent menu. **On this computer** lists the agents Kuery found.
 
-- **Use** makes an installed agent the default.
-- **Install** opens the agent's install page.
-- **Configure** (the gear on a row) sets a different command, such as the
-  full path of a program Kuery didn't find, and environment variables for
-  that agent only, one `NAME=value` per line, for example an API key.
-  **Reset** goes back to what Kuery found.
+- **Use** makes an agent the one new chats start with.
 - **Look again** searches for agents installed since the panel opened.
 
-Under **Custom agents**, choose **Add agent** and enter the name, launch
+Open **Advanced** for the rest. The gear on an agent sets a different command
+and environment variables for that agent only, one `NAME=value` per line, for
+example an API key. **Reset** goes back to what Kuery found. **Not found**
+lists the other agents Kuery knows, so you can enter the full path of one it
+missed.
+
+Under **Another agent**, choose **Add agent** and enter the name, launch
 command, arguments and environment variables. Quote paths that contain spaces.
 The agent must support [protocol version 1](https://agentclientprotocol.com/protocol/v1/initialization)
 over stdio. Open its gear to change or **Remove** it.
