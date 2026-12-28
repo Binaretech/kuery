@@ -4148,7 +4148,8 @@ input()
                 // As a direct call, whatever tools/list said.
                 let operation: Operation = serde_json::from_value(wire).unwrap();
                 let (name, need) = operation.need();
-                // These need a Visualize tab: see the test after this one.
+                // These need a result or a Visualize tab: see the tests after
+                // this one.
                 if name.contains("studio") {
                     continue;
                 }
@@ -4182,7 +4183,6 @@ input()
 
     #[gpui::test]
     async fn visualize_tools_follow_the_level_of_the_result(cx: &mut TestAppContext) {
-        use crate::commands::OpenStudio;
         use crate::mcp::Operation::{self, *};
         use crate::query_tab::RunQuery;
         let dir = temp_dir("agent-level-studio");
@@ -4193,26 +4193,6 @@ input()
         })
         .unwrap();
         cx.run_until_parked();
-        cx.dispatch_action(window, RunQuery);
-        let mut opened = false;
-        for _ in 0..500 {
-            cx.run_until_parked();
-            opened = cx
-                .update_window(window, |_, window, cx| {
-                    workspace.update(cx, |view, cx| {
-                        if matches!(view.tabs.get(view.active), Some(Tab::Query(_))) {
-                            view.open_studio(&OpenStudio, window, cx);
-                        }
-                        matches!(view.tabs.get(view.active), Some(Tab::Studio(_)))
-                    })
-                })
-                .unwrap();
-            if opened {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(opened);
         let run = |cx: &mut TestAppContext, operation: Operation, level: Level| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
@@ -4223,13 +4203,47 @@ input()
             })
             .unwrap()
         };
+        // Nothing ran yet.
+        let early = run(cx, OpenStudio {}, Level::Read).await.unwrap_err();
+        assert!(early.contains("no completed result"), "{early}");
+        cx.dispatch_action(window, RunQuery);
+        let mut opened = Err(String::new());
+        for _ in 0..500 {
+            cx.run_until_parked();
+            opened = run(cx, OpenStudio {}, Level::Read).await;
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let opened = opened.unwrap();
+        let tabs = workspace.update(cx, |view, _| {
+            assert!(matches!(view.tabs[view.active], Tab::Studio(_)));
+            view.tabs.len()
+        });
+        // Back on the result, the level rules before anything opens, and a
+        // second call finds the same tab.
+        let to_result = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| view.activate(0, window, cx))
+            })
+            .unwrap()
+        };
+        to_result(cx);
+        let refused = run(cx, OpenStudio {}, Level::Structure).await.unwrap_err();
+        assert!(refused.contains("Structure only"), "{refused}");
+        assert_eq!(workspace.update(cx, |view, _| view.active), 0);
+        assert!(run(cx, OpenStudio {}, Level::Ask).await.is_ok());
+        assert_eq!(workspace.update(cx, |view, _| view.tabs.len()), tabs);
+
         let state = run(cx, ReadStudio {}, Level::Read).await.unwrap();
+        assert_eq!(state, opened);
         let view = state["view"].to_string();
         let propose = || ProposeStudioView { view: view.clone() };
         for level in Level::ALL {
             let allowed = level != Level::Structure;
             let case = level.label();
-            for operation in [ReadStudio {}, propose()] {
+            for operation in [OpenStudio {}, ReadStudio {}, propose()] {
                 let forwarded = AgentPermission(Box::new(operation));
                 assert_eq!(run(cx, forwarded, level).await.is_ok(), allowed, "{case}");
             }
@@ -4247,6 +4261,104 @@ input()
             let refused = answer.await.unwrap_err().contains("Structure only");
             assert_eq!(refused, !allowed, "{case}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn the_agent_charts_a_query_without_an_open_tab(cx: &mut TestAppContext) {
+        use crate::agent_queries::State;
+        use crate::mcp::Operation::{self, *};
+        let dir = temp_dir("agent-visualize-query");
+        let (window, workspace, _, db, _) = open_agent_chat(cx, &dir);
+        let sessions = AgentSessions::default();
+        let run = |cx: &mut TestAppContext, operation: Operation, level: Level| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let grants = Grants::new([(db.session_key(), level)]);
+                    let agent = "Agent".into();
+                    view.agent_operation(operation, &agent, &grants, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let chart = |sql: &str| VisualizeQuery {
+            connection: "local".into(),
+            sql: sql.into(),
+        };
+        let tabs = |cx: &mut TestAppContext| workspace.update(cx, |view, _| view.tabs.len());
+        let history = |cx: &mut TestAppContext| {
+            workspace.update(cx, |view, cx| view.explorer.read(cx).recent_sql().len())
+        };
+        let before = tabs(cx);
+        // More rows than the agent is shown.
+        let sales = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 250) \
+                     select i % 3 as region, i as revenue from n";
+
+        // Nothing opens for what does not run, or cannot be charted whole.
+        let refused = run(cx, chart(sales), Level::Structure).await.unwrap_err();
+        assert!(refused.contains("Structure only"), "{refused}");
+        let too_many = "with recursive n(i) as (select 1 union all select i + 1 from n where i < \
+                        100001) select i from n";
+        for (sql, reason) in [
+            ("select 1 as n where 0", "no rows"),
+            (too_many, "exceeds 100000 rows"),
+            ("delete from items", ""),
+        ] {
+            let error = run(cx, chart(sql), Level::Read).await.unwrap_err();
+            assert!(error.contains(reason), "{sql}: {error}");
+            assert_eq!(tabs(cx), before, "{sql}");
+        }
+
+        let declined = run(cx, chart(sales), Level::Ask);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        assert!(declined.await.is_err());
+        assert_eq!(tabs(cx), before);
+
+        let recorded = history(cx);
+        let approved = run(cx, chart(sales), Level::Ask);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Run Query");
+        let state = approved.await.unwrap();
+        assert_eq!(state["rows"], 250);
+        assert_eq!(state["sample"]["rows"].as_array().unwrap().len(), 100);
+        assert_eq!(
+            state["fields"][1],
+            serde_json::json!({"name":"revenue","kind":"integer"})
+        );
+        assert_eq!(history(cx), recorded + 1);
+        // The query's tab and Visualize on it, in front.
+        workspace.update(cx, |view, cx| {
+            assert_eq!(view.tabs.len(), before + 2);
+            assert!(matches!(view.tabs[view.active], Tab::Studio(_)));
+            let queries = view.agent_queries.read(cx);
+            assert_eq!(queries.running(), 0);
+            assert_eq!(queries.finished()[0].state(), State::Done);
+        });
+
+        // The user still decides what is shown.
+        let field = |name: &str| serde_json::json!({"name":name,"occurrence":0});
+        let bars = serde_json::json!({
+            "chart":"bars","group":field("region"),"period":null,"split":null,
+            "measures":[{"type":"column","field":field("revenue"),"aggregate":"sum"}],
+        });
+        let dashboard = serde_json::json!({
+            "title":"Sales",
+            "charts":[bars, {"chart":"kpi","group":field("region"),"period":null,"split":null,
+                "measures":[{"type":"rows"}]}],
+            "filters":[],
+        });
+        let view = ProposeStudioView {
+            view: dashboard.to_string(),
+        };
+        let shown = run(cx, view, Level::Read);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Show View");
+        assert_eq!(
+            shown.await.unwrap(),
+            serde_json::json!({"applied":true,"charts":2,"dashboard":true})
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1526,7 +1526,8 @@ user that can only read.
   Turn them off to keep local file queries and results out of automatic reads.
   **Attach SQL** still lets you share a fragment manually in either chat mode.
 - Turning off `read_editor` also disables `propose_edit`, and turning off
-  `read_studio` also disables `propose_studio_view`.
+  `read_studio` also disables `visualize_query`, `open_studio` and
+  `propose_studio_view`.
 
 ### AI SQL completions
 
@@ -1618,12 +1619,22 @@ running it. A single **Undo** restores the previous text.
 
 ### Charts from the agent
 
-Open a local file or a result in [Visualize](#build-a-chart-or-pivot-table-in-visualize),
-keep its tab active and connect with Kuery tools. Ask “Read the Studio and
-build a dashboard of revenue by region and order status.” The agent reads
-the tab with `read_studio`: its fields and their kinds, the row count, a
-sample of up to 100 rows and the current chart or dashboard in the saved-view
-format. Type `@studio` to attach the same snapshot to a message yourself.
+Connect with Kuery tools and ask for the dashboard: “Build a dashboard of
+revenue by region and order status from the shop connection.” The agent
+writes a query and runs it with `visualize_query`. Kuery opens its rows in a
+query tab and in [Visualize](#build-a-chart-or-pivot-table-in-visualize),
+with nothing for you to prepare. At **Ask before each read** you approve the
+query first, and at **Structure only** the agent cannot run it. The query is
+read-only and loads up to 100,000 rows or 128 MiB. A larger result is
+refused, so the agent has to aggregate or filter it in SQL.
+
+To chart what you already have, keep the tab with the result or the local
+file active and ask for a dashboard of it: the agent opens Visualize with
+`open_studio`. In a Visualize tab, it reads the current state with
+`read_studio`. All three give the agent the fields and their kinds, the row
+count, a sample of up to 100 rows and the current chart or dashboard in the
+saved-view format. Type `@studio` to attach the same snapshot to a message
+yourself.
 
 The agent answers with `propose_studio_view`. Kuery checks the view against
 the tab's fields before asking you, then lists each chart's measures, group
@@ -1674,6 +1685,8 @@ describe the orders table and open a query to count orders by month.”
 | `propose_migration` | Ask to open a migration script of up to 32 KiB in a new read-only query tab for inspection. |
 | `read_editor`, `read_results` | The current selection or statement and a sample of the displayed SQL or File SQL result grid. |
 | `propose_edit` | Offer a replacement for the selection or statement for review. Requires `read_editor` and leaves the decision to you. |
+| `visualize_query` | Run a single SELECT or WITH query under the same checks and approval as `query_sql`, and open all its rows in a query tab and in Visualize. Requires `read_studio`. |
+| `open_studio` | Open Visualize on the completed result or data file in the active tab. Requires `read_studio`. |
 | `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
 | `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
