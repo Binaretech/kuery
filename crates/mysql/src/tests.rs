@@ -481,6 +481,7 @@ fn conforms() {
         opener: Arc::new(|access| open(&target(), access)),
         schema: "shop".into(),
         slow_query: "select benchmark(2000000000, md5('kuery'))".into(),
+        blocks_catalog: None,
     });
 }
 

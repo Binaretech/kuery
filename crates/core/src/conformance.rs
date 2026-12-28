@@ -26,6 +26,9 @@ pub struct Fixture {
     pub schema: String,
     /// A read that runs for seconds, to cancel.
     pub slow_query: String,
+    /// What a writer runs in a transaction so that catalog reads of a table
+    /// (its qualified name) wait for it, where the database has such a lock.
+    pub blocks_catalog: Option<fn(&str) -> String>,
 }
 
 /// Runs every check.
@@ -38,6 +41,8 @@ pub fn run(fixture: &Fixture) {
     previews_and_undoes(fixture);
     reads_its_catalog(fixture);
     cancels_a_running_query(fixture);
+    cancels_abandoned_work_and_nothing_else(fixture);
+    cancels_an_abandoned_catalog_read(fixture);
 }
 
 fn open(fixture: &Fixture, access: Access) -> Session {
@@ -365,4 +370,59 @@ pub fn cancels_a_running_query(fixture: &Fixture) {
     );
     // The session still works.
     assert_eq!(scalar(&reader, "select 1").as_deref(), Some("1"));
+}
+
+/// Work given up halfway (its reader gone, then its scope cancelled) stops,
+/// and the cancel never reaches what the session runs right after.
+pub fn cancels_abandoned_work_and_nothing_else(fixture: &Fixture) {
+    let reader = open(fixture, Access::ReadOnly);
+    // At different moments: before it starts, as it does, and well into it.
+    for wait in [0, 1, 5, 20, 60, 0, 2, 10, 40, 100, 300] {
+        let started = Instant::now();
+        let work = reader.scoped();
+        let rx = work.run_read_only(fixture.slow_query.clone(), RunOptions::default());
+        std::thread::sleep(Duration::from_millis(wait));
+        drop(rx);
+        work.cancel();
+        for value in ["1", "2", "3"] {
+            let next = block_on(reader.fetch_all(format!("select {value}"), RunOptions::default()));
+            let set =
+                next.unwrap_or_else(|error| panic!("select {value} after {wait} ms: {error}"));
+            assert_eq!(set.cell(0, 0), Some(Some(value)));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "abandoned after {wait} ms, it went on"
+        );
+    }
+}
+
+/// The same for a catalog read, held by another session's lock.
+pub fn cancels_an_abandoned_catalog_read(fixture: &Fixture) {
+    let Some(blocks) = fixture.blocks_catalog else {
+        return;
+    };
+    let scratch = Scratch::new(fixture, "catalog_cancel");
+    let table = scratch.table(fixture);
+    let reader = open(fixture, Access::ReadOnly);
+    drain(
+        scratch
+            .writer
+            .run_in_transaction(blocks(&scratch.name), RunOptions::default()),
+    )
+    .unwrap();
+    let started = Instant::now();
+    let work = reader.scoped();
+    let reading = work.definition(table.clone());
+    std::thread::sleep(Duration::from_millis(500));
+    work.cancel();
+    let outcome = block_on(reading).map(|_| ());
+    assert_eq!(outcome, Err(QueryError::Cancelled));
+    // Sooner than the wait for a lock gives up on its own.
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(4), "it took {elapsed:?}");
+    assert_eq!(scalar(&reader, "select 1").as_deref(), Some("1"));
+    block_on(scratch.writer.rollback()).unwrap();
+    let definition = block_on(reader.definition(table)).unwrap();
+    assert_eq!(definition.columns.len(), 3);
 }

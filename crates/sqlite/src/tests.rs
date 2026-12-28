@@ -516,6 +516,7 @@ fn conforms() {
         slow_query: "with recursive n(i) as (select 1 union all select i + 1 from n) \
                      select count(*) from n"
             .into(),
+        blocks_catalog: None,
     });
     let _ = std::fs::remove_dir_all(dir);
 }

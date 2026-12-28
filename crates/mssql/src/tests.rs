@@ -1064,6 +1064,7 @@ fn works_like_the_other_drivers() {
         opener: Arc::new(|access| open(&target(), access)),
         schema: "dbo".into(),
         slow_query: "waitfor delay '00:00:20'; select 1".into(),
+        blocks_catalog: Some(|table| format!("alter table {table} add extra int")),
     });
 }
 
