@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/Binaretech/kuery/compare/v0.10.1...v0.11.0) - 2026-12-28
+
+### Added
+
+- *(app)* [**breaking**] set what agents may do on each connection, read only by default
+- *(app)* see and cancel the queries agents run on your databases
+- *(app)* redesign agent chat and mention any open SQL tab or result
+
+### Fixed
+
+- *(app)* stop the agent's query on the database when you stop the agent
+- *(app)* connect to the installed Codex and Claude Code and explain agent errors
+- *(core)* cancel abandoned catalog reads without stopping other queries
+
 ## [0.10.1](https://github.com/Binaretech/kuery/compare/v0.10.0...v0.10.1) - 2026-12-26
 
 ### Performance
