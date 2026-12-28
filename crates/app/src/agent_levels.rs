@@ -137,10 +137,12 @@ impl Operation {
             ReadEditor {} => ("read_editor", Need::Shown),
             ReadResults {} => ("read_results", Need::Shown),
             ProposeEdit { .. } => ("propose_edit", Need::Shown),
+            OpenStudio {} => ("open_studio", Need::Shown),
             ReadStudio {} => ("read_studio", Need::Shown),
             ProposeStudioView { .. } => ("propose_studio_view", Need::Shown),
             ExplainQuery { .. } => ("explain_query", Need::Estimate),
             QuerySql { .. } => ("query_sql", Need::Query),
+            VisualizeQuery { .. } => ("visualize_query", Need::Query),
             ExplainAnalyze { .. } => ("explain_analyze", Need::Measure),
             RequestWrite { .. } => ("request_write", Need::Write),
         }
@@ -157,6 +159,7 @@ impl Operation {
             | ReadEditor {}
             | ReadResults {}
             | ProposeEdit { .. }
+            | OpenStudio {}
             | ReadStudio {}
             | ProposeStudioView { .. } => Vec::new(),
             ListSchemas { connection }
@@ -166,6 +169,7 @@ impl Operation {
             | OpenQuery { connection, .. }
             | OpenDiagram { connection, .. }
             | QuerySql { connection, .. }
+            | VisualizeQuery { connection, .. }
             | ExplainQuery { connection, .. }
             | ExplainAnalyze { connection, .. }
             | RequestWrite { connection, .. } => vec![connection],
@@ -241,12 +245,13 @@ mod tests {
     fn each_level_rules_on_every_tool() {
         use Rule::*;
         let expected = |name: &str| match name {
-            "query_sql" => [Refuse, Ask, Allow, Allow],
+            "query_sql" | "visualize_query" => [Refuse, Ask, Allow, Allow],
             "explain_analyze" => [Refuse, Ask, Ask, Ask],
             "request_write" => [Refuse, Refuse, Refuse, Ask],
             "explain_query"
             | "read_editor"
             | "read_results"
+            | "open_studio"
             | "read_studio"
             | "propose_edit"
             | "propose_studio_view" => [Refuse, Allow, Allow, Allow],

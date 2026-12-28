@@ -26,10 +26,14 @@ use serde_json::json;
 use sqlparser::ast::Statement;
 use sqlparser::parser::Parser;
 use std::pin::pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
 const MAX_ROWS: usize = 100;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_SQL: usize = 32 * 1024;
+/// What an agent's query may load into Visualize.
+const MAX_STUDIO_ROWS: usize = 100_000;
+const MAX_STUDIO_BYTES: usize = 128 * 1024 * 1024;
 
 impl Tab {
     fn agent_grid<'a>(
@@ -455,57 +459,12 @@ impl WorkspaceView {
                 json!({"opened":true,"executed":false})
             }
             QuerySql { connection, sql } => {
-                check_size(&sql)?;
                 let db = resolve(&connection)?;
-                let request = Request::new(agent, &db, need).sql(&sql);
-                let statement = sql.clone();
-                let job = if grants.check(&db, need)? == Rule::Ask {
-                    // Nobody should review what would be refused anyway.
-                    check_query(&db, &sql)?;
-                    kuery_core::read_only::check_in(db.session.dialect(), &sql)
-                        .map_err(|error| error.to_string())?;
-                    check_reviewable(&sql)?;
-                    let answer = window.prompt(
-                        PromptLevel::Info,
-                        &format!(
-                            "Run an agent query on {} ({})?",
-                            db.name,
-                            db.environment.label()
-                        ),
-                        Some(&format!(
-                            "{}\nThis reads data and shares up to {MAX_ROWS} rows with the agent.\n\n{sql}",
-                            db.target
-                        )),
-                        &["Cancel", "Run Query"],
-                        cx,
-                    );
-                    let (grants, sessions) = (grants.clone(), sessions.clone());
-                    self.ask_agent(
-                        request.needs_approval(),
-                        cx,
-                        async move |this, id, execution, cx| {
-                            let asked = Asked {
-                                id,
-                                need,
-                                db,
-                                grants,
-                            };
-                            asked
-                                .wait(answer, DECLINED_QUERY, &execution, &this, cx)
-                                .await?;
-                            let db = sessions.on(&asked.db);
-                            let work =
-                                async move { read(&db.ready(&execution).await?, statement).await };
-                            cx.background_spawn(work).await
-                        },
-                    )
-                } else {
-                    let db = sessions.on(&db);
-                    let work = async move |execution: Execution| {
-                        read(&db.ready(&execution).await?, statement).await
-                    };
-                    self.run_agent(request, work, cx)
-                };
+                let note =
+                    format!("This reads data and shares up to {MAX_ROWS} rows with the agent.");
+                let job = self.agent_read(
+                    agent, need, db, &sql, &note, None, grants, sessions, window, cx,
+                )?;
                 return Ok(cx.spawn(async move |this, cx| {
                     let answer = job.await;
                     let outcome = match &answer {
@@ -518,12 +477,51 @@ impl WorkspaceView {
                         Err(message) => format!("MCP · {message}"),
                     };
                     let entry = HistoryEntry::now(&connection, &sql, outcome, answer.is_err());
-                    this.update(cx, |view, cx| {
-                        view.explorer
-                            .update(cx, |explorer, cx| explorer.record(entry, cx))
-                    })
-                    .ok();
+                    this.update(cx, |view, cx| view.record_agent(entry, cx))
+                        .ok();
                     answer
+                }));
+            }
+            VisualizeQuery { connection, sql } => {
+                let db = resolve(&connection)?;
+                let note = format!(
+                    "This reads data, opens it in Visualize and shares up to {MAX_ROWS} rows with \
+                     the agent."
+                );
+                let kept = Kept::default();
+                let job = self.agent_read(
+                    agent,
+                    need,
+                    db.clone(),
+                    &sql,
+                    &note,
+                    Some(kept.clone()),
+                    grants,
+                    sessions,
+                    window,
+                    cx,
+                )?;
+                let grants = grants.clone();
+                return Ok(cx.spawn_in(window, async move |this, cx| {
+                    if let Err(message) = job.await {
+                        if message != DECLINED_QUERY {
+                            let outcome = format!("MCP · {message}");
+                            let entry = HistoryEntry::now(&connection, &sql, outcome, true);
+                            this.update(cx, |view, cx| view.record_agent(entry, cx))
+                                .ok();
+                        }
+                        return Err(message);
+                    }
+                    this.update_in(cx, |view, window, cx| {
+                        let current = view.explorer.read(cx).db_by_name(&connection);
+                        if !current.is_some_and(|current| current.same_session(&db)) {
+                            return Err("The connection changed. Run the query again.".to_owned());
+                        }
+                        grants.check(&db, need)?;
+                        view.open_agent_studio(db, sql, kept.take(), &grants, need, window, cx)
+                    })
+                    .map_err(|_| "Project closed.")??
+                    .await
                 }));
             }
             ExplainQuery { connection, sql } => {
@@ -577,15 +575,17 @@ impl WorkspaceView {
                 let db = resolve(&connection)?;
                 return self.request_agent_write(agent, db, sql, grants, window, cx);
             }
-            ReadStudio {} => {
-                let (studio, db) = self.agent_studio(grants, need, cx)?;
-                let (set, mut state) = studio.read(cx).agent_state();
-                let job = cx.background_spawn(async move {
-                    state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
-                    Ok(state)
-                });
-                return Ok(share(job, grants, db, need, cx));
+            OpenStudio {} => {
+                let tab = self.tabs.get(self.active);
+                if !matches!(tab, Some(Tab::Studio(_))) {
+                    self.open_studio(&crate::commands::OpenStudio, window, cx);
+                }
+                if !matches!(self.tabs.get(self.active), Some(Tab::Studio(_))) {
+                    return Err(NOTHING_TO_VISUALIZE.into());
+                }
+                return self.read_agent_studio(grants, need, cx);
             }
+            ReadStudio {} => return self.read_agent_studio(grants, need, cx),
             ProposeStudioView { view } => {
                 let (studio, db) = self.agent_studio(grants, need, cx)?;
                 let proposal = studio.read(cx).check_agent_view(&view)?;
@@ -625,6 +625,11 @@ impl WorkspaceView {
             Operation::ReadStudio {} | Operation::ProposeStudioView { .. } => {
                 self.studio_origin(cx).ok()?.1
             }
+            // It shows the active tab, or is there already.
+            Operation::OpenStudio {} => match self.studio_origin(cx) {
+                Ok((_, origin)) => origin,
+                Err(_) => self.tabs.get(self.active)?,
+            },
             _ => self.tabs.get(self.active)?,
         };
         tab.db(cx)
@@ -651,14 +656,126 @@ impl WorkspaceView {
             asked => (asked, false),
         };
         match asked {
-            ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. } => self
-                .shown_db(asked, cx)
-                .map_or(Ok(()), |db| check_active(&db, grants, need)),
+            ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. } | OpenStudio {} => {
+                self.shown_db(asked, cx)
+                    .map_or(Ok(()), |db| check_active(&db, grants, need))
+            }
             ReadStudio {} | ProposeStudioView { .. } if forwarding => {
                 self.agent_studio(grants, need, cx).map(drop)
             }
             _ => Ok(()),
         }
+    }
+
+    /// Runs one read for the agent, after the user's yes where the level says
+    /// so. It answers with a sample; `kept`, if any, gets every row.
+    #[allow(clippy::too_many_arguments)]
+    fn agent_read(
+        &mut self,
+        agent: &SharedString,
+        need: (&'static str, Need),
+        db: Db,
+        sql: &str,
+        note: &str,
+        kept: Option<Kept>,
+        grants: &Grants,
+        sessions: &AgentSessions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        check_size(sql)?;
+        let request = Request::new(agent, &db, need).sql(sql);
+        let statement = sql.to_owned();
+        let run = async move |db: AgentDb| match kept {
+            Some(kept) => read_all(&db, statement, kept).await,
+            None => read(&db, statement).await,
+        };
+        if grants.check(&db, need)? != Rule::Ask {
+            let db = sessions.on(&db);
+            let work = async move |execution: Execution| run(db.ready(&execution).await?).await;
+            return Ok(self.run_agent(request, work, cx));
+        }
+        // Nobody should review what would be refused anyway.
+        check_query(&db, sql)?;
+        kuery_core::read_only::check_in(db.session.dialect(), sql)
+            .map_err(|error| error.to_string())?;
+        check_reviewable(sql)?;
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!(
+                "Run an agent query on {} ({})?",
+                db.name,
+                db.environment.label()
+            ),
+            Some(&format!("{}\n{note}\n\n{sql}", db.target)),
+            &["Cancel", "Run Query"],
+            cx,
+        );
+        let (grants, sessions) = (grants.clone(), sessions.clone());
+        Ok(self.ask_agent(
+            request.needs_approval(),
+            cx,
+            async move |this, id, execution, cx| {
+                let asked = Asked {
+                    id,
+                    need,
+                    db,
+                    grants,
+                };
+                asked
+                    .wait(answer, DECLINED_QUERY, &execution, &this, cx)
+                    .await?;
+                let db = sessions.on(&asked.db);
+                let work = async move { run(db.ready(&execution).await?).await };
+                cx.background_spawn(work).await
+            },
+        ))
+    }
+
+    fn record_agent(&mut self, entry: HistoryEntry, cx: &mut Context<Self>) {
+        self.explorer
+            .update(cx, |explorer, cx| explorer.record(entry, cx));
+    }
+
+    /// Opens the rows of a read that ran for the agent in a query tab, and
+    /// Visualize on them. Nothing runs again.
+    #[allow(clippy::too_many_arguments)]
+    fn open_agent_studio(
+        &mut self,
+        db: Db,
+        sql: String,
+        events: Vec<Event>,
+        grants: &Grants,
+        need: (&'static str, Need),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        let title = Some("Agent query".into());
+        let tab = self.new_query_tab(db, title, Some(sql.clone()), None, window, cx);
+        let Tab::Query(query) = &tab else {
+            unreachable!()
+        };
+        query.update(cx, |query, cx| query.show_finished_read(sql, events, cx));
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, window, cx);
+        self.open_studio(&crate::commands::OpenStudio, window, cx);
+        self.read_agent_studio(grants, need, cx)
+    }
+
+    /// What the agent reads about the active Visualize tab.
+    fn read_agent_studio(
+        &self,
+        grants: &Grants,
+        need: (&'static str, Need),
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        let (studio, db) = self.agent_studio(grants, need, cx)?;
+        let (set, mut state) = studio.read(cx).agent_state();
+        let job = cx.background_spawn(async move {
+            state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
+            Ok(state)
+        });
+        Ok(share(job, grants, db, need, cx))
     }
 
     /// The active Visualize tab and the tab it came from.
@@ -667,7 +784,9 @@ impl WorkspaceView {
         cx: &App,
     ) -> Result<(&gpui_kit::Entity<crate::profile_view::Studio>, &Tab), String> {
         let Some(Tab::Studio(studio)) = self.tabs.get(self.active) else {
-            return Err("Open a Visualize tab in Kuery first.".into());
+            return Err(
+                "No Visualize tab is active. Use visualize_query or open_studio first.".into(),
+            );
         };
         let source = studio.read(cx).source_id();
         let origin = self
@@ -842,6 +961,8 @@ fn share<V: 'static>(
     })
 }
 
+const NOTHING_TO_VISUALIZE: &str =
+    "The active tab has no completed result or data file. Use visualize_query to run a query.";
 const DECLINED_QUERY: &str = "The user declined the query.";
 
 /// An execution that waits for the user's yes.
@@ -998,6 +1119,58 @@ async fn read(db: &AgentDb, sql: String) -> Outcome {
             }
             Event::Finished(_) => return Ok(sample(&set)?),
             Event::Failed(error) => return Err(error.into()),
+        }
+    }
+    Err("Query interrupted.".into())
+}
+
+/// Everything a read sent, for the tab that shows it.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<Event>>>);
+
+impl Kept {
+    fn take(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// [`read`] to the end, into `kept`. Charts of part of the rows would
+/// mislead, so a result over the limits is refused whole.
+async fn read_all(db: &AgentDb, sql: String, kept: Kept) -> Outcome {
+    check_query(db, &sql)?;
+    let received = db.session.run_read_only(sql, RunOptions::default());
+    let (mut events, mut rows, mut bytes) = (Vec::new(), 0, 0);
+    while let Ok(event) = received.recv().await {
+        match &event {
+            Event::Columns(columns) if columns.is_empty() || columns.len() > 128 => {
+                return Err("Choose a query returning between 1 and 128 columns.".into());
+            }
+            Event::Batch(batch) => {
+                rows += batch.rows();
+                bytes += batch.memory_size();
+                db.received(rows);
+                if rows > MAX_STUDIO_ROWS || bytes > MAX_STUDIO_BYTES {
+                    return Err(format!(
+                        "The result exceeds {MAX_STUDIO_ROWS} rows or {} MiB. Aggregate or \
+                         filter it in SQL.",
+                        MAX_STUDIO_BYTES / 1024 / 1024
+                    )
+                    .into());
+                }
+            }
+            _ => {}
+        }
+        match event {
+            Event::Failed(error) => return Err(error.into()),
+            Event::Finished(_) if rows == 0 => {
+                return Err("The query returned no rows to chart.".into());
+            }
+            Event::Finished(_) => {
+                events.push(event);
+                *kept.0.lock().unwrap_or_else(PoisonError::into_inner) = events;
+                return Ok(json!({"rows":rows}));
+            }
+            event => events.push(event),
         }
     }
     Err("Query interrupted.".into())
