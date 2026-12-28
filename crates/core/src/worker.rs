@@ -7,8 +7,8 @@
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 
@@ -49,6 +49,12 @@ pub(crate) struct State {
     /// A cancel came: some databases let a stopped statement end as if
     /// nothing happened, so the run checks this too.
     pub(crate) cancelled: AtomicBool,
+    /// Whether a cancel was sent to the server for this run, so the reader
+    /// leaving and a cancel at the same time do not send two: the second
+    /// could arrive once the next statement runs.
+    stopped: AtomicBool,
+    /// The [`Scope`] of the run, 0 for one without.
+    scope: AtomicU64,
     /// How many jobs were queued: each job's number is its place in line.
     sent: AtomicU64,
     /// Jobs numbered up to this one were queued before a cancel that came
@@ -68,6 +74,8 @@ impl State {
             running: AtomicBool::new(false),
             run: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            scope: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             cancel_before: AtomicU64::new(0),
             gate: Mutex::new(()),
@@ -94,6 +102,26 @@ impl State {
     }
 }
 
+/// Jobs that are cancelled together, and apart from the worker's others.
+/// Once cancelled, none of them begins a run again.
+struct Scope {
+    id: u64,
+    cancelled: AtomicBool,
+    /// When its first run began.
+    began: OnceLock<Instant>,
+}
+
+impl Scope {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::SeqCst),
+            cancelled: AtomicBool::new(false),
+            began: OnceLock::new(),
+        }
+    }
+}
+
 /// The adapter, on the worker's thread. Each contract adds its rules in an
 /// `impl Worker<dyn …>` of its own.
 pub(crate) struct Worker<A: ?Sized> {
@@ -105,6 +133,8 @@ pub(crate) struct Worker<A: ?Sized> {
     needs_reconnect: bool,
     /// The number of the job on the thread now.
     job: u64,
+    /// The scope of the job on the thread now.
+    scope: Option<Arc<Scope>>,
 }
 
 impl<A: ?Sized> Worker<A> {
@@ -129,11 +159,28 @@ impl<A: ?Sized> Worker<A> {
     }
 
     /// Refuses a run for a job queued before a cancel that came while
-    /// nothing ran: the cancel was for it.
+    /// nothing ran, or whose scope was cancelled: the cancel was for it.
     pub(crate) fn may_run(&self) -> Result<(), QueryError> {
-        match self.job <= self.state.cancel_before.load(Ordering::SeqCst) {
+        let scope_cancelled = self
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.cancelled.load(Ordering::SeqCst));
+        match scope_cancelled || self.job <= self.state.cancel_before.load(Ordering::SeqCst) {
             true => Err(QueryError::Cancelled),
             false => Ok(()),
+        }
+    }
+
+    /// Whether the job on the thread came from a [`Handle::scoped`] handle.
+    pub(crate) fn is_scoped(&self) -> bool {
+        self.scope.is_some()
+    }
+
+    /// Stops the run's statement on the server, unless a cancel already did.
+    pub(crate) fn stop_statement(&self) {
+        let _gate = self.state.gate();
+        if !self.state.stopped.swap(true, Ordering::SeqCst) {
+            (self.canceller)();
         }
     }
 
@@ -146,6 +193,12 @@ impl<A: ?Sized> Worker<A> {
         let _gate = self.state.gate();
         self.may_run()?;
         self.state.run.fetch_add(1, Ordering::SeqCst);
+        let scope = self.scope.as_ref().map_or(0, |scope| {
+            scope.began.get_or_init(Instant::now);
+            scope.id
+        });
+        self.state.scope.store(scope, Ordering::SeqCst);
+        self.state.stopped.store(false, Ordering::SeqCst);
         self.state.cancelled.store(false, Ordering::SeqCst);
         self.state.running.store(true, Ordering::SeqCst);
         Ok(())
@@ -190,6 +243,7 @@ impl<A: ?Sized + Driven> Worker<A> {
 pub(crate) struct Handle<A: ?Sized + Driven> {
     jobs: mpsc::Sender<Job<A>>,
     state: Arc<State>,
+    scope: Option<Arc<Scope>>,
 }
 
 impl<A: ?Sized + Driven> Clone for Handle<A> {
@@ -197,6 +251,7 @@ impl<A: ?Sized + Driven> Clone for Handle<A> {
         Self {
             jobs: self.jobs.clone(),
             state: self.state.clone(),
+            scope: self.scope.clone(),
         }
     }
 }
@@ -226,6 +281,7 @@ impl<A: ?Sized + Driven> Handle<A> {
                 let handle = Handle {
                     jobs,
                     state: state.clone(),
+                    scope: None,
                 };
                 let described = describe(&*adapter);
                 if sent.send(Ok((handle, described))).is_err() {
@@ -239,6 +295,7 @@ impl<A: ?Sized + Driven> Handle<A> {
                     opener: Box::new(open),
                     needs_reconnect: false,
                     job: 0,
+                    scope: None,
                 };
                 while let Ok(job) = queue.recv() {
                     if panic::catch_unwind(AssertUnwindSafe(|| job(&mut worker))).is_err() {
@@ -261,6 +318,30 @@ impl<A: ?Sized + Driven> Handle<A> {
         }
     }
 
+    /// A handle to the same worker whose [`Self::cancel`] stops only the
+    /// jobs sent through it and its clones: the running one, and for good
+    /// any still queued or sent later.
+    pub(crate) fn scoped(&self) -> Self {
+        Self {
+            scope: Some(Arc::new(Scope::new())),
+            ..self.clone()
+        }
+    }
+
+    /// When a [`Self::scoped`] handle's first run began, if any did.
+    pub(crate) fn began(&self) -> Option<Instant> {
+        self.scope.as_ref()?.began.get().copied()
+    }
+
+    /// Whether a run of a [`Self::scoped`] handle is on the thread now.
+    pub(crate) fn is_running(&self) -> bool {
+        let _gate = self.state.gate();
+        self.scope.as_ref().is_some_and(|scope| {
+            self.state.running.load(Ordering::SeqCst)
+                && self.state.scope.load(Ordering::SeqCst) == scope.id
+        })
+    }
+
     pub(crate) fn in_transaction(&self) -> bool {
         self.state.in_transaction.load(Ordering::SeqCst)
     }
@@ -281,9 +362,10 @@ impl<A: ?Sized + Driven> Handle<A> {
         F: FnOnce(&mut Worker<A>) -> Result<T, QueryError> + Send + 'static,
     {
         let (sent, received) = oneshot::channel();
-        let number = self.number();
+        let (number, scope) = (self.number(), self.scope.clone());
         let queued = self.jobs.send(Box::new(move |worker: &mut Worker<A>| {
             worker.job = number;
+            worker.scope = scope;
             let outcome = match panic::catch_unwind(AssertUnwindSafe(|| job(worker))) {
                 Ok(outcome) => outcome,
                 Err(payload) => {
@@ -311,12 +393,13 @@ impl<A: ?Sized + Driven> Handle<A> {
     {
         let (tx, rx) = async_channel::bounded(4);
         let unrun = Unrun(Some(tx.clone()));
-        let number = self.number();
+        let (number, scope) = (self.number(), self.scope.clone());
         // Not queued, or dropped from the queue when the worker ends: `unrun`
         // still ends the stream.
         let _ = self.jobs.send(Box::new(move |worker: &mut Worker<A>| {
             unrun.disarm();
             worker.job = number;
+            worker.scope = scope;
             let event = match panic::catch_unwind(AssertUnwindSafe(|| job(worker, &tx))) {
                 Ok(Ok(summary)) => E::finished(summary),
                 Ok(Err(error)) => E::failed(error),
@@ -335,11 +418,18 @@ impl<A: ?Sized + Driven> Handle<A> {
     /// while it goes on. Each try checks the run and stops it behind the
     /// gate, so one that comes as the run ends never reaches the next.
     /// With nothing running, the jobs queued before it never begin a run.
+    /// A [`Self::scoped`] handle stops only its own jobs.
     pub(crate) fn cancel(&self) {
         let state = self.state.clone();
         let run = {
             let _gate = state.gate();
-            if !state.running.load(Ordering::SeqCst) {
+            let running = state.running.load(Ordering::SeqCst);
+            if let Some(scope) = &self.scope {
+                scope.cancelled.store(true, Ordering::SeqCst);
+                if !running || state.scope.load(Ordering::SeqCst) != scope.id {
+                    return;
+                }
+            } else if !running {
                 let sent = state.sent.load(Ordering::SeqCst);
                 state.cancel_before.store(sent, Ordering::SeqCst);
                 return;
@@ -350,7 +440,7 @@ impl<A: ?Sized + Driven> Handle<A> {
         let _ = std::thread::Builder::new()
             .name("kuery-cancel".into())
             .spawn(move || {
-                for _ in 0..40 {
+                for attempt in 0..40 {
                     {
                         let _gate = state.gate();
                         if !state.running.load(Ordering::SeqCst)
@@ -358,7 +448,10 @@ impl<A: ?Sized + Driven> Handle<A> {
                         {
                             break;
                         }
-                        (state.canceller())();
+                        // Still running at a later try: the stop missed it.
+                        if !state.stopped.swap(true, Ordering::SeqCst) || attempt > 0 {
+                            (state.canceller())();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }

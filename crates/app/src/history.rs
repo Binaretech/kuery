@@ -46,7 +46,7 @@ impl HistoryEntry {
             path: None,
             outcome,
             failed,
-            at: unix_now(),
+            at: now(),
         }
     }
 }
@@ -103,7 +103,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-fn unix_now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -111,7 +111,7 @@ fn unix_now() -> u64 {
 
 /// `just now`, `5 min ago`, `3 h ago`, `2 d ago`.
 pub fn ago(at: u64) -> String {
-    ago_from(at, unix_now())
+    ago_from(at, now())
 }
 
 fn ago_from(at: u64, now: u64) -> String {

@@ -701,7 +701,7 @@ impl QueryTab {
         &mut self,
         session: Session,
         cx: &mut Context<Self>,
-    ) -> futures::channel::oneshot::Receiver<Result<u64, String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<u64, QueryError>> {
         let (tx, rx) = futures::channel::oneshot::channel();
         self.write = WriteState::On(WriteSession::new(session, WriteKind::Transactional));
         self.watch_idle(cx);
@@ -713,7 +713,7 @@ impl QueryTab {
         &mut self,
         sql: String,
         writes: bool,
-        mut report: Option<futures::channel::oneshot::Sender<Result<u64, String>>>,
+        mut report: Option<futures::channel::oneshot::Sender<Result<u64, QueryError>>>,
         cx: &mut Context<Self>,
     ) {
         // A write goes on when its receiver is dropped (it sends no rows to
@@ -767,9 +767,7 @@ impl QueryTab {
                         if report.is_some() {
                             let outcome = match &event {
                                 Event::Finished(summary) => Some(Ok(summary.affected)),
-                                Event::Failed(_) => {
-                                    Some(Err("Write failed. Check the query tab in Kuery.".into()))
-                                }
+                                Event::Failed(error) => Some(Err(error.clone())),
                                 _ => None,
                             };
                             if let Some(outcome) = outcome
@@ -1099,6 +1097,10 @@ impl QueryTab {
     }
 
     fn cancel_query(&mut self, _: &CancelQuery, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_running(cx);
+    }
+
+    pub(crate) fn cancel_running(&mut self, cx: &mut Context<Self>) {
         if let RunState::Running { .. } = self.run {
             match &self.write {
                 WriteState::On(write) => write.session.cancel(),
@@ -1517,7 +1519,7 @@ impl QueryTab {
         }
     }
 
-    fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         matches!(self.run, RunState::Running { .. })
     }
 

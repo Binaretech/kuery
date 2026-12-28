@@ -10,7 +10,8 @@
 //! server rolls back the whole transaction, so the next `rollback to` fails),
 //! and `select lost` the way a dropped connection does. `select panic` and
 //! `update panic` panic, like a driver with a bug. A session opened with
-//! [`open_failing`] also fails the statements it names.
+//! [`open_failing`] also fails the statements it names. The definition of a
+//! table named `slow` runs until cancelled and then fails, as SQLite's does.
 
 use std::sync::Mutex;
 
@@ -23,9 +24,14 @@ use crate::edit::{self, EditTarget, KeyValue, RowChange};
 use crate::sql::{MYSQL, POSTGRES, SQLITE};
 
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<String>>>);
+struct Log(Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
 
 impl Log {
+    /// Ends what runs until cancelled, without a cancel.
+    fn stop(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
+
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
@@ -156,7 +162,17 @@ impl Adapter for Fake {
         })
     }
 
-    fn definition(&mut self, _: &TableRef) -> Result<TableDefinition, QueryError> {
+    fn definition(&mut self, table: &TableRef) -> Result<TableDefinition, QueryError> {
+        if table.name == "slow" {
+            self.log.0.lock().unwrap().push("definition".into());
+            while !self.stop.swap(false, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return Err(QueryError::Database {
+                code: String::new(),
+                message: "interrupted".into(),
+            });
+        }
         Ok(TableDefinition::default())
     }
 
@@ -207,7 +223,7 @@ fn open_failing(
         Ok(Box::new(Fake {
             dialect,
             log: opener_log.clone(),
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: opener_log.1.clone(),
             gone: None,
             failing,
         }))
@@ -607,6 +623,113 @@ fn only_a_cancelled_statement_is_cancelled_on_the_server() {
     assert!(!log.iter().any(|sql| sql == "cancel"), "{log:?}");
 }
 
+/// Waits until the fake adapter was asked for `what`.
+fn wait_for(log: &Log, what: &str) {
+    let started = Instant::now();
+    while !log.0.lock().unwrap().iter().any(|sql| sql == what) {
+        assert!(started.elapsed() < Duration::from_secs(5), "no {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_reader_that_goes_away_after_the_end_cancels_nothing() {
+    let (session, log) = open(Access::ReadOnly);
+    // Its only batch goes out once the statement is over.
+    let rx = session.run_read_only("select 3".into(), RunOptions::default());
+    assert!(matches!(block_on(rx.recv()), Ok(Event::Columns(_))));
+    assert!(matches!(block_on(rx.recv()), Ok(Event::Types(_))));
+    drop(rx);
+    drain(session.run_read_only("select 2".into(), RunOptions::default()))
+        .1
+        .unwrap();
+    let log = log.take();
+    let ran = log.iter().position(|sql| sql == "select 3").unwrap();
+    assert_ne!(
+        log.get(ran + 1).map(String::as_str),
+        Some("cancel"),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_cancelled_catalog_read_ends_as_cancelled_and_the_session_goes_on() {
+    let (session, log) = open(Access::ReadWrite);
+    let slow = || TableRef::new("shop", "slow");
+    let work = session.scoped();
+    let reading = work.definition(slow());
+    wait_for(&log, "definition");
+    work.cancel();
+    assert_eq!(block_on(reading).err(), Some(QueryError::Cancelled));
+    // The work cancelled starts nothing more; the session does.
+    assert_eq!(block_on(work.overview()).err(), Some(QueryError::Cancelled));
+    block_on(session.overview()).unwrap();
+    block_on(session.scoped().overview()).unwrap();
+
+    // Inside an open transaction it only undoes its own savepoint.
+    drain(session.run_in_transaction("update 1".into(), RunOptions::default()))
+        .1
+        .unwrap();
+    log.take();
+    let work = session.scoped();
+    let reading = work.definition(slow());
+    wait_for(&log, "definition");
+    work.cancel();
+    assert_eq!(block_on(reading).err(), Some(QueryError::Cancelled));
+    assert!(session.in_transaction());
+    let log = log.take();
+    assert_eq!(log[0], "savepoint kuery_read");
+    assert_eq!(
+        log[log.len() - 2..],
+        [
+            "rollback to savepoint kuery_read",
+            "release savepoint kuery_read"
+        ]
+    );
+}
+
+#[test]
+fn cancelling_a_query_behind_a_catalog_read_leaves_the_catalog_alone() {
+    let (session, log) = open(Access::ReadOnly);
+    let reading = session.definition(TableRef::new("shop", "slow"));
+    wait_for(&log, "definition");
+    let waiting = session.run_read_only("select 1".into(), RunOptions::default());
+    session.cancel();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!log.0.lock().unwrap().iter().any(|sql| sql == "cancel"));
+    // End the catalog read by hand: only the query was cancelled.
+    log.stop();
+    assert!(matches!(
+        block_on(reading),
+        Err(QueryError::Database { .. })
+    ));
+    assert!(matches!(drain(waiting).1, Err(QueryError::Cancelled)));
+}
+
+#[test]
+fn cancelling_scoped_work_leaves_the_rest_of_the_session() {
+    let (session, log) = open(Access::ReadOnly);
+    let options = RunOptions::default;
+    let (first, second) = (session.scoped(), session.scoped());
+    let running = first.run_read_only("select slow".into(), options());
+    wait_for(&log, "select slow");
+    let abandoned = second.run_read_only("select 2".into(), options());
+    let other = session.run_read_only("select 3".into(), options());
+    // The second is only waiting: what runs is not its own.
+    assert!(first.is_running() && first.began().is_some());
+    assert!(!second.is_running() && second.began().is_none());
+    second.cancel();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!log.0.lock().unwrap().iter().any(|sql| sql == "cancel"));
+    first.cancel();
+    assert!(matches!(drain(running).1, Err(QueryError::Cancelled)));
+    assert!(matches!(drain(abandoned).1, Err(QueryError::Cancelled)));
+    assert_eq!(drain(other).1.unwrap().rows, 3);
+    assert!(!first.is_running() && first.began().is_some());
+    assert!(second.began().is_none());
+    assert!(!log.take().contains(&"select 2".to_string()));
+}
+
 #[test]
 fn composes_completion_and_diagrams_from_the_catalog() {
     let (session, log) = open(Access::ReadOnly);
@@ -817,4 +940,79 @@ fn reconnects_transparently_when_an_idle_connection_drops() {
         Ok(Event::Failed(QueryError::Cancelled))
     ));
     assert_eq!(cancels.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_cancellable_catalog_read_still_retries_on_a_dropped_idle_connection() {
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log = Log::default();
+    let opener: Opener = {
+        let (opened, log) = (opened.clone(), log.clone());
+        Arc::new(move |_| {
+            // The first connection drops at its first read.
+            let first = opened.fetch_add(1, Ordering::SeqCst) == 0;
+            Ok(Box::new(Dropped(
+                first,
+                Fake {
+                    dialect: &POSTGRES,
+                    log: log.clone(),
+                    stop: Arc::default(),
+                    gone: None,
+                    failing: &[],
+                },
+            )))
+        })
+    };
+    let session = block_on(Session::open(opener, Access::ReadOnly)).unwrap();
+    let overview = block_on(session.scoped().overview()).unwrap();
+    assert_eq!(overview.schemas, ["shop"]);
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+}
+
+/// A [`Fake`] whose connection was already gone when `.0`.
+struct Dropped(bool, Fake);
+
+impl Adapter for Dropped {
+    fn dialect(&self) -> &'static Dialect {
+        self.1.dialect()
+    }
+
+    fn server(&self) -> String {
+        self.1.server()
+    }
+
+    fn execute(&mut self, sql: &str, rows: &mut dyn RowSink) -> Result<u64, QueryError> {
+        self.1.execute(sql, rows)
+    }
+
+    fn limit(&mut self, options: &RunOptions) -> Result<(), QueryError> {
+        match self.0 {
+            true => Err(QueryError::Connection("connection closed".into())),
+            false => self.1.limit(options),
+        }
+    }
+
+    fn canceller(&self) -> Canceller {
+        self.1.canceller()
+    }
+
+    fn overview(&mut self) -> Result<CatalogOverview, QueryError> {
+        self.1.overview()
+    }
+
+    fn definition(&mut self, table: &TableRef) -> Result<TableDefinition, QueryError> {
+        self.1.definition(table)
+    }
+
+    fn columns(&mut self, schema: Option<&str>) -> Result<Vec<CatalogColumn>, QueryError> {
+        self.1.columns(schema)
+    }
+
+    fn foreign_keys(&mut self, schema: &str) -> Result<Vec<ForeignKey>, QueryError> {
+        self.1.foreign_keys(schema)
+    }
+
+    fn search_path(&mut self) -> Result<Vec<String>, QueryError> {
+        self.1.search_path()
+    }
 }

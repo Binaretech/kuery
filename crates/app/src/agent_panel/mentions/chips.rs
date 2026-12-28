@@ -5,6 +5,8 @@ use super::*;
 struct Chip {
     item: Mention,
     data: String,
+    /// The connections its data came from.
+    from: Vec<SessionKey>,
 }
 
 #[derive(Default)]
@@ -14,7 +16,7 @@ pub(in crate::agent_panel) struct Attachments {
 }
 
 impl Attachments {
-    pub(super) fn add(&mut self, item: Mention, data: String) {
+    pub(super) fn add(&mut self, item: Mention, data: String, from: Vec<SessionKey>) {
         let existing = self
             .chips
             .iter()
@@ -29,7 +31,7 @@ impl Attachments {
                 }
                 _ => false,
             });
-        let chip = Chip { item, data };
+        let chip = Chip { item, data, from };
         if let Some(index) = existing {
             self.chips[index] = chip;
         } else {
@@ -50,16 +52,28 @@ impl Attachments {
         &self,
         message: &str,
         workspace: &WeakEntity<WorkspaceView>,
-        allowed: &[SessionKey],
+        grants: &Grants,
         cx: &App,
     ) -> Result<String, String> {
         use std::fmt::Write as _;
         let mut prompt = message.to_owned();
         for chip in &self.chips {
+            // Attached before the level changed.
+            let refused = |key| {
+                let level = grants.level_of(key);
+                level.is_some_and(|level| level.rule(Need::Shown) == Rule::Refuse)
+            };
+            if chip.from.iter().any(refused) {
+                return Err(format!(
+                    "{} has data from a connection you set to \"{}\". Remove the chip or change the level.",
+                    chip.item.label(),
+                    Level::Structure.label()
+                ));
+            }
             if let Source::Result(id, generation) = chip.item.source {
                 let current = workspace.upgrade().and_then(|ws| {
                     ws.read(cx)
-                        .mention_tabs(allowed, cx)
+                        .mention_tabs(grants, cx)
                         .find(|tab| tab.id == id)
                         .and_then(|tab| tab.result(cx))
                 });

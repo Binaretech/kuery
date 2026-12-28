@@ -42,6 +42,7 @@ actions!(
         NewConnection,
         OpenSchemaDiagram,
         ShowServerActivity,
+        ShowAgentQueries,
         OpenDataFile,
         QueryDataFiles,
         OpenStudio,
@@ -194,6 +195,14 @@ pub const COMMANDS: &[Command] = &[
         action: action!(ToggleAgentChat),
         defaults: &["secondary-shift-a"],
         context: Some("Workspace"),
+    },
+    Command {
+        id: "agent.queries",
+        title: "Show Agent Queries",
+        category: "Agent",
+        action: action!(ShowAgentQueries),
+        defaults: &[],
+        context: None,
     },
     Command {
         id: "agent.explain",

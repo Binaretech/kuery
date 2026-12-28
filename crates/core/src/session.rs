@@ -209,6 +209,29 @@ impl Session {
         Session::open(self.shared.opener.clone(), access)
     }
 
+    /// The same session for one piece of work that may be abandoned:
+    /// [`Self::cancel`] on what this returns (or its clones) stops only the
+    /// reads started through it, catalog reads too, whether they run or
+    /// wait, and it starts no more. Other work on the session goes on.
+    pub fn scoped(&self) -> Session {
+        Session {
+            handle: self.handle.scoped(),
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// When the first read of a [`Self::scoped`] session left the queue and
+    /// began; `None` before that, or when it is not one.
+    pub fn began(&self) -> Option<Instant> {
+        self.handle.began()
+    }
+
+    /// Whether a read of a [`Self::scoped`] session runs now. After a cancel
+    /// it goes false once the database stopped.
+    pub fn is_running(&self) -> bool {
+        self.handle.is_running()
+    }
+
     pub fn dialect(&self) -> &'static Dialect {
         self.shared.dialect
     }
@@ -362,7 +385,8 @@ impl Session {
     }
 
     /// Stops the running statement, if any: now, and again every quarter
-    /// second while it goes on.
+    /// second while it goes on. Catalog reads go on, as the sidebar may be
+    /// waiting for them, unless they came from a [`Self::scoped`] session.
     pub fn cancel(&self) {
         self.handle.cancel();
     }
@@ -587,9 +611,26 @@ impl Worker<dyn Adapter> {
         &mut self,
         mut job: impl FnMut(&mut dyn Adapter) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
-        self.read_with_retry(&RunOptions::default(), |worker| {
+        // Not a run otherwise: a cancel meant for a query waiting behind it
+        // would stop the sidebar's catalog and let the query go.
+        let cancellable = self.is_scoped();
+        if cancellable {
+            self.begin_run()?;
+        }
+        let outcome = self.read_with_retry(&RunOptions::default(), |worker| {
             job(worker.adapter.as_mut())
-        })
+        });
+        if !cancellable {
+            return outcome;
+        }
+        // Some drivers report a stopped catalog query as any other failure.
+        let stopped = self.state.cancelled.load(Ordering::SeqCst)
+            && !matches!(outcome, Err(QueryError::Connection(_)));
+        let outcome = self.end_run(outcome);
+        if stopped {
+            return Err(QueryError::Cancelled);
+        }
+        outcome
     }
 
     fn read(
@@ -1007,12 +1048,13 @@ impl Worker<dyn Adapter> {
             first_batch_after: None,
         };
         for statement in statements(self.dialect(), sql) {
-            let outcome = self
-                .adapter
-                .execute(&statement, &mut stream)
-                .and_then(|changed| stream.flush().map(|()| changed));
-            match outcome {
-                Ok(changed) => summary.affected += changed,
+            match self.adapter.execute(&statement, &mut stream) {
+                Ok(changed) => {
+                    // The statement is over: with the reader gone there is
+                    // nothing left to stop.
+                    stream.flush()?;
+                    summary.affected += changed;
+                }
                 Err(error) => {
                     // The reader went away and the statement stopped for it:
                     // stop it on the server too. Not when the server reported
@@ -1020,7 +1062,7 @@ impl Worker<dyn Adapter> {
                     // cancel that arrives after the statement ended stops the
                     // next one (Postgres cancels whatever the connection runs).
                     if stream.reader_gone.get() && matches!(error, QueryError::Cancelled) {
-                        (self.canceller)();
+                        self.stop_statement();
                     }
                     return Err(error);
                 }

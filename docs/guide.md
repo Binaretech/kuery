@@ -1329,11 +1329,12 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    script. Remove any sensitive values.
 3. Press Enter to send or Shift+Enter for a new line. Sending before you
    connect starts a **Chat only** session with the selected provider. Editing
-   the draft while it connects cancels that send. **Stop** requests
-   cancellation. **Copy** copies the reply. Review any SQL before running
+   the draft while it connects cancels that send. **Stop** asks the agent to
+   stop and cancels the query it is running through Kuery on the database.
+   **Copy** copies the reply. Review any SQL before running
    it in the editor. **Disconnect** stops the agent, even if it is waiting
-   for a response. Connecting again starts a fresh conversation unless you
-   select **Resume from history**.
+   for a response, and its query with it. Connecting again starts a fresh
+   conversation unless you select **Resume from history**.
 
 ### Ask from the editor
 
@@ -1474,22 +1475,56 @@ future calls. The agent may still remember content shared earlier.
 
 ### Tool permissions
 
-Open your SQL connections first. In **Chat only → Permissions…**,
-choose the connections to share and uncheck any individual tools you want
-to disable. Click **Done**, then **Chat only → Connect with Kuery tools**.
+Open your SQL connections first. In **Chat only → Permissions…**, choose the
+connections to share and the level of each one. Click **Done**, then **Chat
+only → Connect with Kuery tools**.
 
-- Open development and staging connections start selected. Production
-  connections require an explicit selection for each chat.
+| Level | Structure | Queries | Writes |
+| --- | --- | --- | --- |
+| **Structure only** | Yes | No | No |
+| **Ask before each read** | Yes | You approve each one | No |
+| **Read only** (default) | Yes | Yes | No |
+| **Write with approval** | Yes | Yes | You approve each one |
+
+- Every connection starts at **Read only**, development included. To let an
+  agent request writes, choose **Write with approval**. Production must also
+  be unlocked for writes, as in the editor.
+- **Structure only** shares schemas, tables, keys, indexes and statistics. It
+  also keeps back what your tabs show from that connection: SQL, results,
+  plans, history, Visualize tabs and `@` mentions of them. **Attach SQL** still
+  works, since you choose that text yourself.
+- `explain_query` works from **Ask before each read** up without asking. It
+  doesn't run the query, but a plan can show literal values. `explain_analyze`
+  runs the query, so it always asks, and **Structure only** refuses it.
+- With **Ask before each read**, Kuery shows the whole query, its connection
+  and environment. It must fit the dialog: up to 2000 characters and 30 lines.
+
+The level in force is always visible below the message field. Change it there
+or in **Permissions…**, even while the agent responds; it applies at once,
+without reconnecting. Lowering it cancels the agent's queries that the new
+level doesn't allow and discards their pending approvals. A write you already
+approved and that started goes on in its **Agent write** tab. What the agent
+already read stays in its conversation.
+
+Kuery remembers the levels of development and staging connections for each
+project in your local settings, never in the project file. A saved level it
+doesn't recognize counts as **Read only**. Production connections are shared by
+hand for one chat, and their level lasts as long.
+
+**Levels cover only Kuery's tools.** The agent runs on your computer with your
+system permissions, so it could reach a database by itself, for example with
+credentials it finds in a file. For a strong guarantee, connect with a database
+user that can only read.
+
 - A new or reconnected database is outside the current chat's permissions,
   even if its name matches a previously shared connection. Disconnect and
-  reconnect the agent to update access.
-- Tool choices apply across the selected connections and stay in this
-  window. Disabled tools are hidden from the agent and Kuery rejects direct
-  calls to them. For example, turn off `request_write` to prevent write
-  requests or `explain_analyze` to allow only estimates through the plan tools.
-- `read_editor` and `read_results` also cover File SQL. Turn them off to
-  keep local file queries and results out of automatic reads. **Attach SQL**
-  still lets you share a fragment manually in either chat mode.
+  reconnect the agent to share it.
+- **Advanced: individual tools** turns off single tools for every connection.
+  These choices stay in this window. Disabled tools are hidden from the agent
+  and Kuery rejects direct calls to them, whatever the level.
+- `read_editor` and `read_results` also cover File SQL, which has no level.
+  Turn them off to keep local file queries and results out of automatic reads.
+  **Attach SQL** still lets you share a fragment manually in either chat mode.
 - Turning off `read_editor` also disables `propose_edit`, and turning off
   `read_studio` also disables `propose_studio_view`.
 
@@ -1497,7 +1532,8 @@ to disable. Click **Done**, then **Chat only → Connect with Kuery tools**.
 
 Inline suggestions are off by default. To try them, open a database query
 tab and **Agent Chat**. In **Permissions**, select the connection and enable
-**AI SQL completions for this project**. Keep `read_editor`, `list_schemas`,
+**AI SQL completions for this project**. Its level can be any but
+**Structure only**. Keep `read_editor`, `list_schemas`,
 `list_tables` and `describe_table` enabled. Choose **Connect with Kuery tools**.
 You can also toggle suggestions in the **Kuery tools** menu while connected.
 
@@ -1615,12 +1651,21 @@ to the server. The chat lists the tools requested for each message.
 **Disconnect** ends access. Hiding the panel keeps the
 conversation running.
 
+Each conversation opens a read-only session of its own on every SQL connection
+it uses, so a slow agent query never holds up the sidebar or your tabs. Stop,
+Disconnect, closing the window or the agent cancelling its request cancels
+what that session is running on the database, plans and catalog reads
+included. Your own queries keep running. So does a write you approved with
+**Run in Transaction**: it stays in its **Agent write** tab for you to cancel,
+commit or roll back. Reconnecting or closing the connection also closes the
+agent's session on it.
+
 With a shared SQL connection, try “List the tables on the active connection,
 describe the orders table and open a query to count orders by month.”
 
 | Tools | Scope |
 | --- | --- |
-| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments and catalog metadata. Connection passwords and URLs stay in Kuery. |
+| `list_connections`, `list_schemas`, `list_tables`, `describe_table` | Selected SQL connections in this project. Kuery shares names, dialects, environments, levels and catalog metadata. Connection passwords and URLs stay in Kuery. |
 | `list_indexes`, `list_constraints` | Index definitions and sizes when available, plus the constraints reported by the driver. |
 | `get_relationships` | Incoming and outgoing foreign keys within a schema, including column pairs and delete rules. |
 | `get_table_stats` | Estimated rows, storage and structural counts. A null value means the engine did not provide it. |
@@ -1632,10 +1677,10 @@ describe the orders table and open a query to count orders by month.”
 | `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
 | `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
-| `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks. The sidebar history records the query. |
+| `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks, after your approval at **Ask before each read**. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
 | `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |
-| `request_write` | Ask to run one INSERT, UPDATE or DELETE. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
+| `request_write` | Ask to run one INSERT, UPDATE or DELETE, only at **Write with approval**. Review the SQL, connection and environment in Kuery. Cancel or choose **Run in Transaction**. |
 
 For example, ask “Compare the public schema on staging with development.
 Summarize the differences and propose a migration for staging.” Share both
@@ -1655,19 +1700,58 @@ executes the query and may put load on the server. The plan can include
 literal values. Kuery returns up to 64 KiB of plan text and marks longer
 plans as `truncated`.
 
-While answering a message, the agent can read shared connections without
-asking for each read. The editor and data may contain secrets. Use **Chat
+While answering a message, the agent can read shared connections as far as
+[their level](#tool-permissions) allows. The editor and data may contain secrets. Use **Chat
 only** for sensitive projects. Query and grid samples include at most
 100 rows and 128 columns,
 with a 64 KiB budget for column names and values. Check `truncated` before
 drawing conclusions from a sample.
 
-Some agents ask for permission before forwarding a tool call. **Allow Once**
-applies to that call. Kuery still asks separately before each write.
+Some agents ask for permission before forwarding a tool call. Kuery answers
+for you: yes to its own tools when the level allows the call or Kuery itself
+will ask you, and no to anything else. Kuery asks before each write.
 Production also requires the usual session unlock. Approved writes run in
 a new **Agent write** tab. Only you can **Commit** or **Roll Back** there.
 Stopping the chat does not undo an approved operation. Check the tab for
 its outcome. Use the editor for scripts, schema changes and larger writes.
+
+### Agent Queries
+
+"Show Agent Queries" in the command palette (`agent.queries` in the keymap)
+opens a tab with everything agents run on this window's databases through
+Kuery's tools: queries, plans, catalog reads and approved writes. Each row
+shows its state, how long it has taken, the rows received, the agent, the
+connection with its environment, the tool and the SQL. Catalog reads have no
+SQL to show, as Kuery chooses their statements. What you attach with `@` and
+reads a database is listed too, as yours.
+
+| State | Meaning |
+| --- | --- |
+| Waiting for approval | Kuery asks you first. Nothing has run. |
+| Queued | Waits for the agent's session to open or finish something else. |
+| Running | Runs on the database. After five seconds it stands out as long. |
+| Cancelling | Kuery asked the database to stop it and waits until it does. |
+| Done, Cancelled, Failed, Timed out | How it ended. |
+
+**Cancel** stops that one, without asking, and no other; **Cancel All** stops
+all that run or wait their turn. The same **Cancel** is on the running tool
+call in the chat. The chat goes on: the agent is told "Cancelled by the user.
+Do not retry it without asking." One that ends just before the cancel arrives
+counts as done. While any runs, the status bar shows how many, and a click
+there opens the tab.
+
+Select a row to read its SQL in full and why it failed, copy it, or open it
+in a query tab, which does not run it. An approved write also offers **Show
+Write Tab**. Cancelling it is the same as cancelling it in that tab: only you
+commit or roll back there. "Done" means the statement ended, not that it was
+committed.
+
+The elapsed time counts from when Kuery handed over the first statement, so
+it includes the network, and leaves out the wait before it. The rows are those
+received, up to 101: one more than the agent gets, to know if there are more.
+Neither says how much CPU or memory the server uses; see
+[Server activity](#server-activity) for its side. The list keeps the last 200
+that finished, in memory only, and is gone when the window closes.
 
 ## Commands and shortcuts
 

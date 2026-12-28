@@ -73,6 +73,27 @@ impl Mention {
     }
 }
 
+impl WorkspaceView {
+    /// The connections whose SQL, plans or rows `source` carries.
+    fn mention_origin(&self, source: &Source, grants: &Grants, cx: &App) -> Vec<SessionKey> {
+        let dbs = match source {
+            Source::Tool(Operation::AttachHistory) => self.agent_databases(cx),
+            Source::Tool(operation) if operation.need().1 == Need::Shown => {
+                self.shown_db(operation, cx).into_iter().collect()
+            }
+            Source::Tool(_) => Vec::new(),
+            Source::Console(id) | Source::Result(id, _) => {
+                self.tab_db(*id, cx).into_iter().collect()
+            }
+        };
+        let dbs = dbs.iter().filter(|db| {
+            let level = grants.level(db);
+            level.is_some_and(|level| level.rule(Need::Shown) != Rule::Refuse)
+        });
+        dbs.map(Db::session_key).collect()
+    }
+}
+
 fn token(text: &str, cursor: usize) -> Option<Range<usize>> {
     let before = text.get(..cursor)?;
     let start = before.rfind('@')?;
@@ -102,7 +123,7 @@ impl AgentPanel {
         let workspace = self.workspace.upgrade()?;
         let view = workspace.read(cx);
         let mut items = Vec::new();
-        for tab in view.mention_tabs(&chat.allowed, cx) {
+        for tab in view.mention_tabs(&chat.grants, cx) {
             let found = matches(&tab.title)
                 || matches(&tab.connection)
                 || matches(&tab.title.replace(' ', ""));
@@ -173,7 +194,7 @@ impl AgentPanel {
         let mut schemas = BTreeSet::new();
         let mut tables = 0;
         for (db, info) in view.mention_tables(cx) {
-            if !chat.allowed.iter().any(|key| key.matches(db)) {
+            if !chat.grants.shares(db) {
                 continue;
             }
             let connection = db.name.to_string();
@@ -394,9 +415,13 @@ impl AgentPanel {
         if token(&before, range.end) != Some(range.clone()) {
             return;
         }
+        let from = workspace
+            .read(cx)
+            .mention_origin(&item.source, &chat.grants, cx);
         let job = match item.source.clone() {
             Source::Tool(operation) => workspace.update(cx, |view, cx| {
-                view.agent_operation(operation, &chat.allowed, window, cx)
+                let agent = "You (@ mention)".into();
+                view.agent_operation(operation, &agent, &chat.grants, &chat.sessions, window, cx)
             }),
             Source::Console(id) | Source::Result(id, _) => {
                 let generation = match item.source {
@@ -408,7 +433,7 @@ impl AgentPanel {
                     && item.group != Group::Shortcuts;
                 let job = workspace
                     .read(cx)
-                    .mention_tabs(&chat.allowed, cx)
+                    .mention_tabs(&chat.grants, cx)
                     .find(|tab| tab.id == id)
                     .ok_or_else(|| "This SQL tab is no longer shared.".to_owned())
                     .and_then(|tab| tab.snapshot(generation, read_editor, cx));
@@ -437,7 +462,7 @@ impl AgentPanel {
                         } else if panel.draft.read(cx).value().as_ref() != before {
                             panel.error = Some("Draft changed. Select the context again.".into());
                         } else {
-                            panel.context.add(item, data);
+                            panel.context.add(item, data, from);
                             panel.picker = Picker::default();
                             panel.draft.update(cx, |draft, cx| {
                                 draft.set_selected_range(range, cx);

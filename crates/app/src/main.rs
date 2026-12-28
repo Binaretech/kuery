@@ -10,7 +10,10 @@
 mod acp;
 mod activity_tab;
 mod agent_discovery;
+mod agent_levels;
 mod agent_panel;
+mod agent_queries;
+mod agent_queries_tab;
 mod app;
 mod app_icon;
 mod assets;

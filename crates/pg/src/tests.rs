@@ -1096,5 +1096,8 @@ fn conforms() {
         opener: Arc::new(move |access| open(&url, access)),
         schema: "public".into(),
         slow_query: "select pg_sleep(30)".into(),
+        blocks_catalog: Some(|_| {
+            "lock table pg_catalog.pg_description in access exclusive mode".into()
+        }),
     });
 }

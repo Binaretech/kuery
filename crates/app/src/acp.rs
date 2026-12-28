@@ -595,7 +595,8 @@ assert rpc("tools/call", 3, name="list_connections", arguments={})["isError"]
 respond(new, sessionId="chat")
 prompt = json.loads(input())
 print(json.dumps(dict(jsonrpc="2.0", id=50, method="session/request_permission",
-    params=dict(sessionId="chat", toolCall=dict(toolCallId="tool", title="mcp__kuery__query_sql"),
+    params=dict(sessionId="chat", toolCall=dict(toolCallId="tool", title="mcp__kuery__query_sql",
+            rawInput=dict(connection="local", sql="SELECT 1")),
         options=[dict(optionId="once", name="Allow once", kind="allow_once")]))), flush=True)
 approval = json.loads(input())
 assert approval["result"]["outcome"] == dict(outcome="selected",optionId="once"), approval
@@ -630,7 +631,7 @@ input()
             assert!(matches!(ready, Event::Ready(_)), "{ready:?}");
             input.send(Command::Prompt(Prompt { text:"test".into(), cancel, calls })).await.unwrap();
             let permission = incoming.recv().await.unwrap();
-            assert!(matches!(permission.operation, mcp::Operation::AgentPermission(_)));
+            assert!(matches!(&permission.operation, mcp::Operation::AgentPermission(operation) if operation.need().0 == "query_sql"));
             permission.reply.send(Ok(serde_json::json!({}))).unwrap();
             let call = incoming.recv().await.unwrap();
             assert_eq!(call.tool.as_deref(), Some("query_sql"));

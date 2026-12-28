@@ -9,7 +9,7 @@ mod review;
 mod status;
 use activity::Activity;
 pub(crate) use review::Target;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_client_protocol::schema::v1::{SessionInfo, StopReason};
@@ -22,24 +22,28 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window, div, px, relative,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 
 use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
+use crate::agent_levels::{Grants, Level, Need, Rule};
+use crate::agent_queries::{AgentQueries, State};
+use crate::chrome;
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
 use crate::theme::{self, color};
-use crate::workspace::WorkspaceView;
+use crate::workspace::{AgentSessions, WorkspaceView};
 
 struct Conversation {
     command: String,
     inline: Option<crate::completion::InlineClient>,
     _task: Task<()>,
     prompts: async_channel::Sender<Command>,
-    allowed: Vec<SessionKey>,
+    grants: Grants,
+    sessions: AgentSessions,
     selectors: Vec<acp::Selector>,
     legacy: Option<acp::Selector>,
     changing: bool,
@@ -55,6 +59,14 @@ struct Conversation {
     mcp_connected: bool,
 }
 
+impl Drop for Conversation {
+    fn drop(&mut self) {
+        // Now, as its tasks may only be dropped later or, when Kuery quits,
+        // never.
+        self.sessions.close();
+    }
+}
+
 #[derive(Default)]
 struct History {
     sessions: Vec<SessionInfo>,
@@ -65,7 +77,14 @@ struct History {
 #[derive(Default)]
 struct Permissions {
     overrides: Vec<(SessionKey, bool)>,
+    /// Levels remembered for this project, by connection. None of them is
+    /// for a production one.
+    saved: BTreeMap<String, Level>,
+    /// Levels of production connections, for the next chat only.
+    once: Vec<(SessionKey, Level)>,
     disabled: BTreeSet<String>,
+    /// The individual tools are in view.
+    advanced: bool,
 }
 
 impl Permissions {
@@ -74,6 +93,19 @@ impl Permissions {
             .iter()
             .find(|(key, _)| key.matches(db))
             .map_or(db.environment != Environment::Production, |(_, on)| *on)
+    }
+
+    /// The level the next chat starts with.
+    fn level(&self, db: &Db) -> Level {
+        if db.environment == Environment::Production {
+            let once = self.once.iter().find(|(key, _)| key.matches(db));
+            once.map_or(Level::default(), |(_, level)| *level)
+        } else {
+            self.saved
+                .get(db.name.as_str())
+                .copied()
+                .unwrap_or_default()
+        }
     }
 }
 
@@ -100,6 +132,7 @@ pub struct AgentPanel {
     inline_enabled: bool,
     root: PathBuf,
     workspace: WeakEntity<WorkspaceView>,
+    queries: Entity<AgentQueries>,
     command: String,
     /// Changes to known agents and the agents added by hand, from settings.
     provider_config: std::collections::BTreeMap<String, settings::AgentConfig>,
@@ -127,9 +160,11 @@ impl AgentPanel {
     pub fn new(
         root: PathBuf,
         workspace: WeakEntity<WorkspaceView>,
+        queries: Entity<AgentQueries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&queries, |_, _, cx| cx.notify()).detach();
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 9)
@@ -156,10 +191,16 @@ impl AgentPanel {
         } else {
             settings::agent_providers()
         };
+        let saved = if cfg!(test) {
+            Default::default()
+        } else {
+            settings::agent_levels(&root)
+        };
         Self {
             inline_enabled: settings::inline_enabled(&root),
             root,
             workspace,
+            queries,
             command: settings::agent_command(),
             provider_config,
             custom_agents,
@@ -168,7 +209,10 @@ impl AgentPanel {
             _discovery: discovery,
             draft,
             conversation: None,
-            permissions: Permissions::default(),
+            permissions: Permissions {
+                saved,
+                ..Default::default()
+            },
             attachment: None,
             context: Default::default(),
             picker: Default::default(),
@@ -317,16 +361,11 @@ impl AgentPanel {
         if self.conversation.is_some() {
             self.disconnect();
         }
-        let allowed = self
-            .databases(cx)
-            .iter()
-            .filter(|db| tools && self.permissions.allows(db))
-            .map(Db::session_key)
-            .collect();
-        // An explicit production grant applies only to this conversation.
-        if tools {
-            self.permissions.overrides.retain(|(_, on)| !on);
-        }
+        let grants = if tools {
+            self.take_grants(cx)
+        } else {
+            Grants::default()
+        };
         let (prompts, requests) = async_channel::bounded(1);
         let (output, events) = async_channel::bounded(128);
         let worker = cx.background_spawn(acp::run(
@@ -360,7 +399,8 @@ impl AgentPanel {
             inline: None,
             _task: task,
             prompts,
-            allowed,
+            grants,
+            sessions: Default::default(),
             selectors: Vec::new(),
             legacy: None,
             changing: false,
@@ -382,6 +422,17 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// What a chat with tools that starts now shares, and at which level.
+    fn take_grants(&mut self, cx: &App) -> Grants {
+        let databases = self.databases(cx);
+        let shared = databases.iter().filter(|db| self.permissions.allows(db));
+        let grants = Grants::new(shared.map(|db| (db.session_key(), self.permissions.level(db))));
+        // An explicit production grant applies only to this conversation.
+        self.permissions.overrides.retain(|(_, on)| !on);
+        self.permissions.once.clear();
+        grants
+    }
+
     fn disconnect(&mut self) {
         self.attachment = None;
         self.context = Default::default();
@@ -392,6 +443,19 @@ impl AgentPanel {
         if let Some(turn) = self.turns.last_mut() {
             turn.stop_tools();
         }
+    }
+
+    /// Closes the chat's sessions on connections that are no longer open.
+    pub(crate) fn connections_changed(&self, open: &[Db]) {
+        if let Some(chat) = &self.conversation {
+            chat.sessions.keep(open);
+        }
+    }
+
+    /// Stops what the agent runs, as Kuery quits. Whether anything might.
+    pub(crate) fn quit(&self) -> bool {
+        self.connections_changed(&[]);
+        self.pending.is_some()
     }
 
     fn receive(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,6 +587,10 @@ impl AgentPanel {
         {
             return;
         }
+        let agent: SharedString = match self.agent_name() {
+            name if name == "The agent" => "Agent".into(),
+            name => name.into(),
+        };
         let Some(chat) = &mut self.conversation else {
             self.connect(false, false, window, cx);
             if let Some(chat) = &mut self.conversation {
@@ -532,7 +600,7 @@ impl AgentPanel {
         };
         let prompt = match self
             .context
-            .prompt(&text, &self.workspace, &chat.allowed, cx)
+            .prompt(&text, &self.workspace, &chat.grants, cx)
         {
             Ok(prompt) => prompt,
             Err(message) => {
@@ -555,7 +623,8 @@ impl AgentPanel {
             self.error = Some("Could not send the message. Reconnect the agent.".into());
         } else {
             let workspace = self.workspace.clone();
-            let allowed = chat.allowed.clone();
+            let grants = chat.grants.clone();
+            let sessions = chat.sessions.clone();
             let task = cx.spawn_in(window, async move |panel, cx| {
                 while let Ok(mcp::Call {
                     operation,
@@ -577,12 +646,22 @@ impl AgentPanel {
                             .ok()
                             .flatten()
                     });
-                    let Ok(job) = workspace.update_in(cx, |workspace, window, cx| {
-                        workspace.agent_operation(operation, &allowed, window, cx)
+                    let Ok((job, query)) = workspace.update_in(cx, |workspace, window, cx| {
+                        workspace.agent_call(operation, &agent, &grants, &sessions, window, cx)
                     }) else {
                         break;
                     };
-                    // Dropping this task cancels outstanding approvals and reads.
+                    if let Some(index) = index {
+                        let _ = panel.update(cx, |panel, cx| {
+                            let turn = panel.turns.last_mut();
+                            if let Some(call) = turn.and_then(|turn| turn.tools.get_mut(index)) {
+                                call.query = query;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    // Dropping this task, or a request the agent cancels, stops
+                    // outstanding approvals and reads, on the server too.
                     if let futures::future::Either::Left((answer, _)) =
                         futures::future::select(job, reply.cancellation()).await
                     {
@@ -593,7 +672,11 @@ impl AgentPanel {
                                     .last_mut()
                                     .and_then(|turn| turn.tools.get_mut(index))
                                 {
-                                    call.finish(&answer);
+                                    let query =
+                                        call.query.and_then(|id| panel.queries.read(cx).get(id));
+                                    let cancelled = query
+                                        .is_some_and(|query| query.state() == State::Cancelled);
+                                    call.finish(&answer, cancelled);
                                     cx.notify();
                                 }
                             });
@@ -712,7 +795,7 @@ impl AgentPanel {
                                 )
                             }),
                     )
-                    .child(turn.activity(index, cx))
+                    .child(turn.activity(index, &self.queries, cx))
                     .when(!turn.reply.is_empty(), |column| {
                         column.child(
                             self.markdown(index, turn.reply.clone(), cx)
@@ -783,7 +866,13 @@ impl AgentPanel {
         self.inline_enabled
             && self.inline_permissions()
             && self.conversation.as_ref().is_some_and(|chat| {
-                chat.tools && chat.name.is_some() && chat.allowed.iter().any(|key| key.matches(db))
+                chat.tools
+                    && chat.name.is_some()
+                    // It sends SQL from the editor.
+                    && chat
+                        .grants
+                        .level(db)
+                        .is_some_and(|level| level.rule(Need::Shown) != Rule::Refuse)
             })
     }
 
@@ -839,7 +928,61 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// The level of a connection now: the chat's if it shares it, or what
+    /// the next one starts with.
+    fn level(&self, db: &Db) -> Level {
+        self.conversation
+            .as_ref()
+            .and_then(|chat| chat.grants.level(db))
+            .unwrap_or_else(|| self.permissions.level(db))
+    }
+
+    /// Applies at once, without reconnecting: what the new level does not
+    /// allow stops, whether it runs or waits for a yes.
+    fn set_level(&mut self, db: &Db, level: Level, cx: &mut Context<Self>) {
+        self.error = None;
+        let shared = self
+            .conversation
+            .as_ref()
+            .is_some_and(|chat| chat.grants.shares(db));
+        if db.environment != Environment::Production {
+            self.permissions.saved.insert(db.name.to_string(), level);
+            // Tests never touch the user's settings file.
+            if !cfg!(test)
+                && let Err(error) = settings::set_agent_level(&self.root, &db.name, level)
+            {
+                self.error = Some(format!("Could not save the level: {error}"));
+            }
+        } else if !shared {
+            self.permissions.once.retain(|(key, _)| !key.matches(db));
+            self.permissions.once.push((db.session_key(), level));
+        }
+        if let Some(chat) = self.conversation.as_mut().filter(|_| shared) {
+            chat.grants.set(db, level);
+            let grants = chat.grants.clone();
+            if level.rule(Need::Shown) == Rule::Refuse {
+                chat.inline = None;
+                let agent = self
+                    .review
+                    .as_ref()
+                    .and_then(|review| review.agent.as_ref());
+                if agent.is_some_and(|key| key.matches(db)) {
+                    self.review = None;
+                }
+            }
+            self.queries
+                .update(cx, |queries, cx| queries.enforce(&grants, cx));
+        }
+        cx.notify();
+    }
+
     fn permission_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .text_color(color(theme::TEXT_SECONDARY))
+                .child(text)
+        };
         let databases = self.databases(cx);
         let header = h_flex().justify_between().p_3().child("Permissions").child(
             Button::new("done-permissions")
@@ -851,11 +994,18 @@ impl AgentPanel {
                     cx.notify();
                 })),
         );
+        let connected = self.conversation.as_ref().filter(|chat| chat.tools);
         let connections = databases.iter().enumerate().map(|(i, db)| {
             let key = db.session_key();
-            Checkbox::new(("agent-db", i))
+            let shared = match connected {
+                Some(chat) => chat.grants.shares(db),
+                None => self.permissions.allows(db),
+            };
+            let share = Checkbox::new(("agent-db", i))
                 .label(format!("{} · {}", db.name, db.environment.short_label()))
-                .checked(self.permissions.allows(db))
+                .checked(shared)
+                // What a chat shares is fixed when it starts.
+                .disabled(connected.is_some())
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     let databases = this.databases(cx);
                     let grants = &mut this.permissions.overrides;
@@ -866,7 +1016,25 @@ impl AgentPanel {
                     });
                     grants.push((key.clone(), *checked));
                     cx.notify();
-                }))
+                }));
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_between()
+                        .child(div().min_w_0().child(share))
+                        .when(shared, |row| row.child(self.level_picker(i, db, cx))),
+                )
+                .when(shared, |row| {
+                    row.child(
+                        div()
+                            .pl_6()
+                            .text_size(px(12.))
+                            .text_color(color(theme::TEXT_SECONDARY))
+                            .child(self.level(db).explanation()),
+                    )
+                })
         });
         let tools = mcp::tools().into_iter().enumerate().map(|(i, tool)| {
             let name = tool.name.to_string();
@@ -874,7 +1042,7 @@ impl AgentPanel {
                 name == "propose_edit" && self.permissions.disabled.contains("read_editor");
             Checkbox::new(("agent-tool", i))
                 .label(name.clone())
-                .disabled(blocked)
+                .disabled(blocked || connected.is_some())
                 .checked(!blocked && !self.permissions.disabled.contains(&name))
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     if *checked {
@@ -888,17 +1056,41 @@ impl AgentPanel {
         let list = v_flex().id("agent-access-list").overflow_y_scroll()
             .min_h_0().flex_1().px_3().pb_3().gap_3()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Open SQL connections"))
-            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                "Production access lasts for one chat. Reconnect the agent to share a newly opened database."))
+            .children(self.error.clone().map(|error| div().text_color(color(theme::AMBER)).child(error)))
+            .child(note(
+                "Levels cover only Kuery's tools. The agent runs with your system permissions and could reach a database by itself. A read-only database user is the strong guarantee."))
             .when(databases.is_empty(), |list| list.child("No open SQL connections."))
             .children(connections)
+            .child(note(if connected.is_some() {
+                "A level changes at once. Reconnect the agent to share other connections or change tools."
+            } else {
+                "Production is shared for one chat, and so is its level. Other levels are remembered for this project."
+            }))
             .child(self.inline_switch(cx))
-            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                "After a pause, sends SQL context and schema names to a separate agent session on shared connections. Requires read_editor, list_schemas, list_tables and describe_table. May incur usage charges."))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Allowed tools"))
-            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
-                "Editor and result access includes File SQL. Proposing edits requires read_editor. Measured plans and writes still ask for approval."))
-            .children(tools);
+            .child(note(
+                "After a pause, sends SQL context and schema names to a separate agent session on shared connections, except those at Structure only. Requires read_editor, list_schemas, list_tables and describe_table. May incur usage charges."))
+            .child(
+                h_flex().child(
+                Button::new("agent-advanced")
+                    .ghost()
+                    .small()
+                    .icon(if self.permissions.advanced {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .label("Advanced: individual tools")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.permissions.advanced = !this.permissions.advanced;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .when(self.permissions.advanced, |list| {
+                list.child(note(
+                    "A tool that is off stays off at every level. Editor and result access includes File SQL. Proposing edits requires read_editor."))
+                    .children(tools)
+            });
         v_flex().min_h_0().flex_1().child(header).child(list)
     }
 
@@ -1171,7 +1363,8 @@ impl AgentPanel {
             inline: None,
             _task: Task::ready(()),
             prompts,
-            allowed: vec![db.session_key()],
+            grants: Grants::new([(db.session_key(), Level::default())]),
+            sessions: Default::default(),
             selectors: Vec::new(),
             legacy: None,
             changing: false,
@@ -1184,6 +1377,79 @@ impl AgentPanel {
             tools: true,
             mcp_connected: true,
         });
+    }
+
+    pub(crate) fn test_sessions(&self) -> AgentSessions {
+        self.conversation.as_ref().unwrap().sessions.clone()
+    }
+
+    /// Sends a message, for the agent of [`Self::mock_tools`] to answer with
+    /// tool calls through what this returns.
+    pub(crate) fn test_turn(
+        &mut self,
+        requests: &async_channel::Receiver<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<mcp::Call> {
+        self.draft
+            .update(cx, |draft, cx| draft.set_value("go", window, cx));
+        self.send(window, cx);
+        let Ok(Command::Prompt(prompt)) = requests.try_recv() else {
+            panic!("no prompt was sent")
+        };
+        prompt.calls
+    }
+
+    /// Clicks Stop, and the agent confirms it.
+    pub(crate) fn test_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.receive(Event::Finished(StopReason::Cancelled), window, cx);
+    }
+
+    /// Clicks Cancel on the first tool call of the last turn.
+    pub(crate) fn test_cancel_call(&mut self, cx: &mut Context<Self>) {
+        let id = self.turns.last().unwrap().tools[0].query.unwrap();
+        self.queries
+            .update(cx, |queries, cx| queries.cancel(id, cx));
+    }
+
+    /// Picks a level in the chat or in Permissions.
+    pub(crate) fn test_level(&mut self, db: &Db, level: Level, cx: &mut Context<Self>) {
+        self.set_level(db, level, cx);
+        assert_eq!(self.level(db), level);
+    }
+
+    /// Shares `db` by hand in Permissions, as production needs.
+    pub(crate) fn test_share(&mut self, db: &Db) {
+        self.permissions.overrides.push((db.session_key(), true));
+    }
+
+    pub(crate) fn test_grants(&mut self, cx: &App) -> Grants {
+        self.take_grants(cx)
+    }
+
+    /// Attaches the editor's SQL as `@editor` does.
+    pub(crate) fn test_mention_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.update(cx, |draft, cx| {
+            draft.set_value("@editor", window, cx);
+            draft.set_selected_range(7..7, cx);
+        });
+        assert!(self.complete_mention(window, cx));
+    }
+
+    /// Tries to send, and gives what the panel says instead.
+    pub(crate) fn test_send_error(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.send(window, cx);
+        assert!(self.pending.is_none(), "it was sent");
+        self.error.clone().unwrap()
+    }
+
+    pub(crate) fn test_disconnect(&mut self) {
+        self.disconnect();
     }
 
     pub(crate) fn context_count(&self) -> usize {
@@ -1214,9 +1480,9 @@ impl AgentPanel {
         self.conversation.as_mut().unwrap().tools = false;
         assert!(!self.allows_inline(db));
         self.conversation.as_mut().unwrap().tools = true;
-        let allowed = std::mem::take(&mut self.conversation.as_mut().unwrap().allowed);
+        let allowed = std::mem::take(&mut self.conversation.as_mut().unwrap().grants);
         assert!(!self.allows_inline(db));
-        self.conversation.as_mut().unwrap().allowed = allowed;
+        self.conversation.as_mut().unwrap().grants = allowed;
         assert!(self.allows_inline(db));
         let (client, requests, output) = crate::completion::InlineClient::mock(db, cx);
         self.conversation.as_mut().unwrap().inline = Some(client);

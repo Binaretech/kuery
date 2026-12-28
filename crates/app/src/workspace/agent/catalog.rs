@@ -1,24 +1,23 @@
-//! Catalog tools operate only on sessions resolved by the workspace.
+//! Catalog tools operate only on the conversation's own sessions, for connections
+//! resolved by the workspace.
 //! No tool accepts a SQL expression as an identifier.
-use super::{Answer, Db, Operation, RunOptions, TableRef, database_error};
+use super::{AgentDb, Operation, Outcome, RunOptions, TableRef};
+use crate::agent_queries::Fault;
 use kuery_core::catalog::{TableDefinition, TableInfo, TableKind};
+use kuery_core::session::QueryError;
 use kuery_core::sql::Dialect;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) async fn inspect(db: &Db, table: TableRef, op: Operation) -> Answer {
-    let overview = db.session.overview().await.map_err(database_error)?;
+pub(super) async fn inspect(db: &AgentDb, table: TableRef, op: Operation) -> Outcome {
+    let overview = db.session.overview().await?;
     let info = overview
         .tables
         .iter()
         .find(|t| t.table == table)
         .ok_or("Table not found in the shared catalog.")?;
     if matches!(op, Operation::GetRelationships(_)) {
-        let diagram = db
-            .session
-            .diagram(table.schema.clone())
-            .await
-            .map_err(database_error)?;
+        let diagram = db.session.diagram(table.schema.clone()).await?;
         let relations: Vec<_> = diagram.relations.iter()
             .filter(|key| key.from == table || key.to == table)
             .map(|key| json!({
@@ -28,11 +27,7 @@ pub(super) async fn inspect(db: &Db, table: TableRef, op: Operation) -> Answer {
             })).collect();
         return Ok(json!({"relationships": relations}));
     }
-    let def = db
-        .session
-        .definition(table.clone())
-        .await
-        .map_err(database_error)?;
+    let def = db.session.definition(table.clone()).await?;
     match op {
         Operation::ListIndexes(_) => Ok(json!({"indexes":def.indexes.iter().map(|idx|json!({
             "name":idx.name, "definition":idx.definition, "unique":idx.unique,
@@ -54,7 +49,7 @@ fn literal(d: &Dialect, name: &str) -> Result<String, String> {
         .map_err(|_| "Invalid catalog name.".into())
 }
 
-async fn ddl(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
+async fn ddl(db: &AgentDb, info: &TableInfo, def: &TableDefinition) -> Outcome {
     if !info.kind.is_editable() {
         return Err("Choose a base table for CREATE TABLE SQL.".into());
     }
@@ -102,11 +97,7 @@ async fn ddl(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
             );
         }
     };
-    let set = db
-        .session
-        .fetch_all(query, RunOptions::default())
-        .await
-        .map_err(database_error)?;
+    let set = db.session.fetch_all(query, RunOptions::default()).await?;
     let sql = set
         .cell(0, column)
         .flatten()
@@ -150,14 +141,13 @@ fn storage_query(d: &Dialect, table: &TableRef) -> Result<String, String> {
     Ok(query)
 }
 
-async fn stats(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
+async fn stats(db: &AgentDb, info: &TableInfo, def: &TableDefinition) -> Outcome {
     let query = storage_query(db.session.dialect(), &info.table)?;
     // Some engines restrict access to storage metadata, and dbstat is optional.
-    let sizes = db
-        .session
-        .fetch_all(query, RunOptions::default())
-        .await
-        .ok();
+    let sizes = match db.session.fetch_all(query, RunOptions::default()).await {
+        Err(QueryError::Cancelled) => return Err(QueryError::Cancelled.into()),
+        sizes => sizes.ok(),
+    };
     let size = |col| {
         sizes
             .as_ref()?
@@ -171,8 +161,8 @@ async fn stats(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
     )
 }
 
-async fn objects(db: &Db, schema: &str) -> Result<BTreeMap<String, TableKind>, String> {
-    let overview = db.session.overview().await.map_err(database_error)?;
+async fn objects(db: &AgentDb, schema: &str) -> Result<BTreeMap<String, TableKind>, Fault> {
+    let overview = db.session.overview().await?;
     if !overview.schemas.iter().any(|name| name == schema) {
         return Err("Schema not found in the shared catalog.".into());
     }
@@ -224,12 +214,12 @@ fn structure(def: &TableDefinition) -> Value {
 }
 
 pub(super) async fn compare(
-    source: &Db,
+    source: &AgentDb,
     source_schema: String,
-    target: &Db,
+    target: &AgentDb,
     target_schema: String,
     after: Option<String>,
-) -> Answer {
+) -> Outcome {
     const PAGE: usize = 20;
     let (left, right) = futures::try_join!(
         objects(source, &source_schema),
@@ -259,8 +249,7 @@ pub(super) async fn compare(
                 target
                     .session
                     .definition(TableRef::new(&target_schema, name))
-            )
-            .map_err(database_error)?;
+            )?;
             let (a, b) = (structure(&a), structure(&b));
             let mut changes = serde_json::Map::new();
             for field in ["columns", "constraints", "indexes"] {
