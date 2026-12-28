@@ -2,6 +2,10 @@
 //! saved connection or serialize its settings for an agent.
 
 mod catalog;
+mod sessions;
+
+use sessions::AgentDb;
+pub(crate) use sessions::AgentSessions;
 
 use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
 use crate::connection::SessionKey;
@@ -153,10 +157,11 @@ impl WorkspaceView {
         &mut self,
         operation: Operation,
         allowed: &[SessionKey],
+        sessions: &AgentSessions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Answer> {
-        self.dispatch_agent(operation, allowed, window, cx)
+        self.dispatch_agent(operation, allowed, sessions, window, cx)
             .unwrap_or_else(|message| Task::ready(Err(message)))
     }
 
@@ -164,6 +169,7 @@ impl WorkspaceView {
         &mut self,
         operation: Operation,
         allowed: &[SessionKey],
+        sessions: &AgentSessions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
@@ -268,15 +274,17 @@ impl WorkspaceView {
                 return Ok(cx.background_spawn(async move { sample(&set) }));
             }
             ListSchemas { connection } => {
-                let db = resolve(&connection)?;
+                let db = sessions.on(&resolve(&connection)?);
                 return Ok(cx.background_spawn(async move {
+                    let db = db.ready().await?;
                     let catalog = db.session.overview().await.map_err(database_error)?;
                     Ok(json!({"schemas":catalog.schemas}))
                 }));
             }
             ListTables { connection, schema } => {
-                let db = resolve(&connection)?;
+                let db = sessions.on(&resolve(&connection)?);
                 return Ok(cx.background_spawn(async move {
+                    let db = db.ready().await?;
                     let catalog = db.session.overview().await.map_err(database_error)?;
                     let tables: Vec<_> = catalog.tables.iter().filter(|t| t.table.schema == schema)
                         .map(|t| json!({"name":t.table.name,"kind":t.kind.label(),"estimated_rows":t.estimated_rows})).collect();
@@ -288,8 +296,9 @@ impl WorkspaceView {
                 schema,
                 table,
             } => {
-                let db = resolve(&connection)?;
+                let db = sessions.on(&resolve(&connection)?);
                 return Ok(cx.background_spawn(async move {
+                    let db = db.ready().await?;
                     let definition = db.session.definition(TableRef::new(schema, table)).await.map_err(database_error)?;
                     let columns: Vec<_> = definition.columns.iter().map(|col| json!({
                         "name":col.name, "type":col.data_type, "nullable":col.nullable,
@@ -309,10 +318,10 @@ impl WorkspaceView {
             | GetRelationships(ref args)
             | GetTableStats(ref args)
             | GetTableDdl(ref args) => {
-                let db = resolve(&args.connection)?;
+                let db = sessions.on(&resolve(&args.connection)?);
                 let table = TableRef::new(&args.schema, &args.table);
                 return Ok(cx.background_spawn(async move {
-                    catalog::inspect(&db, table, operation).await
+                    catalog::inspect(&db.ready().await?, table, operation).await
                 }));
             }
             CompareSchemas {
@@ -322,9 +331,10 @@ impl WorkspaceView {
                 target_schema,
                 after_table,
             } => {
-                let source = resolve(&source_connection)?;
-                let target = resolve(&target_connection)?;
+                let source = sessions.on(&resolve(&source_connection)?);
+                let target = sessions.on(&resolve(&target_connection)?);
                 return Ok(cx.background_spawn(async move {
+                    let (source, target) = futures::try_join!(source.ready(), target.ready())?;
                     catalog::compare(&source, source_schema, &target, target_schema, after_table)
                         .await
                 }));
@@ -377,11 +387,11 @@ impl WorkspaceView {
             }
             QuerySql { connection, sql } => {
                 check_size(&sql)?;
-                let db = resolve(&connection)?;
+                let db = sessions.on(&resolve(&connection)?);
                 return Ok(cx.spawn(async move |this, cx| {
                     let statement = sql.clone();
                     let answer = cx
-                        .background_spawn(async move { read(&db, statement).await })
+                        .background_spawn(async move { read(&db.ready().await?, statement).await })
                         .await;
                     let outcome = match &answer {
                         Ok(value) => format!(
@@ -402,7 +412,10 @@ impl WorkspaceView {
             ExplainQuery { connection, sql } => {
                 let db = resolve(&connection)?;
                 check_plan(&db, &sql)?;
-                return Ok(cx.background_spawn(async move { plan(&db, sql, false).await }));
+                let db = sessions.on(&db);
+                return Ok(
+                    cx.background_spawn(async move { plan(&db.ready().await?, sql, false).await })
+                );
             }
             ExplainAnalyze { connection, sql } => {
                 let db = resolve(&connection)?;
@@ -422,6 +435,7 @@ impl WorkspaceView {
                     &["Cancel", "Run and Measure"],
                     cx,
                 );
+                let sessions = sessions.clone();
                 return Ok(cx.spawn(async move |this, cx| {
                     if !matches!(confirmation.await, Ok(1)) {
                         return Err("The user declined EXPLAIN ANALYZE.".into());
@@ -437,7 +451,7 @@ impl WorkspaceView {
                     if !unchanged {
                         return Err("Connection changed. Request approval again.".into());
                     }
-                    plan(&db, sql, true).await
+                    plan(&sessions.on(&db).ready().await?, sql, true).await
                 }));
             }
             RequestWrite { connection, sql } => {
@@ -635,7 +649,7 @@ fn check_plan(db: &Db, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn plan(db: &Db, sql: String, analyze: bool) -> Answer {
+async fn plan(db: &AgentDb, sql: String, analyze: bool) -> Answer {
     let text = db
         .session
         .explain(sql, analyze, RunOptions::default())
@@ -655,10 +669,11 @@ fn check_query(db: &Db, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn read(db: &Db, sql: String) -> Answer {
+async fn read(db: &AgentDb, sql: String) -> Answer {
     check_query(db, &sql)?;
     // The driver's own read-only checks still apply, including side effects
-    // inside SELECT. Drop the stream after the first extra row.
+    // inside SELECT. Stop after the first extra row: the caller's `AgentDb`
+    // cancels the rest.
     let events = db.session.run_read_only(
         sql,
         RunOptions {

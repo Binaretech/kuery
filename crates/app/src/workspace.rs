@@ -4,6 +4,8 @@
 
 mod agent;
 
+pub(crate) use agent::AgentSessions;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -336,6 +338,14 @@ impl WorkspaceView {
         })
         .detach();
         let explorer = cx.new(|cx| Explorer::new(model.clone(), window, cx));
+        cx.observe(&explorer, |this, _, cx| {
+            if let Some(panel) = &this.agent {
+                panel
+                    .read(cx)
+                    .connections_changed(&this.agent_databases(cx));
+            }
+        })
+        .detach();
         cx.subscribe_in(
             &explorer,
             window,
@@ -463,9 +473,19 @@ impl WorkspaceView {
         });
 
         // Quitting drops the windows with any save still pending.
-        cx.on_app_quit(|this, _| {
+        cx.on_app_quit(|this, cx| {
             this.flush_sidebar_width();
-            async {}
+            let stopping = this
+                .agent
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).quit());
+            let timer = cx.background_executor().timer(Duration::from_millis(80));
+            async move {
+                // The time to tell the server to stop the agent's query.
+                if stopping {
+                    timer.await;
+                }
+            }
         })
         .detach();
 
@@ -2820,6 +2840,7 @@ impl Render for WorkspaceView {
 mod tests {
     use std::path::Path;
     use std::sync::Arc;
+    use std::time::Instant;
 
     use futures::executor::block_on;
     use gpui::TestAppContext;
@@ -3119,6 +3140,7 @@ mod tests {
                             sql: "SELECT 3\nFROM items\nLIMIT 5;\n".into(),
                         },
                         permissions,
+                        &AgentSessions::default(),
                         window,
                         cx,
                     )
@@ -3196,7 +3218,13 @@ mod tests {
         let run = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[db.session_key()], window, cx)
+                    view.agent_operation(
+                        operation,
+                        &[db.session_key()],
+                        &AgentSessions::default(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()
@@ -3460,6 +3488,7 @@ input()
                     view.agent_operation(
                         op,
                         &[source.session_key(), target.session_key()][..access],
+                        &AgentSessions::default(),
                         window,
                         cx,
                     )
@@ -3546,7 +3575,7 @@ input()
         let run = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[], window, cx)
+                    view.agent_operation(operation, &[], &AgentSessions::default(), window, cx)
                 })
             })
             .unwrap()
@@ -3632,6 +3661,224 @@ input()
         assert_eq!(state["view"]["charts"].as_array().unwrap().len(), 4);
     }
 
+    /// Counts forever: it ends only cancelled, or at the 30-second limit.
+    const ENDLESS: &str =
+        "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n";
+
+    /// Well before that limit.
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// An agent chat with tools on a database open in the sidebar.
+    fn open_agent_chat(
+        cx: &mut TestAppContext,
+        dir: &Path,
+    ) -> (
+        AnyWindowHandle,
+        Entity<WorkspaceView>,
+        Entity<AgentPanel>,
+        Db,
+        async_channel::Receiver<crate::acp::Command>,
+    ) {
+        let (window, workspace, query) = open_edited_query(cx, dir, dir.join("query.sql"));
+        let db = query.read_with(cx, |tab, _| tab.db().clone());
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, _| tree.add_test_database(db.clone()))
+        });
+        cx.dispatch_action(window, ToggleAgentChat);
+        cx.run_until_parked();
+        let panel = workspace.read_with(cx, |ws, _| ws.agent.clone().unwrap());
+        let (prompts, requests) = async_channel::bounded(1);
+        panel.update(cx, |panel, _| panel.mock_tools(&db, prompts));
+        (window, workspace, panel, db, requests)
+    }
+
+    fn query_local(sql: &str) -> crate::mcp::Operation {
+        crate::mcp::Operation::QuerySql {
+            connection: "local".into(),
+            sql: sql.into(),
+        }
+    }
+
+    /// The agent calls a tool.
+    fn call(
+        calls: &async_channel::Sender<crate::mcp::Call>,
+        operation: crate::mcp::Operation,
+    ) -> futures::channel::oneshot::Receiver<crate::mcp::Answer> {
+        let (reply, response) = futures::channel::oneshot::channel();
+        let call = crate::mcp::Call {
+            operation,
+            tool: None,
+            reply,
+        };
+        calls.try_send(call).unwrap();
+        response
+    }
+
+    /// Lets what was asked reach the database's thread.
+    fn let_it_run(cx: &mut TestAppContext) {
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    async fn stopping_the_agent_stops_its_query_and_no_other(cx: &mut TestAppContext) {
+        use kuery_core::session::{Event, RunOptions};
+        let dir = temp_dir("agent-stop");
+        let (window, _, panel, db, requests) = open_agent_chat(cx, &dir);
+        let turn = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap()
+        };
+
+        // The user's own query keeps the connection's session busy.
+        let own = db
+            .session
+            .run_read_only(ENDLESS.into(), RunOptions::default());
+        let started = Instant::now();
+        let calls = turn(cx);
+        let schemas = call(
+            &calls,
+            crate::mcp::Operation::ListSchemas {
+                connection: "local".into(),
+            },
+        );
+        assert!(schemas.await.unwrap().is_ok());
+
+        // Stop.
+        let mut slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        assert_eq!(slow.try_recv(), Ok(None), "the query has no rows yet");
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.test_stop(window, cx))
+        })
+        .unwrap();
+        let calls = turn(cx);
+        let next = call(&calls, query_local("select 7")).await.unwrap();
+        assert_eq!(next.unwrap()["rows"][0][0], "7");
+
+        // The agent cancels its request, running or still opening.
+        let slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        drop(slow);
+        drop(call(&calls, query_local(ENDLESS)));
+        let next = call(&calls, query_local("select 8")).await.unwrap();
+        assert_eq!(next.unwrap()["rows"][0][0], "8");
+
+        // Rows enough, and then none for as long as it runs.
+        let capped = "with recursive n(i) as (select 1 union all select i + 1 from n) \
+                      select i from n where i <= 101";
+        let sample = call(&calls, query_local(capped)).await.unwrap().unwrap();
+        assert_eq!(sample["rows"].as_array().unwrap().len(), 100);
+        let next = call(&calls, query_local("select 9")).await.unwrap();
+        assert_eq!(next.unwrap()["rows"][0][0], "9");
+
+        // Disconnect.
+        let session = panel.read_with(cx, |panel, _| panel.test_sessions().opened(&db));
+        let _slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        panel.update(cx, |panel, _| panel.test_disconnect());
+        session.overview().await.unwrap();
+        assert!(
+            started.elapsed() < SOON,
+            "the server went on: {:?}",
+            started.elapsed()
+        );
+
+        let ended = std::iter::from_fn(|| own.try_recv().ok())
+            .any(|event| matches!(event, Event::Finished(_) | Event::Failed(_)));
+        assert!(!ended, "the user's query was stopped");
+        db.session.cancel();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn an_agent_operation_dropped_while_its_session_opens_runs_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = temp_dir("agent-opening");
+        let (window, workspace, _, db, _) = open_agent_chat(cx, &dir);
+        let sessions = AgentSessions::default();
+        let run = |cx: &mut TestAppContext, sql: &str| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let allowed = [db.session_key()];
+                    view.agent_operation(query_local(sql), &allowed, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let started = Instant::now();
+        drop(run(cx, ENDLESS));
+        assert_eq!(sessions.len(), 1);
+        assert!(run(cx, "select 1").await.is_ok());
+        // The same session serves the whole conversation.
+        assert_eq!(sessions.len(), 1);
+        assert!(started.elapsed() < SOON);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn reconnecting_leaves_the_agent_s_old_session_behind(cx: &mut TestAppContext) {
+        use kuery_core::session::{RunOptions, collect};
+        let (dir, other) = (temp_dir("agent-old"), temp_dir("agent-new"));
+        let (window, workspace, panel, old, requests) = open_agent_chat(cx, &dir);
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        assert!(call(&calls, query_local("select 1")).await.unwrap().is_ok());
+        let sessions = panel.read_with(cx, |panel, _| panel.test_sessions());
+        assert_eq!(sessions.len(), 1);
+        let started = Instant::now();
+        let slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+
+        let new = db(&other);
+        let create = "create table only_here (id integer)";
+        collect(
+            new.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, cx| tree.replace_test_database(new.clone(), cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(sessions.len(), 0);
+        assert_eq!(slow.await.unwrap(), Err("Query cancelled.".into()));
+        assert!(started.elapsed() < SOON);
+
+        // Outside the chat's permissions, whatever its name.
+        assert!(
+            call(&calls, query_local("select 1"))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        let run = |cx: &mut TestAppContext, db: &Db| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let sql = "select count(*) from only_here";
+                    let allowed = [old.session_key(), db.session_key()];
+                    view.agent_operation(query_local(sql), &allowed, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        assert_eq!(run(cx, &new).await.unwrap()["rows"][0][0], "0");
+        assert_eq!(sessions.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
     #[gpui::test]
     async fn mcp_respects_the_project_read_boundary_and_write_approval(cx: &mut TestAppContext) {
         use crate::mcp::Operation::*;
@@ -3643,7 +3890,13 @@ input()
         let run = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[db.session_key()], window, cx)
+                    view.agent_operation(
+                        operation,
+                        &[db.session_key()],
+                        &AgentSessions::default(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()
@@ -3660,7 +3913,7 @@ input()
         let restricted = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[], window, cx)
+                    view.agent_operation(operation, &[], &AgentSessions::default(), window, cx)
                 })
             })
             .unwrap()

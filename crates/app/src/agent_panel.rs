@@ -32,7 +32,7 @@ use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
 use crate::theme::{self, color};
-use crate::workspace::WorkspaceView;
+use crate::workspace::{AgentSessions, WorkspaceView};
 
 struct Conversation {
     command: String,
@@ -40,6 +40,7 @@ struct Conversation {
     _task: Task<()>,
     prompts: async_channel::Sender<Command>,
     allowed: Vec<SessionKey>,
+    sessions: AgentSessions,
     selectors: Vec<acp::Selector>,
     legacy: Option<acp::Selector>,
     changing: bool,
@@ -53,6 +54,14 @@ struct Conversation {
     name: Option<String>,
     tools: bool,
     mcp_connected: bool,
+}
+
+impl Drop for Conversation {
+    fn drop(&mut self) {
+        // Now, as its tasks may only be dropped later or, when Kuery quits,
+        // never.
+        self.sessions.close();
+    }
 }
 
 #[derive(Default)]
@@ -361,6 +370,7 @@ impl AgentPanel {
             _task: task,
             prompts,
             allowed,
+            sessions: Default::default(),
             selectors: Vec::new(),
             legacy: None,
             changing: false,
@@ -392,6 +402,19 @@ impl AgentPanel {
         if let Some(turn) = self.turns.last_mut() {
             turn.stop_tools();
         }
+    }
+
+    /// Closes the chat's sessions on connections that are no longer open.
+    pub(crate) fn connections_changed(&self, open: &[Db]) {
+        if let Some(chat) = &self.conversation {
+            chat.sessions.keep(open);
+        }
+    }
+
+    /// Stops what the agent runs, as Kuery quits. Whether anything might.
+    pub(crate) fn quit(&self) -> bool {
+        self.connections_changed(&[]);
+        self.pending.is_some()
     }
 
     fn receive(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -556,6 +579,7 @@ impl AgentPanel {
         } else {
             let workspace = self.workspace.clone();
             let allowed = chat.allowed.clone();
+            let sessions = chat.sessions.clone();
             let task = cx.spawn_in(window, async move |panel, cx| {
                 while let Ok(mcp::Call {
                     operation,
@@ -578,11 +602,12 @@ impl AgentPanel {
                             .flatten()
                     });
                     let Ok(job) = workspace.update_in(cx, |workspace, window, cx| {
-                        workspace.agent_operation(operation, &allowed, window, cx)
+                        workspace.agent_operation(operation, &allowed, &sessions, window, cx)
                     }) else {
                         break;
                     };
-                    // Dropping this task cancels outstanding approvals and reads.
+                    // Dropping this task, or a request the agent cancels, stops
+                    // outstanding approvals and reads, on the server too.
                     if let futures::future::Either::Left((answer, _)) =
                         futures::future::select(job, reply.cancellation()).await
                     {
@@ -1172,6 +1197,7 @@ impl AgentPanel {
             _task: Task::ready(()),
             prompts,
             allowed: vec![db.session_key()],
+            sessions: Default::default(),
             selectors: Vec::new(),
             legacy: None,
             changing: false,
@@ -1184,6 +1210,37 @@ impl AgentPanel {
             tools: true,
             mcp_connected: true,
         });
+    }
+
+    pub(crate) fn test_sessions(&self) -> AgentSessions {
+        self.conversation.as_ref().unwrap().sessions.clone()
+    }
+
+    /// Sends a message, for the agent of [`Self::mock_tools`] to answer with
+    /// tool calls through what this returns.
+    pub(crate) fn test_turn(
+        &mut self,
+        requests: &async_channel::Receiver<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<mcp::Call> {
+        self.draft
+            .update(cx, |draft, cx| draft.set_value("go", window, cx));
+        self.send(window, cx);
+        let Ok(Command::Prompt(prompt)) = requests.try_recv() else {
+            panic!("no prompt was sent")
+        };
+        prompt.calls
+    }
+
+    /// Clicks Stop, and the agent confirms it.
+    pub(crate) fn test_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.receive(Event::Finished(StopReason::Cancelled), window, cx);
+    }
+
+    pub(crate) fn test_disconnect(&mut self) {
+        self.disconnect();
     }
 
     pub(crate) fn context_count(&self) -> usize {

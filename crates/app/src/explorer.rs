@@ -2198,6 +2198,14 @@ mod tests {
             self.load_catalog(0, cx);
         }
 
+        /// As reconnecting leaves it: the same name, another session.
+        pub(crate) fn replace_test_database(&mut self, db: Db, cx: &mut Context<Self>) {
+            self.connections
+                .retain(|node| node.spec.name != db.name.as_ref());
+            self.add_test_database(db);
+            cx.notify();
+        }
+
         pub(crate) fn add_test_database(&mut self, db: Db) {
             self.connections.push(ConnectionNode {
                 spec: spec(&db.name, "sqlite", 0),

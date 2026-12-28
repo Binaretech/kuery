@@ -1,12 +1,13 @@
-//! Catalog tools operate only on sessions resolved by the workspace.
+//! Catalog tools operate only on the conversation's own sessions, for connections
+//! resolved by the workspace.
 //! No tool accepts a SQL expression as an identifier.
-use super::{Answer, Db, Operation, RunOptions, TableRef, database_error};
+use super::{AgentDb, Answer, Operation, RunOptions, TableRef, database_error};
 use kuery_core::catalog::{TableDefinition, TableInfo, TableKind};
 use kuery_core::sql::Dialect;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) async fn inspect(db: &Db, table: TableRef, op: Operation) -> Answer {
+pub(super) async fn inspect(db: &AgentDb, table: TableRef, op: Operation) -> Answer {
     let overview = db.session.overview().await.map_err(database_error)?;
     let info = overview
         .tables
@@ -54,7 +55,7 @@ fn literal(d: &Dialect, name: &str) -> Result<String, String> {
         .map_err(|_| "Invalid catalog name.".into())
 }
 
-async fn ddl(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
+async fn ddl(db: &AgentDb, info: &TableInfo, def: &TableDefinition) -> Answer {
     if !info.kind.is_editable() {
         return Err("Choose a base table for CREATE TABLE SQL.".into());
     }
@@ -150,7 +151,7 @@ fn storage_query(d: &Dialect, table: &TableRef) -> Result<String, String> {
     Ok(query)
 }
 
-async fn stats(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
+async fn stats(db: &AgentDb, info: &TableInfo, def: &TableDefinition) -> Answer {
     let query = storage_query(db.session.dialect(), &info.table)?;
     // Some engines restrict access to storage metadata, and dbstat is optional.
     let sizes = db
@@ -171,7 +172,7 @@ async fn stats(db: &Db, info: &TableInfo, def: &TableDefinition) -> Answer {
     )
 }
 
-async fn objects(db: &Db, schema: &str) -> Result<BTreeMap<String, TableKind>, String> {
+async fn objects(db: &AgentDb, schema: &str) -> Result<BTreeMap<String, TableKind>, String> {
     let overview = db.session.overview().await.map_err(database_error)?;
     if !overview.schemas.iter().any(|name| name == schema) {
         return Err("Schema not found in the shared catalog.".into());
@@ -224,9 +225,9 @@ fn structure(def: &TableDefinition) -> Value {
 }
 
 pub(super) async fn compare(
-    source: &Db,
+    source: &AgentDb,
     source_schema: String,
-    target: &Db,
+    target: &AgentDb,
     target_schema: String,
     after: Option<String>,
 ) -> Answer {

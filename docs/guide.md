@@ -1329,11 +1329,12 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    script. Remove any sensitive values.
 3. Press Enter to send or Shift+Enter for a new line. Sending before you
    connect starts a **Chat only** session with the selected provider. Editing
-   the draft while it connects cancels that send. **Stop** requests
-   cancellation. **Copy** copies the reply. Review any SQL before running
+   the draft while it connects cancels that send. **Stop** asks the agent to
+   stop and cancels the query it is running through Kuery on the database.
+   **Copy** copies the reply. Review any SQL before running
    it in the editor. **Disconnect** stops the agent, even if it is waiting
-   for a response. Connecting again starts a fresh conversation unless you
-   select **Resume from history**.
+   for a response, and its query with it. Connecting again starts a fresh
+   conversation unless you select **Resume from history**.
 
 ### Ask from the editor
 
@@ -1614,6 +1615,15 @@ to configure. **MCP pending** changes to **MCP** when the agent connects
 to the server. The chat lists the tools requested for each message.
 **Disconnect** ends access. Hiding the panel keeps the
 conversation running.
+
+Each conversation opens a read-only session of its own on every SQL connection
+it uses, so a slow agent query never holds up the sidebar or your tabs. Stop,
+Disconnect, closing the window or the agent cancelling its request cancels
+what that session is running on the database, plans and catalog reads
+included. Your own queries keep running. So does a write you approved with
+**Run in Transaction**: it stays in its **Agent write** tab for you to cancel,
+commit or roll back. Reconnecting or closing the connection also closes the
+agent's session on it.
 
 With a shared SQL connection, try “List the tables on the active connection,
 describe the orders table and open a query to count orders by month.”

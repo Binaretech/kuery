@@ -302,13 +302,15 @@ impl AgentPanel {
     fn stop_button(&self, cx: &Context<Self>) -> Button {
         icon_button("stop-agent", IconName::Square, "Stop")
             .disabled(matches!(self.pending, Some(Pending::Stopping)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(Pending::Waiting { stop, .. }) = this.pending.replace(Pending::Stopping)
-                {
-                    let _ = stop.send(());
-                    cx.notify();
-                }
-            }))
+            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+    }
+
+    /// Asks the agent to stop, and stops what it runs through Kuery.
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(Pending::Waiting { stop, .. }) = self.pending.replace(Pending::Stopping) {
+            let _ = stop.send(());
+            cx.notify();
+        }
     }
 
     pub(super) fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
