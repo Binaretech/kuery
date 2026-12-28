@@ -396,7 +396,8 @@ impl AgentPanel {
         }
         let job = match item.source.clone() {
             Source::Tool(operation) => workspace.update(cx, |view, cx| {
-                view.agent_operation(operation, &chat.allowed, &chat.sessions, window, cx)
+                let agent = "You (@ mention)".into();
+                view.agent_operation(operation, &agent, &chat.allowed, &chat.sessions, window, cx)
             }),
             Source::Console(id) | Source::Result(id, _) => {
                 let generation = match item.source {

@@ -4,14 +4,16 @@
 
 use std::cell::RefCell;
 use std::ops::Deref;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::FutureExt as _;
-use futures::future::{BoxFuture, Shared};
-use kuery_core::session::{Access, Session};
+use futures::future::{BoxFuture, Either, Shared, select};
+use kuery_core::session::{Access, QueryError, Session};
 
+use crate::agent_queries::{Execution, Fault};
 use crate::connection::{Db, SessionKey};
 
 type Opening = Shared<BoxFuture<'static, Result<Session, ()>>>;
@@ -89,39 +91,57 @@ pub(super) struct Connecting {
 }
 
 impl Connecting {
-    pub(super) async fn ready(self) -> Result<AgentDb, String> {
+    /// The session, for `execution` alone.
+    pub(super) async fn ready(self, execution: &Execution) -> Result<AgentDb, Fault> {
         let Self {
             mut db,
             opening,
             closed,
         } = self;
-        db.session = opening
-            .await
-            .map_err(|()| "Could not open a session for the agent. Check the connection in Kuery.")?
-            .scoped();
+        let opened = match select(opening, pin!(execution.stopped())).await {
+            Either::Left((opened, _)) => opened,
+            Either::Right(_) => return Err(QueryError::Cancelled.into()),
+        };
+        let opened = opened.map_err(
+            |()| "Could not open a session for the agent. Check the connection in Kuery.",
+        )?;
+        db.session = execution.open(&opened);
         if closed.load(Ordering::SeqCst) {
             return Err("The connection was closed. List the connections again.".into());
         }
-        Ok(AgentDb(db))
+        Ok(AgentDb {
+            db,
+            execution: execution.clone(),
+        })
     }
 }
 
 /// The connection as one operation uses it. Dropping it, at the end or
 /// halfway because the chat stopped, cancels what the operation still runs
 /// or has waiting, and nothing else: an operation that ended has neither.
-pub(super) struct AgentDb(Db);
+pub(super) struct AgentDb {
+    db: Db,
+    execution: Execution,
+}
+
+impl AgentDb {
+    /// How many rows it has received so far.
+    pub(super) fn received(&self, rows: usize) {
+        self.execution.received(rows);
+    }
+}
 
 impl Deref for AgentDb {
     type Target = Db;
 
     fn deref(&self) -> &Db {
-        &self.0
+        &self.db
     }
 }
 
 impl Drop for AgentDb {
     fn drop(&mut self) {
-        self.0.session.cancel();
+        self.db.session.cancel();
     }
 }
 

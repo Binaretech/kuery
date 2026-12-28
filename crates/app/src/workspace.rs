@@ -13,9 +13,10 @@ use std::time::Duration;
 use gpui_kit::base::{HandleEdge, resize_handle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::resize_handle_appearance;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -30,14 +31,16 @@ use kuery_core::document::value::CollectionRef;
 
 use crate::activity_tab::{ActivityEvent, ActivitySource, ActivityTab};
 use crate::agent_panel::AgentPanel;
+use crate::agent_queries::AgentQueries;
+use crate::agent_queries_tab::{AgentQueriesEvent, AgentQueriesTab};
 use crate::assets::AppIcon;
 use crate::audit::OpenAuditLog;
 use crate::chrome;
 use crate::collection_tab::CollectionTab;
 use crate::commands::{
     ClearRecentProjects, CloseTab, FindInSidebar, NewConnection, NewQuery, OpenCommandPalette,
-    OpenDataFile, OpenKeymapFile, OpenProject, OpenSchemaDiagram, ShowServerActivity,
-    ToggleAgentChat, ToggleSidebar,
+    OpenDataFile, OpenKeymapFile, OpenProject, OpenSchemaDiagram, ShowAgentQueries,
+    ShowServerActivity, ToggleAgentChat, ToggleSidebar,
 };
 use crate::connection::{
     ConnMeta, Db, DocDb, Environment, ReconnectConnection, RedisDb, WriteKind, status_tone,
@@ -72,6 +75,7 @@ pub(crate) enum Tab {
     DocumentConsole(Entity<DocumentConsole>),
     Diagram(Entity<DiagramTab>),
     Activity(Entity<ActivityTab>),
+    AgentQueries(Entity<AgentQueriesTab>),
     File(Entity<FileTab>),
     Studio(Entity<Studio>),
     FileQuery(Entity<FileQueryTab>),
@@ -88,6 +92,7 @@ impl Tab {
             Tab::DocumentConsole(console) => console.entity_id(),
             Tab::Diagram(diagram) => diagram.entity_id(),
             Tab::Activity(activity) => activity.entity_id(),
+            Tab::AgentQueries(queries) => queries.entity_id(),
             Tab::File(file) => file.entity_id(),
             Tab::FileQuery(query) => query.entity_id(),
             Tab::Studio(studio) => studio.entity_id(),
@@ -106,7 +111,7 @@ impl Tab {
             Tab::RedisConsole(console) => Some(console.read(cx).db().meta()),
             Tab::Collection(collection) => Some(collection.read(cx).db().meta()),
             Tab::DocumentConsole(console) => Some(console.read(cx).db().meta()),
-            Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_) => None,
+            Tab::AgentQueries(_) | Tab::File(_) | Tab::FileQuery(_) | Tab::Studio(_) => None,
         }
     }
 
@@ -122,6 +127,7 @@ impl Tab {
             | Tab::DocumentConsole(_)
             | Tab::Diagram(_)
             | Tab::Activity(_)
+            | Tab::AgentQueries(_)
             | Tab::File(_)
             | Tab::FileQuery(_)
             | Tab::Studio(_) => false,
@@ -140,6 +146,7 @@ impl Tab {
             | Tab::DocumentConsole(_)
             | Tab::Diagram(_)
             | Tab::Activity(_)
+            | Tab::AgentQueries(_)
             | Tab::File(_)
             | Tab::FileQuery(_)
             | Tab::Studio(_) => false,
@@ -222,7 +229,7 @@ impl Tab {
                     view: console.chosen_view(),
                 }
             }
-            Tab::FileQuery(_) | Tab::Studio(_) => return None,
+            Tab::AgentQueries(_) | Tab::FileQuery(_) | Tab::Studio(_) => return None,
         })
     }
 
@@ -240,6 +247,7 @@ impl Tab {
             | Tab::RedisConsole(_)
             | Tab::Collection(_)
             | Tab::DocumentConsole(_)
+            | Tab::AgentQueries(_)
             | Tab::File(_)
             | Tab::FileQuery(_)
             | Tab::Studio(_) => None,
@@ -277,6 +285,7 @@ impl Tab {
                 let handle = activity.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
             }
+            Tab::AgentQueries(queries) => window.focus(&queries.read(cx).focus_handle(cx), cx),
             Tab::File(file) => window.focus(&file.read(cx).focus_handle(cx), cx),
             Tab::Studio(studio) => window.focus(&studio.read(cx).focus_handle(cx), cx),
             Tab::FileQuery(query) => window.focus(&query.read(cx).focus_handle(cx), cx),
@@ -319,6 +328,7 @@ pub struct WorkspaceView {
     sidebar_visible: bool,
     agent: Option<Entity<AgentPanel>>,
     agent_visible: bool,
+    agent_queries: Entity<AgentQueries>,
     /// Kept while the sidebar is hidden, so showing it again restores it.
     sidebar_width: Pixels,
     /// The pending save of the width; a new width replaces it, so a drag is
@@ -338,6 +348,9 @@ impl WorkspaceView {
         })
         .detach();
         let explorer = cx.new(|cx| Explorer::new(model.clone(), window, cx));
+        let agent_queries = cx.new(|_| AgentQueries::default());
+        // For the status bar's counter.
+        cx.observe(&agent_queries, |_, _, cx| cx.notify()).detach();
         cx.observe(&explorer, |this, _, cx| {
             if let Some(panel) = &this.agent {
                 panel
@@ -505,6 +518,7 @@ impl WorkspaceView {
             sidebar_visible: true,
             agent: None,
             agent_visible: false,
+            agent_queries,
             sidebar_width: px(settings::sidebar_width()),
             sidebar_width_save: None,
             palette: None,
@@ -1194,6 +1208,62 @@ impl WorkspaceView {
         }
     }
 
+    fn show_agent_queries(
+        &mut self,
+        _: &ShowAgentQueries,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_or_open(
+            |tab, _| matches!(tab, Tab::AgentQueries(_)),
+            |this, window, cx| {
+                let queries = this.agent_queries.clone();
+                let tab = cx.new(|cx| AgentQueriesTab::new(queries, cx));
+                cx.subscribe_in(&tab, window, |this, _, event, window, cx| {
+                    this.on_agent_queries_event(event, window, cx)
+                })
+                .detach();
+                Tab::AgentQueries(tab)
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn on_agent_queries_event(
+        &mut self,
+        event: &AgentQueriesEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AgentQueriesEvent::OpenQuery { connection, sql } => {
+                match self.explorer.read(cx).db_by_name(connection) {
+                    Some(db) => self.open_query(
+                        db,
+                        Some("Agent query".into()),
+                        Some(sql.to_string()),
+                        None,
+                        window,
+                        cx,
+                    ),
+                    None => window.push_notification(
+                        Notification::warning(format!("Connect to {connection} to open its query")),
+                        cx,
+                    ),
+                }
+            }
+            AgentQueriesEvent::ShowWrite(write) => {
+                let index = self.tabs.iter().position(
+                    |tab| matches!(tab, Tab::Query(query) if query.entity_id() == write.entity_id()),
+                );
+                if let Some(index) = index {
+                    self.activate(index, window, cx);
+                }
+            }
+        }
+    }
+
     /// The connection of the active tab, or the sidebar's, when its
     /// server's activity can be watched.
     fn active_activity_source(&self, cx: &App) -> Option<ActivitySource> {
@@ -1635,7 +1705,8 @@ impl WorkspaceView {
             .get_or_insert_with(|| {
                 let root = self.model.read(cx).project.root.clone();
                 let workspace = cx.weak_entity();
-                cx.new(|cx| AgentPanel::new(root, workspace, window, cx))
+                let queries = self.agent_queries.clone();
+                cx.new(|cx| AgentPanel::new(root, workspace, queries, window, cx))
             })
             .clone()
     }
@@ -2228,6 +2299,13 @@ impl WorkspaceView {
                     .children(tab.status())
                     .children(server.clone());
             }
+            Some(Tab::AgentQueries(queries)) => {
+                left = h_flex().gap_4().min_w_0().child("Agent queries");
+                right = h_flex()
+                    .gap_4()
+                    .flex_shrink_0()
+                    .child(queries.read(cx).status(cx));
+            }
             Some(Tab::RedisKey(key)) => {
                 let tab = key.read(cx);
                 left = left.child(div().truncate().child(format!(
@@ -2393,8 +2471,35 @@ impl WorkspaceView {
                 theme::TEXT_TERTIARY
             }))
             .child(left.flex_1())
+            .children(self.agent_queries_item(cx))
             .child(right)
             .child(crate::updates::status_item(cx))
+    }
+
+    /// How many queries agents have running, while there are any.
+    fn agent_queries_item(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let label = match self.agent_queries.read(cx).running() {
+            0 => return None,
+            1 => "1 agent query".to_string(),
+            running => format!("{running} agent queries"),
+        };
+        Some(
+            h_flex()
+                .id("agent-queries-running")
+                .flex_shrink_0()
+                .gap(px(5.))
+                .text_color(color(theme::TEXT))
+                .hover(|s| s.text_color(color(0xffffff)))
+                .child(
+                    Icon::new(gpui_kit::assets::IconName::Sparkles)
+                        .size(px(11.))
+                        .text_color(color(theme::ACCENT)),
+                )
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_agent_queries(&ShowAgentQueries, window, cx)
+                })),
+        )
     }
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2446,6 +2551,7 @@ impl WorkspaceView {
                 }
                 Tab::Diagram(diagram) => (AppIcon::Link, diagram.read(cx).title(), false),
                 Tab::Activity(activity) => (AppIcon::Activity, activity.read(cx).title(), false),
+                Tab::AgentQueries(_) => (AppIcon::Activity, "Agent Queries".into(), false),
                 Tab::File(file) => (AppIcon::Table, file.read(cx).title(), false),
                 Tab::Studio(studio) => (AppIcon::Chart, studio.read(cx).title(), false),
                 Tab::FileQuery(query) => (AppIcon::Code, query.read(cx).title(), false),
@@ -2606,6 +2712,7 @@ impl WorkspaceView {
             Some(Tab::DocumentConsole(console)) => console.clone().into_any_element(),
             Some(Tab::Diagram(diagram)) => diagram.clone().into_any_element(),
             Some(Tab::Activity(activity)) => activity.clone().into_any_element(),
+            Some(Tab::AgentQueries(queries)) => queries.clone().into_any_element(),
             Some(Tab::File(file)) => file.clone().into_any_element(),
             Some(Tab::Studio(studio)) => studio.clone().into_any_element(),
             Some(Tab::FileQuery(query)) => query.clone().into_any_element(),
@@ -2781,6 +2888,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::new_connection))
             .on_action(cx.listener(Self::open_schema_diagram))
             .on_action(cx.listener(Self::show_server_activity))
+            .on_action(cx.listener(Self::show_agent_queries))
             .on_action(cx.listener(Self::open_data_file))
             .on_action(cx.listener(Self::query_data_files))
             .on_action(cx.listener(Self::open_studio))
@@ -3139,6 +3247,7 @@ mod tests {
                             original_sql: original.into(),
                             sql: "SELECT 3\nFROM items\nLIMIT 5;\n".into(),
                         },
+                        &"Test agent".into(),
                         permissions,
                         &AgentSessions::default(),
                         window,
@@ -3220,6 +3329,7 @@ mod tests {
                 workspace.update(cx, |view, cx| {
                     view.agent_operation(
                         operation,
+                        &"Test agent".into(),
                         &[db.session_key()],
                         &AgentSessions::default(),
                         window,
@@ -3487,6 +3597,7 @@ input()
                 workspace.update(cx, |view, cx| {
                     view.agent_operation(
                         op,
+                        &"Test agent".into(),
                         &[source.session_key(), target.session_key()][..access],
                         &AgentSessions::default(),
                         window,
@@ -3575,7 +3686,14 @@ input()
         let run = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[], &AgentSessions::default(), window, cx)
+                    view.agent_operation(
+                        operation,
+                        &"Test agent".into(),
+                        &[],
+                        &AgentSessions::default(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()
@@ -3796,6 +3914,231 @@ input()
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The state of every agent query, the oldest first.
+    fn agent_states(
+        workspace: &Entity<WorkspaceView>,
+        cx: &mut TestAppContext,
+    ) -> Vec<crate::agent_queries::State> {
+        workspace.update(cx, |view, cx| {
+            view.agent_queries.update(cx, |queries, cx| {
+                queries.sync(cx);
+                let mut all: Vec<_> = queries.live().iter().chain(queries.finished()).collect();
+                all.sort_by_key(|query| query.id);
+                all.iter().map(|query| query.state()).collect()
+            })
+        })
+    }
+
+    #[gpui::test]
+    async fn cancelling_an_agent_query_leaves_the_turn_and_the_others(cx: &mut TestAppContext) {
+        use crate::agent_queries::{CANCELLED_BY_USER, State::*};
+        let dir = temp_dir("agent-cancel-one");
+        let (window, workspace, panel, db, requests) = open_agent_chat(cx, &dir);
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        let started = Instant::now();
+        let (reply, slow) = futures::channel::oneshot::channel();
+        calls
+            .try_send(crate::mcp::Call {
+                operation: query_local(ENDLESS),
+                tool: Some("query_sql".into()),
+                reply,
+            })
+            .unwrap();
+        let_it_run(cx);
+
+        // Another conversation: one runs, and one waits its turn behind it.
+        let other = AgentSessions::default();
+        let run = |cx: &mut TestAppContext, sql: &str| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let (agent, allowed) = ("Other agent".into(), [db.session_key()]);
+                    view.agent_operation(query_local(sql), &agent, &allowed, &other, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let mut running = run(cx, ENDLESS);
+        let_it_run(cx);
+        let queued = run(cx, "select 2");
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx), [Running, Running, Queued]);
+
+        // From the tool call in the chat.
+        panel.update(cx, |panel, cx| panel.test_cancel_call(cx));
+        assert_eq!(slow.await.unwrap(), Err(CANCELLED_BY_USER.into()));
+        assert!(started.elapsed() < SOON);
+        assert_eq!(agent_states(&workspace, cx), [Cancelled, Running, Queued]);
+        assert!(futures::poll!(&mut running).is_pending());
+        // The turn goes on.
+        let next = call(&calls, query_local("select 7")).await.unwrap();
+        assert_eq!(next.unwrap()["rows"][0][0], "7");
+
+        // From the list, and what waited behind it runs.
+        workspace.update(cx, |view, cx| {
+            view.agent_queries.update(cx, |queries, cx| {
+                let id = queries.live()[0].id;
+                assert!(queries.live()[0].elapsed().is_some());
+                queries.cancel(id, cx)
+            })
+        });
+        assert_eq!(running.await, Err(CANCELLED_BY_USER.into()));
+        assert_eq!(queued.await.unwrap()["rows"][0][0], "2");
+        assert_eq!(
+            agent_states(&workspace, cx),
+            [Cancelled, Cancelled, Done, Done]
+        );
+
+        // Stopping the chat ends its entry too, once the database stopped.
+        let _slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx)[4], Running);
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.test_stop(window, cx))
+        })
+        .unwrap();
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx)[4], Cancelled);
+        assert!(started.elapsed() < SOON);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn an_approved_write_is_listed_and_outlives_the_chat(cx: &mut TestAppContext) {
+        use crate::agent_queries::{CANCELLED_BY_USER, State::*};
+        use kuery_core::session::{RunOptions, collect};
+        let dir = temp_dir("agent-write-list");
+        let (window, workspace, _, db, _) = open_agent_chat(cx, &dir);
+        let create = "create table items (id integer)";
+        collect(
+            db.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        let sessions = AgentSessions::default();
+        let write = |cx: &mut TestAppContext, sql: &str| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let operation = crate::mcp::Operation::RequestWrite {
+                        connection: "local".into(),
+                        sql: sql.into(),
+                    };
+                    let (agent, allowed) = ("Agent".into(), [db.session_key()]);
+                    view.agent_operation(operation, &agent, &allowed, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let tab = |id: u64, cx: &mut TestAppContext| {
+            workspace.read_with(cx, |view, cx| {
+                let queries = view.agent_queries.read(cx);
+                let tab = queries.get(id).unwrap().tab.clone();
+                tab.and_then(|tab| tab.upgrade())
+            })
+        };
+
+        let denied = write(cx, "insert into items values (1)");
+        assert_eq!(agent_states(&workspace, cx), [Approval]);
+        cx.simulate_prompt_answer("Cancel");
+        assert!(denied.await.is_err());
+        assert_eq!(agent_states(&workspace, cx), [Cancelled]);
+
+        let done = write(cx, "insert into items values (1)");
+        cx.simulate_prompt_answer("Run in Transaction");
+        assert_eq!(done.await.unwrap()["affected"], 1);
+        assert_eq!(agent_states(&workspace, cx), [Cancelled, Done]);
+        let query = tab(2, cx).unwrap();
+        assert!(query.read_with(cx, |query, _| query.in_transaction()));
+        let rollback = query.update(cx, |query, cx| query.end_transaction(false, cx));
+        rollback.await.unwrap();
+
+        // The chat stops; the write does not, until the user cancels it.
+        let endless = "insert into items with recursive n(i) as \
+                       (select 1 union all select i + 1 from n) select i from n where i < 0";
+        let started = Instant::now();
+        let slow = write(cx, endless);
+        cx.simulate_prompt_answer("Run in Transaction");
+        let_it_run(cx);
+        drop(slow);
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx)[2], Running);
+        let query = tab(3, cx).unwrap();
+        assert!(query.read_with(cx, |query, _| query.is_running()));
+        let cancel = |id: u64, cx: &mut TestAppContext| {
+            workspace.update(cx, |view, cx| {
+                view.agent_queries
+                    .update(cx, |queries, cx| queries.cancel(id, cx))
+            })
+        };
+        cancel(3, cx);
+        assert_eq!(agent_states(&workspace, cx)[2], Cancelling);
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx)[2], Cancelled);
+        assert!(!query.read_with(cx, |query, _| query.is_running()));
+        let rollback = query.update(cx, |query, cx| query.end_transaction(false, cx));
+        let _ = rollback.await;
+
+        // With the chat there, it is told who cancelled it.
+        let slow = write(cx, endless);
+        cx.simulate_prompt_answer("Run in Transaction");
+        let_it_run(cx);
+        cancel(4, cx);
+        assert_eq!(slow.await, Err(CANCELLED_BY_USER.into()));
+        assert!(started.elapsed() < SOON);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn agent_queries_open_in_a_tab_and_their_sql_without_running(cx: &mut TestAppContext) {
+        let dir = temp_dir("agent-queries-tab");
+        let (window, workspace, panel, _, requests) = open_agent_chat(cx, &dir);
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        assert!(call(&calls, query_local("select 1")).await.unwrap().is_ok());
+        let _slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+
+        cx.dispatch_action(window, ShowAgentQueries);
+        cx.dispatch_action(window, ShowAgentQueries);
+        cx.run_until_parked();
+        let tab = workspace.read_with(cx, |view, cx| {
+            let tabs = view.tabs.iter();
+            let open = tabs.filter(|tab| matches!(tab, Tab::AgentQueries(_)));
+            assert_eq!(open.count(), 1);
+            let Tab::AgentQueries(tab) = &view.tabs[view.active] else {
+                panic!("another tab is active")
+            };
+            assert!(view.tabs[view.active].session(cx).is_none());
+            assert_eq!(tab.read(cx).status(cx), "1 running · 1 finished");
+            tab.clone()
+        });
+        tab.update(cx, |_, cx| {
+            cx.emit(AgentQueriesEvent::OpenQuery {
+                connection: "local".into(),
+                sql: "select 1".into(),
+            })
+        });
+        cx.run_until_parked();
+        workspace.update(cx, |view, cx| {
+            let Tab::Query(query) = &view.tabs[view.active] else {
+                panic!("no query tab opened")
+            };
+            assert_eq!(query.read(cx).text(cx), "select 1");
+            assert!(!query.read(cx).is_running());
+            assert!(query.read(cx).agent_grid(cx).is_none());
+            view.agent_queries
+                .update(cx, |queries, cx| queries.cancel_all(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     async fn an_agent_operation_dropped_while_its_session_opens_runs_nothing(
         cx: &mut TestAppContext,
@@ -3807,7 +4150,14 @@ input()
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
                     let allowed = [db.session_key()];
-                    view.agent_operation(query_local(sql), &allowed, &sessions, window, cx)
+                    view.agent_operation(
+                        query_local(sql),
+                        &"Test agent".into(),
+                        &allowed,
+                        &sessions,
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()
@@ -3868,7 +4218,14 @@ input()
                 workspace.update(cx, |view, cx| {
                     let sql = "select count(*) from only_here";
                     let allowed = [old.session_key(), db.session_key()];
-                    view.agent_operation(query_local(sql), &allowed, &sessions, window, cx)
+                    view.agent_operation(
+                        query_local(sql),
+                        &"Test agent".into(),
+                        &allowed,
+                        &sessions,
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()
@@ -3892,6 +4249,7 @@ input()
                 workspace.update(cx, |view, cx| {
                     view.agent_operation(
                         operation,
+                        &"Test agent".into(),
                         &[db.session_key()],
                         &AgentSessions::default(),
                         window,
@@ -3913,7 +4271,14 @@ input()
         let restricted = |cx: &mut TestAppContext, operation| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    view.agent_operation(operation, &[], &AgentSessions::default(), window, cx)
+                    view.agent_operation(
+                        operation,
+                        &"Test agent".into(),
+                        &[],
+                        &AgentSessions::default(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .unwrap()

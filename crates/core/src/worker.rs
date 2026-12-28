@@ -7,8 +7,8 @@
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 
@@ -107,6 +107,8 @@ impl State {
 struct Scope {
     id: u64,
     cancelled: AtomicBool,
+    /// When its first run began.
+    began: OnceLock<Instant>,
 }
 
 impl Scope {
@@ -115,6 +117,7 @@ impl Scope {
         Self {
             id: NEXT.fetch_add(1, Ordering::SeqCst),
             cancelled: AtomicBool::new(false),
+            began: OnceLock::new(),
         }
     }
 }
@@ -190,7 +193,10 @@ impl<A: ?Sized> Worker<A> {
         let _gate = self.state.gate();
         self.may_run()?;
         self.state.run.fetch_add(1, Ordering::SeqCst);
-        let scope = self.scope.as_ref().map_or(0, |scope| scope.id);
+        let scope = self.scope.as_ref().map_or(0, |scope| {
+            scope.began.get_or_init(Instant::now);
+            scope.id
+        });
         self.state.scope.store(scope, Ordering::SeqCst);
         self.state.stopped.store(false, Ordering::SeqCst);
         self.state.cancelled.store(false, Ordering::SeqCst);
@@ -320,6 +326,20 @@ impl<A: ?Sized + Driven> Handle<A> {
             scope: Some(Arc::new(Scope::new())),
             ..self.clone()
         }
+    }
+
+    /// When a [`Self::scoped`] handle's first run began, if any did.
+    pub(crate) fn began(&self) -> Option<Instant> {
+        self.scope.as_ref()?.began.get().copied()
+    }
+
+    /// Whether a run of a [`Self::scoped`] handle is on the thread now.
+    pub(crate) fn is_running(&self) -> bool {
+        let _gate = self.state.gate();
+        self.scope.as_ref().is_some_and(|scope| {
+            self.state.running.load(Ordering::SeqCst)
+                && self.state.scope.load(Ordering::SeqCst) == scope.id
+        })
     }
 
     pub(crate) fn in_transaction(&self) -> bool {

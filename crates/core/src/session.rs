@@ -220,6 +220,18 @@ impl Session {
         }
     }
 
+    /// When the first read of a [`Self::scoped`] session left the queue and
+    /// began; `None` before that, or when it is not one.
+    pub fn began(&self) -> Option<Instant> {
+        self.handle.began()
+    }
+
+    /// Whether a read of a [`Self::scoped`] session runs now. After a cancel
+    /// it goes false once the database stopped.
+    pub fn is_running(&self) -> bool {
+        self.handle.is_running()
+    }
+
     pub fn dialect(&self) -> &'static Dialect {
         self.shared.dialect
     }

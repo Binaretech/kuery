@@ -22,12 +22,14 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window, div, px, relative,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 
 use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
+use crate::agent_queries::AgentQueries;
+use crate::chrome;
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
@@ -109,6 +111,7 @@ pub struct AgentPanel {
     inline_enabled: bool,
     root: PathBuf,
     workspace: WeakEntity<WorkspaceView>,
+    queries: Entity<AgentQueries>,
     command: String,
     /// Changes to known agents and the agents added by hand, from settings.
     provider_config: std::collections::BTreeMap<String, settings::AgentConfig>,
@@ -136,9 +139,11 @@ impl AgentPanel {
     pub fn new(
         root: PathBuf,
         workspace: WeakEntity<WorkspaceView>,
+        queries: Entity<AgentQueries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&queries, |_, _, cx| cx.notify()).detach();
         let draft = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 9)
@@ -169,6 +174,7 @@ impl AgentPanel {
             inline_enabled: settings::inline_enabled(&root),
             root,
             workspace,
+            queries,
             command: settings::agent_command(),
             provider_config,
             custom_agents,
@@ -546,6 +552,10 @@ impl AgentPanel {
         {
             return;
         }
+        let agent: SharedString = match self.agent_name() {
+            name if name == "The agent" => "Agent".into(),
+            name => name.into(),
+        };
         let Some(chat) = &mut self.conversation else {
             self.connect(false, false, window, cx);
             if let Some(chat) = &mut self.conversation {
@@ -601,11 +611,20 @@ impl AgentPanel {
                             .ok()
                             .flatten()
                     });
-                    let Ok(job) = workspace.update_in(cx, |workspace, window, cx| {
-                        workspace.agent_operation(operation, &allowed, &sessions, window, cx)
+                    let Ok((job, query)) = workspace.update_in(cx, |workspace, window, cx| {
+                        workspace.agent_call(operation, &agent, &allowed, &sessions, window, cx)
                     }) else {
                         break;
                     };
+                    if let Some(index) = index {
+                        let _ = panel.update(cx, |panel, cx| {
+                            let turn = panel.turns.last_mut();
+                            if let Some(call) = turn.and_then(|turn| turn.tools.get_mut(index)) {
+                                call.query = query;
+                                cx.notify();
+                            }
+                        });
+                    }
                     // Dropping this task, or a request the agent cancels, stops
                     // outstanding approvals and reads, on the server too.
                     if let futures::future::Either::Left((answer, _)) =
@@ -737,7 +756,7 @@ impl AgentPanel {
                                 )
                             }),
                     )
-                    .child(turn.activity(index, cx))
+                    .child(turn.activity(index, &self.queries, cx))
                     .when(!turn.reply.is_empty(), |column| {
                         column.child(
                             self.markdown(index, turn.reply.clone(), cx)
@@ -1237,6 +1256,13 @@ impl AgentPanel {
     pub(crate) fn test_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(cx);
         self.receive(Event::Finished(StopReason::Cancelled), window, cx);
+    }
+
+    /// Clicks Cancel on the first tool call of the last turn.
+    pub(crate) fn test_cancel_call(&mut self, cx: &mut Context<Self>) {
+        let id = self.turns.last().unwrap().tools[0].query.unwrap();
+        self.queries
+            .update(cx, |queries, cx| queries.cancel(id, cx));
     }
 
     pub(crate) fn test_disconnect(&mut self) {

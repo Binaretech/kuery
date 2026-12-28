@@ -1,5 +1,6 @@
 //! Activity belongs to a single turn. Never render tool data as executable markup.
 use super::*;
+use crate::agent_queries::{AgentQuery, CANCELLED_BY_USER};
 use agent_client_protocol::schema::v1::{
     ContentBlock, PlanEntryStatus, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
@@ -8,6 +9,8 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Activity {
     id: Option<String>,
+    /// The agent query it runs.
+    pub query: Option<u64>,
     pub title: String,
     pub status: &'static str,
     input: String,
@@ -43,6 +46,10 @@ impl Activity {
             Ok(result) => {
                 self.status = "Done";
                 self.output = pretty(result);
+            }
+            Err(message) if message == CANCELLED_BY_USER => {
+                self.status = "Cancelled";
+                self.output = message.clone();
             }
             Err(message) => {
                 self.status = "Failed";
@@ -112,8 +119,23 @@ impl Turn {
         }
     }
 
-    pub fn activity(&self, turn: usize, cx: &mut Context<AgentPanel>) -> impl IntoElement {
+    pub fn activity(
+        &self,
+        turn: usize,
+        queries: &Entity<AgentQueries>,
+        cx: &mut Context<AgentPanel>,
+    ) -> impl IntoElement {
         let calls = self.tools.iter().enumerate().map(|(i, call)| {
+            // A stopped chat shows its calls as stopped at once.
+            let live = call
+                .query
+                .filter(|_| call.status == "Running")
+                .and_then(|id| queries.read(cx).get(id))
+                .filter(|query| query.is_live());
+            let cancel = live
+                .filter(|query| query.can_cancel())
+                .map(|query| query.id);
+            let label = live.map_or(call.status, |query: &AgentQuery| query.state().label());
             let status = match call.status {
                 "Failed" => theme::RED,
                 "Done" => theme::GREEN,
@@ -133,7 +155,17 @@ impl Turn {
                         .truncate()
                         .child(call.title.clone()),
                 )
-                .child(div().text_color(color(status)).child(call.status))
+                .children(cancel.map(|id| {
+                    chrome::pill_button(("call-cancel", i), "Cancel", false)
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            cx.stop_propagation();
+                            panel
+                                .queries
+                                .update(cx, |queries, cx| queries.cancel(id, cx));
+                        }))
+                }))
+                .child(div().flex_shrink_0().text_color(color(status)).child(label))
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     if let Some(call) = panel.turns.get_mut(turn).and_then(|t| t.tools.get_mut(i)) {
                         call.expanded = !call.expanded;

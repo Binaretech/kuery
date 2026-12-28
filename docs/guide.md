@@ -1679,6 +1679,44 @@ a new **Agent write** tab. Only you can **Commit** or **Roll Back** there.
 Stopping the chat does not undo an approved operation. Check the tab for
 its outcome. Use the editor for scripts, schema changes and larger writes.
 
+### Agent Queries
+
+"Show Agent Queries" in the command palette (`agent.queries` in the keymap)
+opens a tab with everything agents run on this window's databases through
+Kuery's tools: queries, plans, catalog reads and approved writes. Each row
+shows its state, how long it has taken, the rows received, the agent, the
+connection with its environment, the tool and the SQL. Catalog reads have no
+SQL to show, as Kuery chooses their statements. What you attach with `@` and
+reads a database is listed too, as yours.
+
+| State | Meaning |
+| --- | --- |
+| Waiting for approval | Kuery asks you first. Nothing has run. |
+| Queued | Waits for the agent's session to open or finish something else. |
+| Running | Runs on the database. After five seconds it stands out as long. |
+| Cancelling | Kuery asked the database to stop it and waits until it does. |
+| Done, Cancelled, Failed, Timed out | How it ended. |
+
+**Cancel** stops that one, without asking, and no other; **Cancel All** stops
+all that run or wait their turn. The same **Cancel** is on the running tool
+call in the chat. The chat goes on: the agent is told "Cancelled by the user.
+Do not retry it without asking." One that ends just before the cancel arrives
+counts as done. While any runs, the status bar shows how many, and a click
+there opens the tab.
+
+Select a row to read its SQL in full and why it failed, copy it, or open it
+in a query tab, which does not run it. An approved write also offers **Show
+Write Tab**. Cancelling it is the same as cancelling it in that tab: only you
+commit or roll back there. "Done" means the statement ended, not that it was
+committed.
+
+The elapsed time counts from when Kuery handed over the first statement, so
+it includes the network, and leaves out the wait before it. The rows are those
+received, up to 101: one more than the agent gets, to know if there are more.
+Neither says how much CPU or memory the server uses; see
+[Server activity](#server-activity) for its side. The list keeps the last 200
+that finished, in memory only, and is gone when the window closes.
+
 ## Commands and shortcuts
 
 Every command lives in one registry (`crates/app/src/commands.rs`) with a

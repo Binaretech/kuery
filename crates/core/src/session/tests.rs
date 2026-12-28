@@ -716,6 +716,8 @@ fn cancelling_scoped_work_leaves_the_rest_of_the_session() {
     let abandoned = second.run_read_only("select 2".into(), options());
     let other = session.run_read_only("select 3".into(), options());
     // The second is only waiting: what runs is not its own.
+    assert!(first.is_running() && first.began().is_some());
+    assert!(!second.is_running() && second.began().is_none());
     second.cancel();
     std::thread::sleep(Duration::from_millis(300));
     assert!(!log.0.lock().unwrap().iter().any(|sql| sql == "cancel"));
@@ -723,6 +725,8 @@ fn cancelling_scoped_work_leaves_the_rest_of_the_session() {
     assert!(matches!(drain(running).1, Err(QueryError::Cancelled)));
     assert!(matches!(drain(abandoned).1, Err(QueryError::Cancelled)));
     assert_eq!(drain(other).1.unwrap().rows, 3);
+    assert!(!first.is_running() && first.began().is_some());
+    assert!(second.began().is_none());
     assert!(!log.take().contains(&"select 2".to_string()));
 }
 
