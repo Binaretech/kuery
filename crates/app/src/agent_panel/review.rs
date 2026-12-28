@@ -42,6 +42,8 @@ pub(super) struct Review {
     target: Target,
     blocks: Vec<Block>,
     error: Option<String>,
+    /// The connection it is for, when the agent proposed it with a tool.
+    pub agent: Option<SessionKey>,
 }
 
 impl Review {
@@ -83,6 +85,7 @@ impl AgentPanel {
         &mut self,
         target: Target,
         sql: String,
+        agent: Option<SessionKey>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.review.is_some() {
@@ -110,6 +113,7 @@ impl AgentPanel {
             target,
             blocks,
             error: None,
+            agent,
         });
         self.error = None;
         cx.notify();
@@ -159,7 +163,7 @@ impl AgentPanel {
                                                 "Open a SQL tab to review this edit.".to_owned()
                                             })
                                             .and_then(|target| {
-                                                panel.propose(target, sql.to_string(), cx)
+                                                panel.propose(target, sql.to_string(), None, cx)
                                             });
                                         panel.error = result.err();
                                         cx.notify();

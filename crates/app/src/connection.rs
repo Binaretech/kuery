@@ -199,6 +199,12 @@ pub struct Db {
 #[derive(Clone)]
 pub struct SessionKey(std::sync::Weak<AtomicBool>);
 
+impl PartialEq for SessionKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl SessionKey {
     pub fn matches(&self, db: &Db) -> bool {
         self.0.ptr_eq(&Arc::downgrade(&db.writes_allowed))

@@ -13,7 +13,8 @@ use gpui_kit::{Context, SharedString, Task, WeakEntity};
 use kuery_core::session::{QueryError, Session};
 use serde_json::Value;
 
-use crate::connection::{Db, Environment};
+use crate::agent_levels::{Grants, Need, Rule};
+use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp::Answer;
 use crate::query_tab::{QueryTab, describe_error};
 
@@ -106,14 +107,17 @@ impl Fault {
 
     /// For the agent. Connection and driver errors may contain addresses,
     /// paths or credentials.
-    fn answer(&self, by_user: bool) -> String {
+    fn answer(&self, reason: Option<Reason>) -> String {
         match self {
             Fault::Message(message) | Fault::Declined(message) => message.clone(),
             Fault::Write(QueryError::Cancelled) => CANCELLED_BY_USER.into(),
             Fault::Write(_) => "Write failed. Check the query tab in Kuery.".into(),
             Fault::Database(QueryError::Rejected(reason)) => reason.to_string(),
-            Fault::Database(QueryError::Cancelled) if by_user => CANCELLED_BY_USER.into(),
-            Fault::Database(QueryError::Cancelled) => "Query cancelled.".into(),
+            Fault::Database(QueryError::Cancelled) => match reason {
+                Some(Reason::Cancelled) => CANCELLED_BY_USER.into(),
+                Some(Reason::Level(refusal)) => refusal,
+                None => "Query cancelled.".into(),
+            },
             Fault::Database(QueryError::Database { code, .. }) => {
                 format!("Database rejected the operation ({code}). Check SQL in Kuery.")
             }
@@ -136,9 +140,17 @@ fn timed_out(error: &QueryError) -> bool {
 #[derive(Clone)]
 pub struct Execution(Arc<Shared>);
 
+/// What the user did that stops an execution.
+#[derive(Clone)]
+enum Reason {
+    Cancelled,
+    /// Its connection's level no longer allows it.
+    Level(String),
+}
+
 struct Shared {
-    /// The user cancelled this one.
-    by_user: AtomicBool,
+    /// Why the user stopped it, in words for its agent.
+    reason: Mutex<Option<Reason>>,
     /// Its chat went away, so nobody will say how it ended.
     abandoned: AtomicBool,
     /// Closed when it has to stop, whoever asked.
@@ -153,7 +165,7 @@ impl Execution {
     fn new() -> Self {
         let (stop, stopped) = async_channel::bounded(1);
         Self(Arc::new(Shared {
-            by_user: AtomicBool::new(false),
+            reason: Mutex::default(),
             abandoned: AtomicBool::new(false),
             stop,
             stopped,
@@ -194,6 +206,15 @@ impl Execution {
         for session in self.sessions().iter() {
             session.cancel();
         }
+    }
+
+    fn stop_for(&self, reason: Reason) {
+        *self.reason() = Some(reason);
+        self.stop();
+    }
+
+    fn reason(&self) -> std::sync::MutexGuard<'_, Option<Reason>> {
+        self.0.reason.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn is_stopping(&self) -> bool {
@@ -260,6 +281,11 @@ pub struct AgentQuery {
     pub detail: Option<SharedString>,
     /// The Agent write tab of an approved write.
     pub tab: Option<WeakEntity<QueryTab>>,
+    need: Need,
+    /// The connections it uses.
+    keys: Vec<(SessionKey, SharedString)>,
+    /// The user said yes to it.
+    approved: bool,
     phase: Phase,
     execution: Execution,
     /// The state last announced.
@@ -308,19 +334,23 @@ pub struct Request {
     pub environment: Environment,
     pub engine: SharedString,
     pub tool: &'static str,
+    pub need: Need,
+    pub keys: Vec<(SessionKey, SharedString)>,
     pub sql: Option<String>,
     /// It waits for the user's yes first.
     pub approval: bool,
 }
 
 impl Request {
-    pub fn new(agent: &SharedString, db: &Db, tool: &'static str) -> Self {
+    pub fn new(agent: &SharedString, db: &Db, (tool, need): (&'static str, Need)) -> Self {
         Self {
             agent: agent.clone(),
             connection: db.name.clone(),
             environment: db.environment,
             engine: db.session.dialect().name.into(),
             tool,
+            need,
+            keys: vec![(db.session_key(), db.name.clone())],
             sql: None,
             approval: false,
         }
@@ -338,6 +368,7 @@ impl Request {
 
     /// It reads `other` too. Shown as the more delicate of both environments.
     pub fn and(mut self, other: &Db) -> Self {
+        self.keys.push((other.session_key(), other.name.clone()));
         let engine = other.session.dialect().name;
         if self.connection != other.name {
             self.connection = format!("{} → {}", self.connection, other.name).into();
@@ -417,6 +448,9 @@ impl AgentQueries {
             at: crate::history::now(),
             detail: None,
             tab: None,
+            need: request.need,
+            keys: request.keys,
+            approved: false,
             phase: match request.approval {
                 true => Phase::Approval,
                 false => Phase::Reading,
@@ -434,6 +468,7 @@ impl AgentQueries {
     pub fn approve(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(query) = self.live_mut(id) {
             query.phase = Phase::Reading;
+            query.approved = true;
             cx.notify();
         }
     }
@@ -449,10 +484,16 @@ impl AgentQueries {
 
     /// It ended. Returns what its agent is told.
     pub fn finish(&mut self, id: u64, result: Outcome, cx: &mut Context<Self>) -> Answer {
-        let by_user = self
+        let reason = self
             .live_mut(id)
-            .is_some_and(|query| query.execution.0.by_user.load(Ordering::SeqCst));
+            .and_then(|query| query.execution.reason().clone());
         let (state, detail, answer) = match result {
+            // It ended before the database could stop it, but what it read
+            // is no longer the agent's to have.
+            Ok(_) if let Some(Reason::Level(refusal)) = reason => {
+                let detail = "It ended as you changed the level. The agent did not get it.";
+                (State::Done, Some(detail.into()), Err(refusal))
+            }
             Ok(value) => {
                 let changed = value["affected"].as_u64();
                 let detail = changed.map(|n| match n {
@@ -465,7 +506,7 @@ impl AgentQueries {
                 (State::Done, detail, Ok(value))
             }
             Err(fault) => {
-                let answer = Err(fault.answer(by_user));
+                let answer = Err(fault.answer(reason));
                 (fault.state(), Some(fault.detail()), answer)
             }
         };
@@ -492,15 +533,33 @@ impl AgentQueries {
         let Some(query) = self.live_mut(id).filter(|query| query.can_cancel()) else {
             return;
         };
-        query.execution.0.by_user.store(true, Ordering::SeqCst);
-        if matches!(query.phase, Phase::Writing(_)) {
-            let tab = query.tab.clone();
-            query.execution.stop();
-            if let Some(tab) = tab.and_then(|tab| tab.upgrade()) {
-                tab.update(cx, |tab, cx| tab.cancel_running(cx));
+        query.execution.stop_for(Reason::Cancelled);
+        if matches!(query.phase, Phase::Writing(_))
+            && let Some(tab) = query.tab.clone().and_then(|tab| tab.upgrade())
+        {
+            tab.update(cx, |tab, cx| tab.cancel_running(cx));
+        }
+        cx.notify();
+    }
+
+    /// Stops what the levels in `grants` do not allow now: what runs, what
+    /// waits its turn and what waits for a yes. A write that started stays.
+    pub fn enforce(&mut self, grants: &Grants, cx: &mut Context<Self>) {
+        for query in &self.live {
+            let refusal = query.keys.iter().find_map(|(key, name)| {
+                let level = grants.level_of(key)?;
+                let allowed = match level.rule(query.need) {
+                    Rule::Allow => true,
+                    Rule::Ask => query.approved || matches!(query.phase, Phase::Approval),
+                    Rule::Refuse => false,
+                };
+                (!allowed).then(|| level.refusal(name, query.tool, query.need))
+            });
+            if let Some(refusal) = refusal
+                && !matches!(query.phase, Phase::Writing(_))
+            {
+                query.execution.stop_for(Reason::Level(refusal));
             }
-        } else {
-            query.execution.stop();
         }
         cx.notify();
     }
@@ -547,7 +606,7 @@ impl AgentQueries {
             changed |= std::mem::replace(&mut query.shown, state) != state;
             let execution = &query.execution;
             if execution.0.abandoned.load(Ordering::SeqCst) && !execution.is_running() {
-                let by_user = execution.0.by_user.load(Ordering::SeqCst);
+                let by_user = execution.reason().is_some();
                 stopped.push((query.id, (!by_user).then(|| "The chat stopped".into())));
             }
         }
@@ -574,6 +633,8 @@ mod tests {
             environment: Environment::Development,
             engine: "SQLite".into(),
             tool: "query_sql",
+            need: Need::Query,
+            keys: Vec::new(),
             sql: Some("select\n  1".into()),
             approval,
         }
@@ -671,6 +732,22 @@ mod tests {
         assert_eq!(state(&queries, id, cx), State::Done);
         // Too late now, and it stays as it ended.
         queries.update(cx, |queries, cx| queries.cancel(id, cx));
+        assert_eq!(state(&queries, id, cx), State::Done);
+    }
+
+    #[gpui::test]
+    fn what_a_new_level_forbids_is_kept_from_the_agent(cx: &mut TestAppContext) {
+        let queries = cx.new(|_| AgentQueries::default());
+        let id = add(&queries, false, cx);
+        let answer = queries.update(cx, |queries, cx| {
+            let query = queries.live_mut(id).unwrap();
+            query
+                .execution
+                .stop_for(Reason::Level("Not at this level.".into()));
+            // Its rows had already arrived.
+            queries.finish(id, Ok(json!({"rows": [["secret"]]})), cx)
+        });
+        assert_eq!(answer, Err("Not at this level.".into()));
         assert_eq!(state(&queries, id, cx), State::Done);
     }
 

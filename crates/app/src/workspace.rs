@@ -2956,6 +2956,7 @@ mod tests {
     use kuery_core::session::{Access, Opener, Session};
 
     use super::*;
+    use crate::agent_levels::{Grants, Level};
     use crate::project::Project;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -3126,7 +3127,7 @@ mod tests {
         let generation = query.read_with(cx, |tab, cx| tab.agent_grid(cx).unwrap().0.generation());
         let without_sql = workspace
             .read_with(cx, |ws, cx| {
-                let allowed = [db.session_key()];
+                let allowed = Grants::new([(db.session_key(), Level::Write)]);
                 let tab = ws.mention_tabs(&allowed, cx).next().unwrap();
                 assert!(tab.snapshot(None, false, cx).is_err());
                 tab.snapshot(Some(generation), false, cx).unwrap()
@@ -3147,7 +3148,7 @@ mod tests {
                         window,
                         cx,
                     );
-                    assert_eq!(ws.mention_tabs(&[], cx).count(), 0);
+                    assert_eq!(ws.mention_tabs(&Grants::default(), cx).count(), 0);
                     let panel = ws.show_agent(window, cx);
                     panel.update(cx, |panel, cx| {
                         panel.mock_tools(&db, prompts);
@@ -3238,9 +3239,9 @@ mod tests {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |ws, cx| {
                     let permissions = if allowed {
-                        std::slice::from_ref(&key)
+                        Grants::new([(key.clone(), Level::Read)])
                     } else {
-                        &[]
+                        Grants::default()
                     };
                     ws.agent_operation(
                         ProposeEdit {
@@ -3248,7 +3249,7 @@ mod tests {
                             sql: "SELECT 3\nFROM items\nLIMIT 5;\n".into(),
                         },
                         &"Test agent".into(),
-                        permissions,
+                        &permissions,
                         &AgentSessions::default(),
                         window,
                         cx,
@@ -3330,7 +3331,7 @@ mod tests {
                     view.agent_operation(
                         operation,
                         &"Test agent".into(),
-                        &[db.session_key()],
+                        &Grants::new([(db.session_key(), Level::Write)]),
                         &AgentSessions::default(),
                         window,
                         cx,
@@ -3598,7 +3599,11 @@ input()
                     view.agent_operation(
                         op,
                         &"Test agent".into(),
-                        &[source.session_key(), target.session_key()][..access],
+                        &Grants::new(
+                            [&source, &target][..access]
+                                .iter()
+                                .map(|db| (db.session_key(), Level::Structure)),
+                        ),
                         &AgentSessions::default(),
                         window,
                         cx,
@@ -3689,7 +3694,7 @@ input()
                     view.agent_operation(
                         operation,
                         &"Test agent".into(),
-                        &[],
+                        &Grants::default(),
                         &AgentSessions::default(),
                         window,
                         cx,
@@ -3955,7 +3960,10 @@ input()
         let run = |cx: &mut TestAppContext, sql: &str| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    let (agent, allowed) = ("Other agent".into(), [db.session_key()]);
+                    let (agent, allowed) = (
+                        "Other agent".into(),
+                        Grants::new([(db.session_key(), Level::Write)]),
+                    );
                     view.agent_operation(query_local(sql), &agent, &allowed, &other, window, cx)
                 })
             })
@@ -4027,7 +4035,10 @@ input()
                         connection: "local".into(),
                         sql: sql.into(),
                     };
-                    let (agent, allowed) = ("Agent".into(), [db.session_key()]);
+                    let (agent, allowed) = (
+                        "Agent".into(),
+                        Grants::new([(db.session_key(), Level::Write)]),
+                    );
                     view.agent_operation(operation, &agent, &allowed, &sessions, window, cx)
                 })
             })
@@ -4093,6 +4104,348 @@ input()
     }
 
     #[gpui::test]
+    async fn every_tool_follows_the_level_of_its_connection(cx: &mut TestAppContext) {
+        use crate::agent_levels::{Need, Rule};
+        use crate::mcp::Operation;
+        use kuery_core::session::{RunOptions, collect};
+        let dir = temp_dir("agent-levels");
+        let (window, workspace, _, db, _) = open_agent_chat(cx, &dir);
+        let create = "create table items (id integer)";
+        collect(
+            db.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        let sessions = AgentSessions::default();
+        let run = |cx: &mut TestAppContext, operation: Operation, level: Level| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let grants = Grants::new([(db.session_key(), level)]);
+                    let agent = "Agent".into();
+                    view.agent_operation(operation, &agent, &grants, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        for level in Level::ALL {
+            for tool in crate::mcp::tools() {
+                let mut args = serde_json::Map::new();
+                for field in tool.input_schema["required"].as_array().unwrap() {
+                    let field = field.as_str().unwrap();
+                    let value = match (field, tool.name.as_ref()) {
+                        ("sql", "request_write") => "insert into items values (1)",
+                        ("sql", _) => "select 1",
+                        ("original_sql", _) => "select 2;\n",
+                        ("table", _) => "items",
+                        (field, _) if field.contains("schema") => "main",
+                        ("view", _) => "{}",
+                        _ => "local",
+                    };
+                    args.insert(field.into(), value.into());
+                }
+                let wire = serde_json::json!({"name": tool.name, "arguments": args});
+                // As a direct call, whatever tools/list said.
+                let operation: Operation = serde_json::from_value(wire).unwrap();
+                let (name, need) = operation.need();
+                // These need a Visualize tab: see the test after this one.
+                if name.contains("studio") {
+                    continue;
+                }
+                // What takes the editor's SQL needs its tab in front.
+                workspace.update(cx, |view, _| view.active = 0);
+                let rule = level.rule(need);
+                let case = format!("{name} at {}", level.label());
+
+                let forwarded = Operation::AgentPermission(Box::new(operation.clone()));
+                let forwarded = run(cx, forwarded, level).await;
+                assert_eq!(forwarded.is_ok(), rule != Rule::Refuse, "{case}");
+                assert!(!cx.has_pending_prompt(), "asked twice: {case}");
+
+                let mut answer = run(cx, operation, level);
+                cx.run_until_parked();
+                let asks = rule == Rule::Ask && need != Need::Measure;
+                assert!(!asks || cx.has_pending_prompt(), "{case}");
+                if cx.has_pending_prompt() {
+                    assert!(asks || name == "propose_migration", "{case}");
+                    assert!(futures::poll!(&mut answer).is_pending());
+                    cx.simulate_prompt_answer("Cancel");
+                }
+                let refused = answer
+                    .await
+                    .is_err_and(|error| error.contains(&format!("to \"{}\"", level.label())));
+                assert_eq!(refused, rule == Rule::Refuse, "{case}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn visualize_tools_follow_the_level_of_the_result(cx: &mut TestAppContext) {
+        use crate::commands::OpenStudio;
+        use crate::mcp::Operation::{self, *};
+        use crate::query_tab::RunQuery;
+        let dir = temp_dir("agent-level-studio");
+        let (window, workspace, _, db, _) = open_agent_chat(cx, &dir);
+        // The chat has the focus.
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |view, cx| view.activate(0, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.dispatch_action(window, RunQuery);
+        let mut opened = false;
+        for _ in 0..500 {
+            cx.run_until_parked();
+            opened = cx
+                .update_window(window, |_, window, cx| {
+                    workspace.update(cx, |view, cx| {
+                        if matches!(view.tabs.get(view.active), Some(Tab::Query(_))) {
+                            view.open_studio(&OpenStudio, window, cx);
+                        }
+                        matches!(view.tabs.get(view.active), Some(Tab::Studio(_)))
+                    })
+                })
+                .unwrap();
+            if opened {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(opened);
+        let run = |cx: &mut TestAppContext, operation: Operation, level: Level| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let grants = Grants::new([(db.session_key(), level)]);
+                    let (agent, sessions) = ("Agent".into(), AgentSessions::default());
+                    view.agent_operation(operation, &agent, &grants, &sessions, window, cx)
+                })
+            })
+            .unwrap()
+        };
+        let state = run(cx, ReadStudio {}, Level::Read).await.unwrap();
+        let view = state["view"].to_string();
+        let propose = || ProposeStudioView { view: view.clone() };
+        for level in Level::ALL {
+            let allowed = level != Level::Structure;
+            let case = level.label();
+            for operation in [ReadStudio {}, propose()] {
+                let forwarded = AgentPermission(Box::new(operation));
+                assert_eq!(run(cx, forwarded, level).await.is_ok(), allowed, "{case}");
+            }
+            let read = run(cx, ReadStudio {}, level).await;
+            assert_eq!(read.is_ok(), allowed, "{case}: {read:?}");
+            let answer = run(cx, propose(), level);
+            cx.run_until_parked();
+            if allowed && !cx.has_pending_prompt() {
+                panic!("{case}: {:?}", answer.await);
+            }
+            assert_eq!(cx.has_pending_prompt(), allowed, "{case}");
+            if allowed {
+                cx.simulate_prompt_answer("Cancel");
+            }
+            let refused = answer.await.unwrap_err().contains("Structure only");
+            assert_eq!(refused, !allowed, "{case}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn changing_a_level_applies_to_what_runs_and_what_waits(cx: &mut TestAppContext) {
+        use crate::agent_queries::{CANCELLED_BY_USER, State::*};
+        use crate::mcp::Operation;
+        use kuery_core::session::{RunOptions, collect};
+        let dir = temp_dir("agent-level-change");
+        let (window, workspace, panel, db, requests) = open_agent_chat(cx, &dir);
+        let create = "create table items (id integer)";
+        collect(
+            db.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        let set = |level: Level, cx: &mut TestAppContext| {
+            panel.update(cx, |panel, cx| panel.test_level(&db, level, cx));
+        };
+        let last = |cx: &mut TestAppContext| *agent_states(&workspace, cx).last().unwrap();
+        let write = |sql: &str| Operation::RequestWrite {
+            connection: "local".into(),
+            sql: sql.into(),
+        };
+        let started = Instant::now();
+
+        // Mid-query, down to no data at all.
+        let slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        assert_eq!(last(cx), Running);
+        set(Level::Structure, cx);
+        assert!(slow.await.unwrap().unwrap_err().contains("Structure only"));
+        assert_eq!(last(cx), Cancelled);
+        // The same chat goes on, at the new level.
+        let schemas = Operation::ListSchemas {
+            connection: "local".into(),
+        };
+        assert!(call(&calls, schemas).await.unwrap().is_ok());
+        let refused = call(&calls, query_local("select 1")).await.unwrap();
+        assert!(refused.unwrap_err().contains("Only the user can change it"));
+        let list = call(&calls, Operation::ListConnections {}).await.unwrap();
+        assert_eq!(list.unwrap()["connections"][0]["level"], "structure_only");
+
+        // Mid-approval: a late yes runs nothing.
+        set(Level::Ask, cx);
+        let waiting = call(&calls, query_local("select 1"));
+        let_it_run(cx);
+        assert_eq!(last(cx), Approval);
+        set(Level::Structure, cx);
+        assert!(
+            waiting
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("Structure only")
+        );
+        cx.simulate_prompt_answer("Run Query");
+        let_it_run(cx);
+        assert_eq!(last(cx), Cancelled);
+
+        // An approved query stays while reads may be approved, and no longer.
+        set(Level::Ask, cx);
+        let approved = call(&calls, query_local("select 41 + 1"));
+        let_it_run(cx);
+        cx.simulate_prompt_answer("Run Query");
+        assert_eq!(approved.await.unwrap().unwrap()["rows"][0][0], "42");
+        let mut slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        cx.simulate_prompt_answer("Run Query");
+        let_it_run(cx);
+        set(Level::Read, cx);
+        set(Level::Ask, cx);
+        let_it_run(cx);
+        assert_eq!((last(cx), slow.try_recv()), (Running, Ok(None)));
+        set(Level::Structure, cx);
+        assert!(slow.await.unwrap().is_err());
+
+        // One nobody approved does not outlive the level that let it run.
+        set(Level::Read, cx);
+        let slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        assert!(!cx.has_pending_prompt());
+        set(Level::Ask, cx);
+        assert!(
+            slow.await
+                .unwrap()
+                .unwrap_err()
+                .contains("needs their approval")
+        );
+
+        // Writes: one that waits is refused, one that started goes on.
+        let refused = call(&calls, write("insert into items values (1)")).await;
+        assert!(
+            refused
+                .unwrap()
+                .unwrap_err()
+                .contains("does not allow request_write")
+        );
+        set(Level::Write, cx);
+        let waiting = call(&calls, write("insert into items values (1)"));
+        let_it_run(cx);
+        set(Level::Read, cx);
+        assert!(waiting.await.unwrap().is_err());
+        cx.simulate_prompt_answer("Run in Transaction");
+        let_it_run(cx);
+        let tabs = workspace.read_with(cx, |view, _| view.tabs.len());
+        assert_eq!((tabs, last(cx)), (1, Cancelled));
+        set(Level::Write, cx);
+        let endless = "insert into items with recursive n(i) as \
+                       (select 1 union all select i + 1 from n) select i from n where i < 0";
+        let slow = call(&calls, write(endless));
+        let_it_run(cx);
+        cx.simulate_prompt_answer("Run in Transaction");
+        let_it_run(cx);
+        set(Level::Structure, cx);
+        let_it_run(cx);
+        assert_eq!(last(cx), Running);
+        workspace.update(cx, |view, cx| {
+            view.agent_queries
+                .update(cx, |queries, cx| queries.cancel_all(cx))
+        });
+        assert_eq!(slow.await.unwrap(), Err(CANCELLED_BY_USER.into()));
+        assert!(started.elapsed() < SOON);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn levels_are_remembered_except_on_production(cx: &mut TestAppContext) {
+        let dir = temp_dir("agent-level-memory");
+        let (window, workspace, panel, dev, _) = open_agent_chat(cx, &dir);
+        let live = |environment| {
+            let mut db = dev.clone();
+            db.environment = environment;
+            db
+        };
+        let open = |db: &Db, cx: &mut TestAppContext| {
+            workspace.update(cx, |view, cx| {
+                view.explorer
+                    .update(cx, |tree, cx| tree.replace_test_database(db.clone(), cx))
+            });
+        };
+        let next = |db: &Db, cx: &mut TestAppContext| {
+            panel.update(cx, |panel, cx| panel.test_grants(cx).level(db))
+        };
+
+        // SQL attached before the level went down is not sent after.
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| panel.test_mention_editor(window, cx))
+        })
+        .unwrap();
+        let_it_run(cx);
+        let error = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    assert_eq!(panel.context_count(), 1);
+                    panel.test_level(&dev, Level::Structure, cx);
+                    panel.test_send_error(window, cx)
+                })
+            })
+            .unwrap();
+        assert!(error.contains("Structure only"), "{error}");
+
+        // Remembered by name, also once it reconnects.
+        panel.update(cx, |panel, _| panel.test_disconnect());
+        assert_eq!(next(&dev, cx), Some(Level::Structure));
+        panel.update(cx, |panel, cx| panel.test_level(&dev, Level::Ask, cx));
+        let again = Db::new(
+            dev.name.clone(),
+            Environment::Staging,
+            dev.session.clone(),
+            dev.target.clone(),
+            None,
+        );
+        open(&again, cx);
+        assert_eq!(next(&again, cx), Some(Level::Ask));
+        assert_eq!(next(&dev, cx), None, "the old one is gone");
+
+        // Production: by hand, for one chat, and the default level after it.
+        let production = live(Environment::Production);
+        open(&production, cx);
+        assert_eq!(next(&production, cx), None);
+        panel.update(cx, |panel, cx| {
+            panel.test_share(&production);
+            panel.test_level(&production, Level::Write, cx);
+        });
+        assert_eq!(next(&production, cx), Some(Level::Write));
+        assert_eq!(next(&production, cx), None);
+        panel.update(cx, |panel, _| panel.test_share(&production));
+        assert_eq!(next(&production, cx), Some(Level::Read));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     async fn agent_queries_open_in_a_tab_and_their_sql_without_running(cx: &mut TestAppContext) {
         let dir = temp_dir("agent-queries-tab");
         let (window, workspace, panel, _, requests) = open_agent_chat(cx, &dir);
@@ -4149,7 +4502,7 @@ input()
         let run = |cx: &mut TestAppContext, sql: &str| {
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
-                    let allowed = [db.session_key()];
+                    let allowed = Grants::new([(db.session_key(), Level::Write)]);
                     view.agent_operation(
                         query_local(sql),
                         &"Test agent".into(),
@@ -4217,7 +4570,8 @@ input()
             cx.update_window(window, |_, window, cx| {
                 workspace.update(cx, |view, cx| {
                     let sql = "select count(*) from only_here";
-                    let allowed = [old.session_key(), db.session_key()];
+                    let allowed = [&old, db].map(|db| (db.session_key(), Level::Read));
+                    let allowed = Grants::new(allowed);
                     view.agent_operation(
                         query_local(sql),
                         &"Test agent".into(),
@@ -4250,7 +4604,7 @@ input()
                     view.agent_operation(
                         operation,
                         &"Test agent".into(),
-                        &[db.session_key()],
+                        &Grants::new([(db.session_key(), Level::Write)]),
                         &AgentSessions::default(),
                         window,
                         cx,
@@ -4274,7 +4628,7 @@ input()
                     view.agent_operation(
                         operation,
                         &"Test agent".into(),
-                        &[],
+                        &Grants::default(),
                         &AgentSessions::default(),
                         window,
                         cx,

@@ -22,6 +22,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_levels::Level;
+
 /// The sidebar's width when nothing else was chosen, in pixels.
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
 /// How narrow and how wide the sidebar can be dragged.
@@ -42,6 +44,10 @@ struct File {
 struct Acp {
     #[serde(default)]
     inline_completion: std::collections::BTreeMap<String, bool>,
+    /// Project path → connection → level. Read by hand, so a wrong value
+    /// never costs the rest of the file.
+    #[serde(default)]
+    levels: Option<toml::Value>,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -190,6 +196,51 @@ fn set_inline_in(file: &Path, root: &Path, on: bool) -> std::io::Result<()> {
     set_in(file, "acp", "inline_completion", value)
 }
 
+// Also this user's choice, never the project's.
+/// The level agents have on each connection of a project. One that is
+/// missing or unknown is left out, for the default to apply.
+pub fn agent_levels(root: &Path) -> BTreeMap<String, Level> {
+    agent_levels_in(&path(), root)
+}
+
+fn agent_levels_in(file: &Path, root: &Path) -> BTreeMap<String, Level> {
+    let levels = read(file).acp.levels;
+    let project = levels
+        .as_ref()
+        .zip(root.to_str())
+        .and_then(|(levels, root)| levels.get(root)?.as_table());
+    let connections = project.into_iter().flatten();
+    connections
+        .filter_map(|(name, level)| Some((name.clone(), Level::parse(level.as_str()?)?)))
+        .collect()
+}
+
+pub fn set_agent_level(root: &Path, connection: &str, level: Level) -> std::io::Result<()> {
+    set_agent_level_in(&path(), root, connection, level)
+}
+
+fn set_agent_level_in(
+    file: &Path,
+    root: &Path,
+    connection: &str,
+    level: Level,
+) -> std::io::Result<()> {
+    let key = root
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("Cannot store this project path."))?;
+    let mut levels = match read(file).acp.levels {
+        Some(toml::Value::Table(levels)) => levels,
+        _ => toml::Table::new(),
+    };
+    let mut project = match levels.remove(key) {
+        Some(toml::Value::Table(project)) => project,
+        _ => toml::Table::new(),
+    };
+    project.insert(connection.to_owned(), level.name().into());
+    levels.insert(key.to_owned(), project.into());
+    set_in(file, "acp", "levels", levels.into())
+}
+
 fn sidebar_width_in(path: &Path) -> f32 {
     read(path)
         .sidebar
@@ -310,6 +361,36 @@ mod tests {
         assert!(!inline_enabled_in(&file, a));
         assert!(inline_enabled_in(&file, b));
         assert_eq!(read(&file).acp.command, "my-agent");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn agent_levels_are_per_project_and_unknown_ones_are_left_out() {
+        let file = temp_file("levels");
+        let a = Path::new("/work/project.one");
+        let b = Path::new("/work/project.two");
+        assert!(agent_levels_in(&file, a).is_empty());
+        set_in(&file, "acp", "command", "my-agent".into()).unwrap();
+        set_agent_level_in(&file, a, "local", Level::Write).unwrap();
+        set_agent_level_in(&file, a, "my.db", Level::Structure).unwrap();
+        set_agent_level_in(&file, b, "local", Level::Ask).unwrap();
+        set_agent_level_in(&file, a, "local", Level::Read).unwrap();
+        let levels = agent_levels_in(&file, a);
+        assert_eq!(levels["local"], Level::Read);
+        assert_eq!(levels["my.db"], Level::Structure);
+        assert_eq!(agent_levels_in(&file, b)["local"], Level::Ask);
+        assert_eq!(read(&file).acp.command, "my-agent");
+
+        for levels in [
+            "[acp.levels.\"/work/project.one\"]\nlocal = \"admin\"\nother = 3\nfine = \"ask_before_each_read\"\n",
+            "[acp.levels]\n\"/work/project.one\" = \"write_with_approval\"\n",
+            "[acp]\nlevels = 7\n",
+        ] {
+            std::fs::write(&file, format!("{levels}\n[sidebar]\nwidth = 300.0\n")).unwrap();
+            let levels = agent_levels_in(&file, a);
+            assert!(!levels.contains_key("local") && !levels.contains_key("other"));
+            assert_eq!(sidebar_width_in(&file), 300.);
+        }
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

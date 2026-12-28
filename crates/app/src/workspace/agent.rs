@@ -8,8 +8,8 @@ use sessions::AgentDb;
 pub(crate) use sessions::AgentSessions;
 
 use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
+use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{Execution, Fault, Outcome, Request};
-use crate::connection::SessionKey;
 use crate::history::HistoryEntry;
 use crate::mcp::{Answer, Operation};
 use crate::write_mode::{self, Review};
@@ -104,7 +104,7 @@ impl MentionTab<'_> {
 impl WorkspaceView {
     pub(crate) fn mention_tabs<'a>(
         &'a self,
-        allowed: &'a [SessionKey],
+        grants: &'a Grants,
         cx: &'a App,
     ) -> impl Iterator<Item = MentionTab<'a>> {
         self.tabs
@@ -115,7 +115,9 @@ impl WorkspaceView {
                     Tab::Query(query) => {
                         let query = query.read(cx);
                         let db = query.db();
-                        if !allowed.iter().any(|key| key.matches(db)) {
+                        // Its SQL and rows are data.
+                        let shown = |level: Level| level.rule(Need::Shown) != Rule::Refuse;
+                        if !grants.level(db).is_some_and(shown) {
                             return None;
                         }
                         (query.title(), db.name.clone(), db.session.dialect().name)
@@ -206,13 +208,13 @@ impl WorkspaceView {
         &mut self,
         operation: Operation,
         agent: &SharedString,
-        allowed: &[SessionKey],
+        grants: &Grants,
         sessions: &AgentSessions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Task<Answer>, Option<u64>) {
         let before = self.agent_queries.read(cx).last();
-        let answer = self.agent_operation(operation, agent, allowed, sessions, window, cx);
+        let answer = self.agent_operation(operation, agent, grants, sessions, window, cx);
         let last = self.agent_queries.read(cx).last();
         (answer, (last != before).then_some(last))
     }
@@ -222,12 +224,12 @@ impl WorkspaceView {
         &mut self,
         operation: Operation,
         agent: &SharedString,
-        allowed: &[SessionKey],
+        grants: &Grants,
         sessions: &AgentSessions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Answer> {
-        self.dispatch_agent(operation, agent, allowed, sessions, window, cx)
+        self.dispatch_agent(operation, agent, grants, sessions, window, cx)
             .unwrap_or_else(|message| Task::ready(Err(message)))
     }
 
@@ -235,25 +237,16 @@ impl WorkspaceView {
         &mut self,
         operation: Operation,
         agent: &SharedString,
-        allowed: &[SessionKey],
+        grants: &Grants,
         sessions: &AgentSessions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
         use Operation::*;
         let explorer = self.explorer.read(cx);
-        let permitted = |db: &Db| allowed.iter().any(|key| key.matches(db));
-        if matches!(
-            operation,
-            ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. }
-        ) && self
-            .tabs
-            .get(self.active)
-            .and_then(|tab| tab.db(cx))
-            .is_some_and(|db| !permitted(&db))
-        {
-            return Err("The active connection is outside this session’s permissions.".into());
-        }
+        let permitted = |db: &Db| grants.shares(db);
+        self.check_level(&operation, grants, cx)?;
+        let need = operation.need();
         let resolve = |connection: &str| {
             explorer
                 .db_by_name(connection)
@@ -261,22 +254,8 @@ impl WorkspaceView {
                 .ok_or_else(|| "Choose a connected SQL database from list_connections.".to_owned())
         };
         let value = match operation {
-            AgentPermission(detail) => {
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    "Allow this agent tool call once?",
-                    Some(&detail),
-                    &["Deny", "Allow Once"],
-                    cx,
-                );
-                return Ok(cx.spawn(async move |_, _| {
-                    if matches!(answer.await, Ok(1)) {
-                        Ok(json!({}))
-                    } else {
-                        Err("The user declined the tool call.".into())
-                    }
-                }));
-            }
+            // Its level allows the call, or Kuery asks when it arrives.
+            AgentPermission(_) => json!({}),
             ListConnections {} => {
                 let active = self.active_db(cx);
                 let connections: Vec<_> = explorer.open_connections().into_iter()
@@ -286,6 +265,7 @@ impl WorkspaceView {
                         "connection": db.name.as_str(),
                         "dialect": db.session.dialect().name,
                         "environment": db.environment.name(),
+                        "level": grants.level(&db).map(Level::name),
                         "active": active.as_ref().is_some_and(|current| db.same_session(current)),
                     })).collect();
                 json!({"connections":connections})
@@ -303,7 +283,8 @@ impl WorkspaceView {
             }
             AttachHistory => {
                 let entries: Vec<_> = explorer.recent_sql().iter()
-                    .filter(|entry| entry.language.is_none() && resolve(&entry.connection).is_ok())
+                    .filter(|entry| entry.language.is_none()
+                        && resolve(&entry.connection).is_ok_and(|db| grants.check(&db, need).is_ok()))
                     .take(5).map(|entry|json!({"connection":entry.connection,"sql":entry.sql,"failed":entry.failed})).collect();
                 if entries.is_empty() {
                     return Err("No SQL history for shared connections.".into());
@@ -321,6 +302,8 @@ impl WorkspaceView {
             }
             ProposeEdit { original_sql, sql } => {
                 check_size(&sql)?;
+                let active = self.tabs.get(self.active).and_then(|tab| tab.db(cx));
+                let key = active.map(|db| db.session_key());
                 let target = self.agent_target(cx).ok_or("Open an SQL editor first.")?;
                 if target.sql() != original_sql {
                     return Err("The editor changed. Read the current SQL again.".into());
@@ -328,7 +311,7 @@ impl WorkspaceView {
                 self.agent
                     .as_ref()
                     .ok_or("Chat closed.")?
-                    .update(cx, |panel, cx| panel.propose(target, sql, cx))?;
+                    .update(cx, |panel, cx| panel.propose(target, sql, key, cx))?;
                 json!({"status":"awaiting user review","applied":false,"executed":false})
             }
             ReadResults {} => {
@@ -338,11 +321,13 @@ impl WorkspaceView {
                     .and_then(|tab| tab.agent_grid(cx))
                     .ok_or("No completed SQL result in the active tab.")?;
                 let set = grid.shown().clone();
-                return Ok(cx.background_spawn(async move { sample(&set) }));
+                let db = self.tabs.get(self.active).and_then(|tab| tab.db(cx));
+                let job = cx.background_spawn(async move { sample(&set) });
+                return Ok(share(job, grants, db, need, cx));
             }
             ListSchemas { connection } => {
                 let db = resolve(&connection)?;
-                let request = Request::new(agent, &db, "list_schemas");
+                let request = Request::new(agent, &db, need);
                 let db = sessions.on(&db);
                 let work = async move |execution: Execution| {
                     let db = db.ready(&execution).await?;
@@ -353,7 +338,7 @@ impl WorkspaceView {
             }
             ListTables { connection, schema } => {
                 let db = resolve(&connection)?;
-                let request = Request::new(agent, &db, "list_tables");
+                let request = Request::new(agent, &db, need);
                 let db = sessions.on(&db);
                 let work = async move |execution: Execution| {
                     let db = db.ready(&execution).await?;
@@ -370,7 +355,7 @@ impl WorkspaceView {
                 table,
             } => {
                 let db = resolve(&connection)?;
-                let request = Request::new(agent, &db, "describe_table");
+                let request = Request::new(agent, &db, need);
                 let db = sessions.on(&db);
                 let work = async move |execution: Execution| {
                     let db = db.ready(&execution).await?;
@@ -395,14 +380,7 @@ impl WorkspaceView {
             | GetTableStats(ref args)
             | GetTableDdl(ref args) => {
                 let db = resolve(&args.connection)?;
-                let tool = match operation {
-                    ListIndexes(_) => "list_indexes",
-                    ListConstraints(_) => "list_constraints",
-                    GetRelationships(_) => "get_relationships",
-                    GetTableStats(_) => "get_table_stats",
-                    _ => "get_table_ddl",
-                };
-                let request = Request::new(agent, &db, tool);
+                let request = Request::new(agent, &db, need);
                 let db = sessions.on(&db);
                 let table = TableRef::new(&args.schema, &args.table);
                 let work = async move |execution: Execution| {
@@ -419,7 +397,7 @@ impl WorkspaceView {
             } => {
                 let source = resolve(&source_connection)?;
                 let target = resolve(&target_connection)?;
-                let request = Request::new(agent, &source, "compare_schemas").and(&target);
+                let request = Request::new(agent, &source, need).and(&target);
                 let source = sessions.on(&source);
                 let target = sessions.on(&target);
                 let work = async move |execution: Execution| {
@@ -479,13 +457,55 @@ impl WorkspaceView {
             QuerySql { connection, sql } => {
                 check_size(&sql)?;
                 let db = resolve(&connection)?;
-                let request = Request::new(agent, &db, "query_sql").sql(&sql);
-                let db = sessions.on(&db);
+                let request = Request::new(agent, &db, need).sql(&sql);
                 let statement = sql.clone();
-                let work = async move |execution: Execution| {
-                    read(&db.ready(&execution).await?, statement).await
+                let job = if grants.check(&db, need)? == Rule::Ask {
+                    // Nobody should review what would be refused anyway.
+                    check_query(&db, &sql)?;
+                    kuery_core::read_only::check_in(db.session.dialect(), &sql)
+                        .map_err(|error| error.to_string())?;
+                    check_reviewable(&sql)?;
+                    let answer = window.prompt(
+                        PromptLevel::Info,
+                        &format!(
+                            "Run an agent query on {} ({})?",
+                            db.name,
+                            db.environment.label()
+                        ),
+                        Some(&format!(
+                            "{}\nThis reads data and shares up to {MAX_ROWS} rows with the agent.\n\n{sql}",
+                            db.target
+                        )),
+                        &["Cancel", "Run Query"],
+                        cx,
+                    );
+                    let (grants, sessions) = (grants.clone(), sessions.clone());
+                    self.ask_agent(
+                        request.needs_approval(),
+                        cx,
+                        async move |this, id, execution, cx| {
+                            let asked = Asked {
+                                id,
+                                need,
+                                db,
+                                grants,
+                            };
+                            asked
+                                .wait(answer, DECLINED_QUERY, &execution, &this, cx)
+                                .await?;
+                            let db = sessions.on(&asked.db);
+                            let work =
+                                async move { read(&db.ready(&execution).await?, statement).await };
+                            cx.background_spawn(work).await
+                        },
+                    )
+                } else {
+                    let db = sessions.on(&db);
+                    let work = async move |execution: Execution| {
+                        read(&db.ready(&execution).await?, statement).await
+                    };
+                    self.run_agent(request, work, cx)
                 };
-                let job = self.run_agent(request, work, cx);
                 return Ok(cx.spawn(async move |this, cx| {
                     let answer = job.await;
                     let outcome = match &answer {
@@ -493,6 +513,8 @@ impl WorkspaceView {
                             "MCP · {} rows shared",
                             value["rows"].as_array().map_or(0, Vec::len)
                         ),
+                        // It never ran.
+                        Err(message) if message == DECLINED_QUERY => return answer,
                         Err(message) => format!("MCP · {message}"),
                     };
                     let entry = HistoryEntry::now(&connection, &sql, outcome, answer.is_err());
@@ -507,7 +529,7 @@ impl WorkspaceView {
             ExplainQuery { connection, sql } => {
                 let db = resolve(&connection)?;
                 check_plan(&db, &sql)?;
-                let request = Request::new(agent, &db, "explain_query").sql(&sql);
+                let request = Request::new(agent, &db, need).sql(&sql);
                 let db = sessions.on(&db);
                 let work = async move |execution: Execution| {
                     plan(&db.ready(&execution).await?, sql, false).await
@@ -532,51 +554,40 @@ impl WorkspaceView {
                     &["Cancel", "Run and Measure"],
                     cx,
                 );
-                let sessions = sessions.clone();
-                let request = Request::new(agent, &db, "explain_analyze")
-                    .sql(&sql)
-                    .needs_approval();
+                let (grants, sessions) = (grants.clone(), sessions.clone());
+                let request = Request::new(agent, &db, need).sql(&sql).needs_approval();
                 return Ok(
                     self.ask_agent(request, cx, async move |this, id, execution, cx| {
-                        if !matches!(confirmation.await, Ok(1)) {
-                            return Err(Fault::Declined(
-                                "The user declined EXPLAIN ANALYZE.".into(),
-                            ));
-                        }
-                        let unchanged = this
-                            .read_with(cx, |view, cx| {
-                                view.explorer
-                                    .read(cx)
-                                    .db_by_name(&connection)
-                                    .is_some_and(|current| db.same_session(&current))
-                            })
-                            .unwrap_or(false);
-                        if !unchanged {
-                            return Err("Connection changed. Request approval again.".into());
-                        }
-                        this.update(cx, |view, cx| {
-                            view.agent_queries
-                                .update(cx, |queries, cx| queries.approve(id, cx))
-                        })
-                        .ok();
-                        plan(&sessions.on(&db).ready(&execution).await?, sql, true).await
+                        let asked = Asked {
+                            id,
+                            need,
+                            db,
+                            grants,
+                        };
+                        let declined = "The user declined EXPLAIN ANALYZE.";
+                        asked
+                            .wait(confirmation, declined, &execution, &this, cx)
+                            .await?;
+                        let db = &asked.db;
+                        plan(&sessions.on(db).ready(&execution).await?, sql, true).await
                     }),
                 );
             }
             RequestWrite { connection, sql } => {
                 let db = resolve(&connection)?;
-                return self.request_agent_write(agent, db, sql, window, cx);
+                return self.request_agent_write(agent, db, sql, grants, window, cx);
             }
             ReadStudio {} => {
-                let studio = self.agent_studio(allowed, cx)?;
+                let (studio, db) = self.agent_studio(grants, need, cx)?;
                 let (set, mut state) = studio.read(cx).agent_state();
-                return Ok(cx.background_spawn(async move {
+                let job = cx.background_spawn(async move {
                     state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
                     Ok(state)
-                }));
+                });
+                return Ok(share(job, grants, db, need, cx));
             }
             ProposeStudioView { view } => {
-                let studio = self.agent_studio(allowed, cx)?;
+                let (studio, db) = self.agent_studio(grants, need, cx)?;
                 let proposal = studio.read(cx).check_agent_view(&view)?;
                 let title = studio.read(cx).title();
                 let answer = window.prompt(
@@ -590,9 +601,13 @@ impl WorkspaceView {
                     cx,
                 );
                 let studio = studio.downgrade();
+                let grants = grants.clone();
                 return Ok(cx.spawn(async move |_, cx| {
                     if !matches!(answer.await, Ok(1)) {
                         return Err("The user declined the view.".into());
+                    }
+                    if let Some(db) = db {
+                        grants.check(&db, need)?;
                     }
                     studio
                         .update(cx, |studio, cx| studio.apply_agent_view(proposal, cx))
@@ -604,14 +619,53 @@ impl WorkspaceView {
         Ok(Task::ready(Ok(value)))
     }
 
-    /// The active Visualize tab, if the agent may read its data: the tab it
-    /// came from must still be open and its connection shared, and it must
-    /// not join results from other tabs, which may come from any connection.
-    fn agent_studio(
+    /// The connection whose data the active tab shows to `operation`.
+    pub(crate) fn shown_db(&self, operation: &Operation, cx: &App) -> Option<Db> {
+        let tab = match operation {
+            Operation::ReadStudio {} | Operation::ProposeStudioView { .. } => {
+                self.studio_origin(cx).ok()?.1
+            }
+            _ => self.tabs.get(self.active)?,
+        };
+        tab.db(cx)
+    }
+
+    pub(crate) fn tab_db(&self, id: EntityId, cx: &App) -> Option<Db> {
+        self.tabs.iter().find(|tab| tab.id() == id)?.db(cx)
+    }
+
+    /// Whether the levels of the connections `operation` touches allow it,
+    /// asking the user first or not. The Studio checks its own.
+    fn check_level(&self, operation: &Operation, grants: &Grants, cx: &App) -> Result<(), String> {
+        use Operation::*;
+        let need = operation.need();
+        let explorer = self.explorer.read(cx);
+        for connection in operation.connections() {
+            let db = explorer
+                .db_by_name(connection)
+                .ok_or("Choose a connected SQL database from list_connections.")?;
+            grants.check(&db, need)?;
+        }
+        let (asked, forwarding) = match operation {
+            AgentPermission(asked) => (&**asked, true),
+            asked => (asked, false),
+        };
+        match asked {
+            ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. } => self
+                .shown_db(asked, cx)
+                .map_or(Ok(()), |db| check_active(&db, grants, need)),
+            ReadStudio {} | ProposeStudioView { .. } if forwarding => {
+                self.agent_studio(grants, need, cx).map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The active Visualize tab and the tab it came from.
+    fn studio_origin(
         &self,
-        allowed: &[SessionKey],
-        cx: &gpui_kit::App,
-    ) -> Result<gpui_kit::Entity<crate::profile_view::Studio>, String> {
+        cx: &App,
+    ) -> Result<(&gpui_kit::Entity<crate::profile_view::Studio>, &Tab), String> {
         let Some(Tab::Studio(studio)) = self.tabs.get(self.active) else {
             return Err("Open a Visualize tab in Kuery first.".into());
         };
@@ -626,16 +680,27 @@ impl WorkspaceView {
                 _ => false,
             })
             .ok_or("Reopen the tab this Visualize tab shows.")?;
-        if origin
-            .db(cx)
-            .is_some_and(|db| !allowed.iter().any(|key| key.matches(&db)))
-        {
-            return Err("The active connection is outside this session’s permissions.".into());
+        Ok((studio, origin))
+    }
+
+    /// The active Visualize tab, if the agent may read its data: the tab it
+    /// came from must still be open and its connection shared, and it must
+    /// not join results from other tabs, which may come from any connection.
+    fn agent_studio(
+        &self,
+        grants: &Grants,
+        need: (&'static str, Need),
+        cx: &gpui_kit::App,
+    ) -> Result<(gpui_kit::Entity<crate::profile_view::Studio>, Option<Db>), String> {
+        let (studio, origin) = self.studio_origin(cx)?;
+        let db = origin.db(cx);
+        if let Some(db) = &db {
+            check_active(db, grants, need)?;
         }
         if studio.read(cx).joins_results() {
             return Err("This Visualize tab joins other results. Share one without them.".into());
         }
-        Ok(studio.clone())
+        Ok((studio.clone(), db))
     }
 
     fn request_agent_write(
@@ -643,6 +708,7 @@ impl WorkspaceView {
         agent: &SharedString,
         db: Db,
         sql: String,
+        grants: &Grants,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
@@ -653,19 +719,22 @@ impl WorkspaceView {
             Some(&format!("{}\n{warning}\n{sql}\n\nKuery will open a new transaction. Review the changes before you commit.", db.target)),
             &["Cancel", "Run in Transaction"], cx,
         );
-        let request = Request::new(agent, &db, "request_write")
-            .sql(&sql)
-            .needs_approval();
+        let need = ("request_write", Need::Write);
+        let request = Request::new(agent, &db, need).sql(&sql).needs_approval();
         let queries = self.agent_queries.clone();
         let (id, execution) = queries.update(cx, |queries, cx| queries.add(request, cx));
         let stop = execution.until_dropped();
+        let asked = Asked {
+            id,
+            need,
+            db,
+            grants: grants.clone(),
+        };
         Ok(cx.spawn_in(window, async move |this, cx| {
             let started: Result<_, Fault> = async {
-                if !matches!(answer.await, Ok(1)) {
-                    return Err(Fault::Declined("The user declined the write.".into()));
-                }
-                queries.update(cx, |queries, cx| queries.approve(id, cx));
-                let opening = pin!(db.session.reopen(Access::ReadWrite));
+                let declined = "The user declined the write.";
+                asked.wait(answer, declined, &execution, &this, cx).await?;
+                let opening = pin!(asked.db.session.reopen(Access::ReadWrite));
                 let session = match select(opening, pin!(execution.stopped())).await {
                     Either::Left((session, _)) => session,
                     Either::Right(_) => return Err(QueryError::Cancelled.into()),
@@ -674,8 +743,9 @@ impl WorkspaceView {
                 if execution.is_stopping() {
                     return Err(QueryError::Cancelled.into());
                 }
+                asked.grants.check(&asked.db, need)?;
                 this.update_in(cx, |view, window, cx| {
-                    view.start_agent_write(id, db, sql, session, window, cx)
+                    view.start_agent_write(id, asked.db, sql, session, window, cx)
                 })
                 .map_err(|_| "Project closed.")?
             }
@@ -743,6 +813,75 @@ impl WorkspaceView {
         self.tabs.push(tab);
         self.activate(self.tabs.len() - 1, window, cx);
         Ok(told)
+    }
+}
+
+/// The active tab's connection, for a tool that takes what it shows.
+fn check_active(db: &Db, grants: &Grants, need: (&'static str, Need)) -> Result<(), String> {
+    if !grants.shares(db) {
+        return Err("The active connection is outside this session’s permissions.".into());
+    }
+    grants.check(db, need).map(drop)
+}
+
+/// The answer of `job`, unless the level of `db` changed meanwhile.
+fn share<V: 'static>(
+    job: Task<Answer>,
+    grants: &Grants,
+    db: Option<Db>,
+    need: (&'static str, Need),
+    cx: &mut Context<V>,
+) -> Task<Answer> {
+    let grants = grants.clone();
+    cx.spawn(async move |_, _| {
+        let answer = job.await;
+        if let Some(db) = db {
+            grants.check(&db, need)?;
+        }
+        answer
+    })
+}
+
+const DECLINED_QUERY: &str = "The user declined the query.";
+
+/// An execution that waits for the user's yes.
+struct Asked {
+    id: u64,
+    need: (&'static str, Need),
+    db: Db,
+    grants: Grants,
+}
+
+impl Asked {
+    /// Goes on once the user says yes, if meanwhile nothing they looked at
+    /// changed: neither the connection nor its level.
+    async fn wait(
+        &self,
+        answer: oneshot::Receiver<usize>,
+        declined: &str,
+        execution: &Execution,
+        view: &WeakEntity<WorkspaceView>,
+        cx: &mut AsyncApp,
+    ) -> Result<(), Fault> {
+        match select(answer, pin!(execution.stopped())).await {
+            Either::Left((Ok(1), _)) if !execution.is_stopping() => {}
+            Either::Left(_) if !execution.is_stopping() => {
+                return Err(Fault::Declined(declined.into()));
+            }
+            _ => return Err(QueryError::Cancelled.into()),
+        }
+        view.update(cx, |view, cx| {
+            let current = view.explorer.read(cx).db_by_name(&self.db.name);
+            if !current.is_some_and(|current| current.same_session(&self.db)) {
+                return Err("Connection changed. Request approval again.".to_owned());
+            }
+            self.grants.check(&self.db, self.need)?;
+            view.agent_queries
+                .update(cx, |queries, cx| queries.approve(self.id, cx));
+            Ok(())
+        })
+        .map_err(|_| "Project closed.")??;
+        Ok(())
     }
 }
 

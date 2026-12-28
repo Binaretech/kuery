@@ -1,7 +1,7 @@
 //! The thread toolbar and the controls at the foot of the message editor.
 use super::*;
 use crate::context_menus::item;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::{Anchor, ElementId};
 
 fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
@@ -29,6 +29,24 @@ fn picker(id: impl Into<ElementId>, value: &str, label: &str, width: f32) -> But
                 .child(div().max_w(px(width)).truncate().child(value.to_owned()))
                 .child(Icon::new(IconName::ChevronDown).size(px(11.))),
         )
+}
+
+fn level_items(
+    mut menu: PopupMenu,
+    db: &Db,
+    current: Level,
+    panel: &WeakEntity<AgentPanel>,
+) -> PopupMenu {
+    for level in Level::ALL {
+        let db = db.clone();
+        menu = menu.item(
+            item(level.label(), panel, move |this, _, cx| {
+                this.set_level(&db, level, cx)
+            })
+            .checked(level == current),
+        );
+    }
+    menu
 }
 
 impl AgentPanel {
@@ -61,9 +79,10 @@ impl AgentPanel {
                     )
                 }
             })
-            .when(self.review.is_some() && self.pending.is_some(), |row| {
-                row.child(self.stop_button(cx))
-            })
+            .when(
+                (self.review.is_some() || self.editing_permissions) && self.pending.is_some(),
+                |row| row.child(self.stop_button(cx)),
+            )
             .when(!editing, |row| {
                 row.child(
                     icon_button(
@@ -242,6 +261,56 @@ impl AgentPanel {
             })
     }
 
+    /// Picks the level of one connection. Works while the agent responds.
+    pub(super) fn level_picker(
+        &self,
+        index: usize,
+        db: &Db,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        let current = self.level(db);
+        let db = db.clone();
+        let label = format!("Level for {}", db.name);
+        picker(("agent-level", index), current.label(), &label, 140.)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                level_items(menu, &db, current, &panel)
+            })
+    }
+
+    /// The levels in force, always in view while the chat has tools.
+    fn levels_picker(&self, chat: &Conversation, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let shared: Vec<_> = self
+            .databases(cx)
+            .into_iter()
+            .filter_map(|db| Some((chat.grants.level(&db)?, db)))
+            .collect();
+        let (first, _) = shared.first()?;
+        let same = shared.iter().all(|(level, _)| level == first);
+        let value = if same { first.label() } else { "Mixed levels" };
+        let panel = cx.weak_entity();
+        Some(
+            picker(
+                "agent-levels",
+                value,
+                "What the agent may do on each connection",
+                130.,
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                menu = menu.max_h(px(320.)).scrollable(true);
+                for (level, db) in &shared {
+                    menu = menu.label(format!("{} · {}", db.name, db.environment.short_label()));
+                    menu = level_items(menu, db, *level, &panel);
+                }
+                menu.separator()
+                    .item(item("Permissions…", &panel, |this, _, cx| {
+                        this.editing_permissions = true;
+                        cx.notify();
+                    }))
+            }),
+        )
+    }
+
     fn session_picker(&self, select: &acp::Selector, cx: &Context<Self>) -> impl IntoElement {
         let panel = cx.weak_entity();
         let current = select
@@ -373,6 +442,10 @@ impl AgentPanel {
                 )
             })
             .child(self.access_picker(cx))
+            .children(
+                chat.filter(|chat| chat.tools)
+                    .and_then(|chat| self.levels_picker(chat, cx)),
+            )
             .when_some(ready, |row, chat| {
                 let legacy = chat
                     .legacy

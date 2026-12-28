@@ -1,6 +1,6 @@
 //! Activity belongs to a single turn. Never render tool data as executable markup.
 use super::*;
-use crate::agent_queries::{AgentQuery, CANCELLED_BY_USER};
+use crate::agent_queries::AgentQuery;
 use agent_client_protocol::schema::v1::{
     ContentBlock, PlanEntryStatus, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
@@ -41,13 +41,13 @@ impl Activity {
         }
     }
 
-    pub fn finish(&mut self, answer: &mcp::Answer) {
+    pub fn finish(&mut self, answer: &mcp::Answer, cancelled: bool) {
         match answer {
             Ok(result) => {
                 self.status = "Done";
                 self.output = pretty(result);
             }
-            Err(message) if message == CANCELLED_BY_USER => {
+            Err(message) if cancelled => {
                 self.status = "Cancelled";
                 self.output = message.clone();
             }
