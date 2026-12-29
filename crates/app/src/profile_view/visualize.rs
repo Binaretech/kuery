@@ -2235,12 +2235,18 @@ impl Studio {
                     .items_center()
                     .rounded(px(6.))
                     .hover(|s| s.bg(color(theme::ACTIVE)))
-                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(COLORS[k])))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .flex_shrink_0()
+                            .rounded(px(2.))
+                            .bg(color(COLORS[k])),
+                    )
                     .child(
                         div()
                             .flex_1()
                             // Over the share, where there is no room for both.
-                            .min_w(px(64.))
+                            .min_w(px(56.))
                             .truncate()
                             .child(caption(&pivot.groups[k])),
                     )
@@ -2267,7 +2273,13 @@ impl Studio {
                     .px(px(8.))
                     .gap(px(8.))
                     .text_color(color(theme::TEXT_TERTIARY))
-                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(OTHER)))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .flex_shrink_0()
+                            .rounded(px(2.))
+                            .bg(color(OTHER)),
+                    )
                     .child(
                         div()
                             .flex_1()
