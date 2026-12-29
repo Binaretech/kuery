@@ -197,6 +197,21 @@ impl Handler {
     }
 }
 
+/// The tool of Kuery's that `title` names in an agent's report of a call, if
+/// it names one. Each agent has its own way: `mcp__kuery__query_sql`,
+/// `kuery: query_sql`, `query_sql (kuery MCP Server)`…
+pub fn reported_tool(title: &str) -> Option<String> {
+    let title = title.trim();
+    let tool = tools().into_iter().find(|tool| {
+        let name = tool.name.as_ref();
+        title.strip_prefix(name) == Some(" (kuery MCP Server)")
+            || title.strip_suffix(name).is_some_and(|server| {
+                ["mcp__kuery__", "kuery_", "kuery.", "kuery/", "kuery: "].contains(&server)
+            })
+    })?;
+    Some(tool.name.into_owned())
+}
+
 pub type Answer = Result<Value, String>;
 
 pub struct Call {
@@ -538,6 +553,21 @@ mod tests {
                     .iter()
                     .any(|t| t.name == tool.name)
             );
+        }
+    }
+
+    #[test]
+    fn reported_calls_are_told_from_other_tools() {
+        for title in [
+            "mcp__kuery__query_sql",
+            "kuery: query_sql",
+            "kuery_query_sql",
+            "query_sql (kuery MCP Server)",
+        ] {
+            assert_eq!(reported_tool(title).as_deref(), Some("query_sql"));
+        }
+        for title in ["query_sql", "other: query_sql", "kuery: rm", "Read file"] {
+            assert_eq!(reported_tool(title), None, "{title}");
         }
     }
 

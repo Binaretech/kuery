@@ -7,10 +7,12 @@ mod mentions;
 mod providers;
 mod review;
 mod status;
+mod wording;
 use activity::Activity;
 pub(crate) use review::Target;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use wording::Wording;
 
 use agent_client_protocol::schema::v1::{SessionInfo, StopReason};
 use futures::channel::oneshot;
@@ -116,6 +118,8 @@ struct Turn {
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
+    /// How many calls arrived at Kuery.
+    calls: u64,
     plan: Option<agent_client_protocol::schema::v1::Plan>,
     note: Option<&'static str>,
 }
@@ -635,13 +639,13 @@ impl AgentPanel {
                     if reply.is_canceled() {
                         continue;
                     }
-                    let index = tool.and_then(|name| {
+                    let call = tool.and_then(|name| {
                         panel
                             .update(cx, |panel, cx| {
                                 let turn = panel.turns.last_mut()?;
-                                turn.tools.push(Activity::mcp(name, &operation));
+                                let call = turn.start_call(name, &operation);
                                 cx.notify();
-                                Some(turn.tools.len() - 1)
+                                Some(call)
                             })
                             .ok()
                             .flatten()
@@ -651,10 +655,10 @@ impl AgentPanel {
                     }) else {
                         break;
                     };
-                    if let Some(index) = index {
+                    if let Some(call) = call {
                         let _ = panel.update(cx, |panel, cx| {
                             let turn = panel.turns.last_mut();
-                            if let Some(call) = turn.and_then(|turn| turn.tools.get_mut(index)) {
+                            if let Some(call) = turn.and_then(|turn| turn.call_mut(call)) {
                                 call.query = query;
                                 cx.notify();
                             }
@@ -665,12 +669,10 @@ impl AgentPanel {
                     if let futures::future::Either::Left((answer, _)) =
                         futures::future::select(job, reply.cancellation()).await
                     {
-                        if let Some(index) = index {
+                        if let Some(call) = call {
                             let _ = panel.update(cx, |panel, cx| {
-                                if let Some(call) = panel
-                                    .turns
-                                    .last_mut()
-                                    .and_then(|turn| turn.tools.get_mut(index))
+                                if let Some(call) =
+                                    panel.turns.last_mut().and_then(|turn| turn.call_mut(call))
                                 {
                                     let query =
                                         call.query.and_then(|id| panel.queries.read(cx).get(id));
@@ -1339,7 +1341,10 @@ pub(crate) fn check_draft(
     assert_eq!(answer["sql"], "select 2;\n");
     cx.update_window(window, |_, window, cx| {
         panel.update(cx, |panel, cx| {
-            assert_eq!(panel.turns[0].tools[0].title, "Kuery · read_editor");
+            assert_eq!(
+                panel.turns[0].tools[0].label(),
+                "Read the SQL in your editor"
+            );
             assert_eq!(panel.turns[0].tools[0].status, "Done");
             assert!(panel.draft.read(cx).value().is_empty());
             panel.receive(Event::Text("One ".into()), window, cx);

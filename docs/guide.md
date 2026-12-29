@@ -1658,7 +1658,9 @@ the [agent session](https://agentclientprotocol.com/protocol/v1/session-setup).
 The agent must support MCP servers supplied by its client. Kuery starts a
 local relay with a temporary token. There is no server to install or port
 to configure. **MCP pending** changes to **MCP** when the agent connects
-to the server. The chat lists the tools requested for each message.
+to the server. The chat lists what the agent does for each message in plain
+words, such as “Read orders and customers from shop”. Click a line to see the
+tool it used, the exact SQL, the rest of its input and the answer it got.
 **Disconnect** ends access. Hiding the panel keeps the
 conversation running.
 
