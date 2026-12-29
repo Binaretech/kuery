@@ -3,6 +3,7 @@
 
 mod catalog;
 mod sessions;
+mod tabs;
 
 use sessions::AgentDb;
 pub(crate) use sessions::AgentSessions;
@@ -217,6 +218,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Task<Answer>, Option<u64>) {
+        self.follow_agent(&operation, grants, cx);
         let before = self.agent_queries.read(cx).last();
         let answer = self.agent_operation(operation, agent, grants, sessions, window, cx);
         let last = self.agent_queries.read(cx).last();
@@ -449,14 +451,43 @@ impl WorkspaceView {
             }
             OpenDiagram { connection, schema } => {
                 let db = resolve(&connection)?;
-                self.open_diagram(db, schema, window, cx);
-                json!({"opened":true})
+                let tab = self.agent_opens(window, cx, |view, window, cx| {
+                    view.open_diagram(db, schema, window, cx)
+                });
+                json!({"opened":true,"tab":tab})
             }
             OpenQuery { connection, sql } => {
                 check_size(&sql)?;
                 let db = resolve(&connection)?;
-                self.open_query(db, None, Some(sql), None, window, cx);
-                json!({"opened":true,"executed":false})
+                let tab = self.agent_opens(window, cx, |view, window, cx| {
+                    view.open_query(db, None, Some(sql), None, window, cx)
+                });
+                json!({"opened":true,"executed":false,"tab":tab})
+            }
+            OpenTable(args) => {
+                let db = resolve(&args.connection)?;
+                return self.open_agent_table(db, args, need, grants, window, cx);
+            }
+            ListTabs {} => self.list_agent_tabs(grants, cx),
+            ShowTab { tab } => {
+                let (index, _) = self.find_agent_tab(&tab, grants, need, cx)?;
+                self.keep_typing(window, cx, |view, window, cx| {
+                    view.activate(index, window, cx)
+                });
+                json!({"active":true})
+            }
+            ReadTab { tab } => return self.read_agent_tab(&tab, grants, need, cx),
+            WriteTab { tab, sql } => {
+                check_size(&sql)?;
+                self.write_agent_tab(&tab, sql, grants, need, window, cx)?;
+                json!({"written":true,"executed":false})
+            }
+            RunTab { tab } => {
+                return self.run_agent_tab(&tab, agent, grants, need, sessions, window, cx);
+            }
+            CloseTab { tab } => {
+                self.close_agent_tab(&tab, grants, need, window, cx)?;
+                json!({"closed":true})
             }
             QuerySql { connection, sql } => {
                 let db = resolve(&connection)?;
@@ -578,7 +609,9 @@ impl WorkspaceView {
             OpenStudio {} => {
                 let tab = self.tabs.get(self.active);
                 if !matches!(tab, Some(Tab::Studio(_))) {
-                    self.open_studio(&crate::commands::OpenStudio, window, cx);
+                    self.agent_opens(window, cx, |view, window, cx| {
+                        view.open_studio(&crate::commands::OpenStudio, window, cx)
+                    });
                 }
                 if !matches!(self.tabs.get(self.active), Some(Tab::Studio(_))) {
                     return Err(NOTHING_TO_VISUALIZE.into());
@@ -650,6 +683,9 @@ impl WorkspaceView {
                 .db_by_name(connection)
                 .ok_or("Choose a connected SQL database from list_connections.")?;
             grants.check(&db, need)?;
+        }
+        if let Some(tab) = operation.tab() {
+            self.find_agent_tab(tab, grants, need, cx)?;
         }
         let (asked, forwarding) = match operation {
             AgentPermission(asked) => (&**asked, true),
@@ -750,15 +786,19 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
-        let title = Some("Agent query".into());
-        let tab = self.new_query_tab(db, title, Some(sql.clone()), None, window, cx);
-        let Tab::Query(query) = &tab else {
-            unreachable!()
-        };
-        query.update(cx, |query, cx| query.show_finished_read(sql, events, cx));
-        self.tabs.push(tab);
-        self.activate(self.tabs.len() - 1, window, cx);
-        self.open_studio(&crate::commands::OpenStudio, window, cx);
+        self.agent_opens(window, cx, |view, window, cx| {
+            let title = Some("Agent query".into());
+            let tab = view.new_query_tab(db, title, Some(sql.clone()), None, window, cx);
+            let Tab::Query(query) = &tab else {
+                unreachable!()
+            };
+            query.update(cx, |query, cx| query.show_finished_read(sql, events, cx));
+            view.tabs.push(tab);
+            view.activate(view.tabs.len() - 1, window, cx);
+        });
+        self.agent_opens(window, cx, |view, window, cx| {
+            view.open_studio(&crate::commands::OpenStudio, window, cx)
+        });
         self.read_agent_studio(grants, need, cx)
     }
 
@@ -788,18 +828,25 @@ impl WorkspaceView {
                 "No Visualize tab is active. Use visualize_query or open_studio first.".into(),
             );
         };
-        let source = studio.read(cx).source_id();
         let origin = self
-            .tabs
-            .iter()
-            .find(|tab| match tab {
-                Tab::File(file) => file.read(cx).profile.entity_id() == source,
-                Tab::FileQuery(query) => query.read(cx).profile.entity_id() == source,
-                Tab::Query(query) => query.read(cx).profile.entity_id() == source,
-                _ => false,
-            })
+            .origin_of(studio, cx)
             .ok_or("Reopen the tab this Visualize tab shows.")?;
         Ok((studio, origin))
+    }
+
+    /// The tab a Visualize tab came from, if it is still open.
+    fn origin_of(
+        &self,
+        studio: &gpui_kit::Entity<crate::profile_view::Studio>,
+        cx: &App,
+    ) -> Option<&Tab> {
+        let source = studio.read(cx).source_id();
+        self.tabs.iter().find(|tab| match tab {
+            Tab::File(file) => file.read(cx).profile.entity_id() == source,
+            Tab::FileQuery(query) => query.read(cx).profile.entity_id() == source,
+            Tab::Query(query) => query.read(cx).profile.entity_id() == source,
+            _ => false,
+        })
     }
 
     /// The active Visualize tab, if the agent may read its data: the tab it
@@ -929,8 +976,12 @@ impl WorkspaceView {
             })
             .detach();
         });
-        self.tabs.push(tab);
-        self.activate(self.tabs.len() - 1, window, cx);
+        // The user commits it, so the tab is theirs from the start.
+        self.agent_tab = Some(tab.id());
+        self.keep_typing(window, cx, |view, window, cx| {
+            view.tabs.push(tab);
+            view.activate(view.tabs.len() - 1, window, cx);
+        });
         Ok(told)
     }
 }
@@ -1126,16 +1177,20 @@ async fn read(db: &AgentDb, sql: String) -> Outcome {
 
 /// Everything a read sent, for the tab that shows it.
 #[derive(Clone, Default)]
-struct Kept(Arc<Mutex<Vec<Event>>>);
+struct Kept {
+    events: Arc<Mutex<Vec<Event>>>,
+    /// For a grid, which can be empty. A chart cannot.
+    empty: bool,
+}
 
 impl Kept {
     fn take(&self) -> Vec<Event> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
-/// [`read`] to the end, into `kept`. Charts of part of the rows would
-/// mislead, so a result over the limits is refused whole.
+/// [`read`] to the end, into `kept`. A grid or chart of part of the rows
+/// would mislead, so a result over the limits is refused whole.
 async fn read_all(db: &AgentDb, sql: String, kept: Kept) -> Outcome {
     check_query(db, &sql)?;
     let received = db.session.run_read_only(sql, RunOptions::default());
@@ -1162,12 +1217,12 @@ async fn read_all(db: &AgentDb, sql: String, kept: Kept) -> Outcome {
         }
         match event {
             Event::Failed(error) => return Err(error.into()),
-            Event::Finished(_) if rows == 0 => {
+            Event::Finished(_) if rows == 0 && !kept.empty => {
                 return Err("The query returned no rows to chart.".into());
             }
             Event::Finished(_) => {
                 events.push(event);
-                *kept.0.lock().unwrap_or_else(PoisonError::into_inner) = events;
+                *kept.events.lock().unwrap_or_else(PoisonError::into_inner) = events;
                 return Ok(json!({"rows":rows}));
             }
             event => events.push(event),

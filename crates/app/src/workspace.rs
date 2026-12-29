@@ -99,6 +99,23 @@ impl Tab {
         }
     }
 
+    fn title(&self, cx: &App) -> SharedString {
+        match self {
+            Tab::Query(query) => query.read(cx).title(),
+            Tab::Table(table) => table.read(cx).info().table.name.clone().into(),
+            Tab::RedisKey(key) => key.read(cx).key().to_string().into(),
+            Tab::RedisConsole(console) => console.read(cx).title(),
+            Tab::DocumentConsole(console) => console.read(cx).title(),
+            Tab::Collection(collection) => collection.read(cx).title(),
+            Tab::Diagram(diagram) => diagram.read(cx).title(),
+            Tab::Activity(activity) => activity.read(cx).title(),
+            Tab::AgentQueries(_) => "Agent Queries".into(),
+            Tab::File(file) => file.read(cx).title(),
+            Tab::Studio(studio) => studio.read(cx).title(),
+            Tab::FileQuery(query) => query.read(cx).title(),
+        }
+    }
+
     /// What the chrome shows about the tab's connection, whichever its
     /// family. File tabs have none.
     fn connection(&self, cx: &App) -> Option<ConnMeta> {
@@ -329,6 +346,11 @@ pub struct WorkspaceView {
     agent: Option<Entity<AgentPanel>>,
     agent_visible: bool,
     agent_queries: Entity<AgentQueries>,
+    /// The tabs the agent opened. Query tabs come with the SQL it left there:
+    /// once the text is another, the user has changed it.
+    agent_tabs: HashMap<EntityId, Option<String>>,
+    /// The tab the agent last used in the answer it is working on.
+    agent_tab: Option<EntityId>,
     /// Kept while the sidebar is hidden, so showing it again restores it.
     sidebar_width: Pixels,
     /// The pending save of the width; a new width replaces it, so a drag is
@@ -519,6 +541,8 @@ impl WorkspaceView {
             agent: None,
             agent_visible: false,
             agent_queries,
+            agent_tabs: HashMap::new(),
+            agent_tab: None,
             sidebar_width: px(settings::sidebar_width()),
             sidebar_width_save: None,
             palette: None,
@@ -1706,7 +1730,14 @@ impl WorkspaceView {
                 let root = self.model.read(cx).project.root.clone();
                 let workspace = cx.weak_entity();
                 let queries = self.agent_queries.clone();
-                cx.new(|cx| AgentPanel::new(root, workspace, queries, window, cx))
+                let panel = cx.new(|cx| AgentPanel::new(root, workspace, queries, window, cx));
+                cx.observe(&panel, |this, panel, cx| {
+                    if !panel.read(cx).is_working() && this.agent_tab.take().is_some() {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                panel
             })
             .clone()
     }
@@ -2514,48 +2545,31 @@ impl WorkspaceView {
             .border_color(color(theme::HAIRLINE));
         for (index, tab) in self.tabs.iter().enumerate() {
             let active = index == self.active;
-            let (icon, title, pending) = match tab {
+            let title = tab.title(cx);
+            let (icon, pending) = match tab {
                 Tab::Query(query) => {
                     let query = query.read(cx);
-                    (
-                        AppIcon::Code,
-                        query.title(),
-                        query.is_dirty() || query.in_transaction(),
-                    )
+                    (AppIcon::Code, query.is_dirty() || query.in_transaction())
                 }
-                Tab::Table(table) => {
-                    let table = table.read(cx);
-                    (
-                        AppIcon::Table,
-                        SharedString::from(table.info().table.name.clone()),
-                        table.has_pending(),
-                    )
-                }
-                Tab::RedisKey(key) => {
-                    let key = key.read(cx);
-                    (
-                        AppIcon::Key,
-                        SharedString::from(key.key().to_string()),
-                        key.has_pending(),
-                    )
-                }
-                Tab::RedisConsole(console) => (AppIcon::Code, console.read(cx).title(), false),
-                Tab::DocumentConsole(console) => (AppIcon::Code, console.read(cx).title(), false),
+                Tab::Table(table) => (AppIcon::Table, table.read(cx).has_pending()),
+                Tab::RedisKey(key) => (AppIcon::Key, key.read(cx).has_pending()),
                 Tab::Collection(collection) => {
                     let collection = collection.read(cx);
                     let icon = match collection.kind() {
                         ContainerKind::View => AppIcon::Code,
                         _ => AppIcon::Table,
                     };
-                    (icon, collection.title(), collection.has_pending())
+                    (icon, collection.has_pending())
                 }
-                Tab::Diagram(diagram) => (AppIcon::Link, diagram.read(cx).title(), false),
-                Tab::Activity(activity) => (AppIcon::Activity, activity.read(cx).title(), false),
-                Tab::AgentQueries(_) => (AppIcon::Activity, "Agent Queries".into(), false),
-                Tab::File(file) => (AppIcon::Table, file.read(cx).title(), false),
-                Tab::Studio(studio) => (AppIcon::Chart, studio.read(cx).title(), false),
-                Tab::FileQuery(query) => (AppIcon::Code, query.read(cx).title(), false),
+                Tab::RedisConsole(_) | Tab::DocumentConsole(_) | Tab::FileQuery(_) => {
+                    (AppIcon::Code, false)
+                }
+                Tab::Diagram(_) => (AppIcon::Link, false),
+                Tab::Activity(_) | Tab::AgentQueries(_) => (AppIcon::Activity, false),
+                Tab::File(_) => (AppIcon::Table, false),
+                Tab::Studio(_) => (AppIcon::Chart, false),
             };
+            let agent_here = self.agent_tab == Some(tab.id());
             let tooltip: SharedString = match tab.connection(cx) {
                 Some(connection) => format!("{title} · {}", connection.name).into(),
                 None => title.clone(),
@@ -2563,6 +2577,10 @@ impl WorkspaceView {
             let tooltip = match tab {
                 Tab::File(file) => file.read(cx).path().display().to_string().into(),
                 _ => tooltip,
+            };
+            let tooltip = match agent_here {
+                true => format!("{tooltip} · The agent is working here").into(),
+                false => tooltip,
             };
             let group = SharedString::from(format!("tab-{index}"));
             strip = strip.child(
@@ -2594,6 +2612,14 @@ impl WorkspaceView {
                         theme::TEXT_TERTIARY
                     })))
                     .child(div().truncate().child(title))
+                    .when(agent_here, |t| {
+                        t.child(
+                            Icon::new(gpui_kit::assets::IconName::Sparkles)
+                                .size(px(12.))
+                                .flex_shrink_0()
+                                .text_color(color(theme::ACCENT)),
+                        )
+                    })
                     .when(pending, |t| t.child(chrome::dot(theme::AMBER)))
                     .child(
                         div()
@@ -4153,6 +4179,21 @@ input()
                 if name.contains("studio") {
                     continue;
                 }
+                // Each tab tool gets a tab of the agent's own.
+                let mut operation = operation;
+                if let Operation::ShowTab { tab }
+                | Operation::ReadTab { tab }
+                | Operation::WriteTab { tab, .. }
+                | Operation::RunTab { tab }
+                | Operation::CloseTab { tab } = &mut operation
+                {
+                    let open = Operation::OpenQuery {
+                        connection: "local".into(),
+                        sql: "select 1".into(),
+                    };
+                    let opened = run(cx, open, level).await.unwrap();
+                    *tab = opened["tab"].as_str().unwrap().into();
+                }
                 // What takes the editor's SQL needs its tab in front.
                 workspace.update(cx, |view, _| view.active = 0);
                 let rule = level.rule(need);
@@ -4178,6 +4219,146 @@ input()
                 assert_eq!(refused, rule == Rule::Refuse, "{case}");
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    async fn the_agent_works_in_its_own_tabs_and_leaves_the_user_s_alone(cx: &mut TestAppContext) {
+        use crate::mcp::Operation::{self, *};
+        let dir = temp_dir("agent-tabs");
+        let (window, workspace, panel, _, requests) = open_agent_chat(cx, &dir);
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        let run = |operation: Operation| call(&calls, operation);
+        let works_in = |cx: &mut TestAppContext| {
+            workspace.read_with(cx, |view, cx| view.agent_works_in(cx).map(String::from))
+        };
+        let write = |tab: &str, sql: &str| WriteTab {
+            tab: tab.into(),
+            sql: sql.into(),
+        };
+
+        // The user's tab can be listed and read, and nothing else.
+        let listed = run(ListTabs {}).await.unwrap().unwrap();
+        assert_eq!(listed["tabs"][0]["connection"], "local");
+        assert_eq!(listed["tabs"][0]["opened_by_agent"], false);
+        let theirs = listed["tabs"][0]["tab"].as_str().unwrap().to_owned();
+        assert_eq!(works_in(cx), None);
+        let read = run(ReadTab {
+            tab: theirs.clone(),
+        });
+        assert_eq!(read.await.unwrap().unwrap()["sql"], "select 2;\n");
+        assert_eq!(works_in(cx).as_deref(), Some("query"));
+        for operation in [
+            write(&theirs, "select 3"),
+            RunTab {
+                tab: theirs.clone(),
+            },
+            CloseTab {
+                tab: theirs.clone(),
+            },
+        ] {
+            let refused = run(operation).await.unwrap().unwrap_err();
+            assert!(refused.contains("did not open"), "{refused}");
+        }
+
+        // Its own tab opens in front, without taking the keyboard from the chat.
+        let opened = run(OpenQuery {
+            connection: "local".into(),
+            sql: "select 1".into(),
+        });
+        let opened = opened.await.unwrap().unwrap();
+        let own = opened["tab"].as_str().unwrap().to_owned();
+        cx.update_window(window, |_, window, cx| {
+            assert!(panel.read(cx).is_typing(window, cx))
+        })
+        .unwrap();
+        let title = works_in(cx).unwrap();
+        assert_ne!(title, "query");
+
+        // It goes on there while the user looks at another tab.
+        run(ShowTab { tab: theirs }).await.unwrap().unwrap();
+        let sql = "select 7 as n where 1 = 0";
+        run(write(&own, sql)).await.unwrap().unwrap();
+        let empty = run(RunTab { tab: own.clone() }).await.unwrap().unwrap();
+        assert_eq!(empty["rows"], serde_json::json!([]));
+        run(write(&own, "select 7 as n")).await.unwrap().unwrap();
+        let ran = run(RunTab { tab: own.clone() }).await.unwrap().unwrap();
+        assert_eq!(ran["rows"], serde_json::json!([["7"]]));
+        assert_eq!(works_in(cx).as_deref(), Some(title.as_str()));
+        let query = workspace.read_with(cx, |view, cx| {
+            assert_eq!(view.active, 0);
+            let Tab::Query(query) = &view.tabs[1] else {
+                panic!()
+            };
+            assert!(!query.read(cx).is_dirty());
+            assert!(query.read(cx).agent_grid(cx).is_some());
+            query.clone()
+        });
+        run(write(&own, "delete from items"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(run(RunTab { tab: own.clone() }).await.unwrap().is_err());
+
+        // Once the user edits it, it is theirs.
+        cx.update_window(window, |_, window, cx| {
+            query.update(cx, |query, cx| {
+                query.write_agent_sql("select 'mine'".into(), window, cx)
+            })
+        })
+        .unwrap();
+        for operation in [
+            write(&own, "select 8"),
+            RunTab { tab: own.clone() },
+            CloseTab { tab: own.clone() },
+        ] {
+            let refused = run(operation).await.unwrap().unwrap_err();
+            assert!(refused.contains("theirs now"), "{refused}");
+        }
+
+        // Closing one out of sight leaves the tab in front there.
+        let another = run(OpenQuery {
+            connection: "local".into(),
+            sql: "select 1".into(),
+        });
+        let another = another.await.unwrap().unwrap()["tab"].clone();
+        run(ShowTab { tab: own }).await.unwrap().unwrap();
+        let close = || CloseTab {
+            tab: another.as_str().unwrap().into(),
+        };
+        run(close()).await.unwrap().unwrap();
+        assert!(run(close()).await.unwrap().is_err());
+        workspace.read_with(cx, |view, _| {
+            assert_eq!((view.tabs.len(), view.active), (2, 1));
+        });
+
+        // A connection the chat does not share shows none of its tabs.
+        let hidden = cx
+            .update_window(window, |_, window, cx| {
+                workspace.update(cx, |view, cx| {
+                    let (grants, sessions) = (Grants::default(), AgentSessions::default());
+                    let agent = "Agent".into();
+                    view.agent_operation(ListTabs {}, &agent, &grants, &sessions, window, cx)
+                })
+            })
+            .unwrap();
+        assert_eq!(hidden.await.unwrap()["tabs"], serde_json::json!([]));
+
+        // The mark goes when the answer ends.
+        assert!(works_in(cx).is_some());
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.test_stop(window, cx);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(works_in(cx), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

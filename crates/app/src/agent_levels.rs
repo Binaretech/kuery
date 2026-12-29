@@ -134,6 +134,11 @@ impl Operation {
             ProposeMigration { .. } => ("propose_migration", Need::Structure),
             OpenQuery { .. } => ("open_query", Need::Structure),
             OpenDiagram { .. } => ("open_diagram", Need::Structure),
+            ListTabs {} => ("list_tabs", Need::Structure),
+            ShowTab { .. } => ("show_tab", Need::Structure),
+            WriteTab { .. } => ("write_tab", Need::Structure),
+            CloseTab { .. } => ("close_tab", Need::Structure),
+            ReadTab { .. } => ("read_tab", Need::Shown),
             ReadEditor {} => ("read_editor", Need::Shown),
             ReadResults {} => ("read_results", Need::Shown),
             ProposeEdit { .. } => ("propose_edit", Need::Shown),
@@ -143,8 +148,24 @@ impl Operation {
             ExplainQuery { .. } => ("explain_query", Need::Estimate),
             QuerySql { .. } => ("query_sql", Need::Query),
             VisualizeQuery { .. } => ("visualize_query", Need::Query),
+            OpenTable(_) => ("open_table", Need::Query),
+            RunTab { .. } => ("run_tab", Need::Query),
             ExplainAnalyze { .. } => ("explain_analyze", Need::Measure),
             RequestWrite { .. } => ("request_write", Need::Write),
+        }
+    }
+
+    /// The tab it names. Its connection counts as one it names too.
+    pub fn tab(&self) -> Option<&str> {
+        use Operation::*;
+        match self {
+            AgentPermission(operation) => operation.tab(),
+            ShowTab { tab }
+            | ReadTab { tab }
+            | WriteTab { tab, .. }
+            | RunTab { tab }
+            | CloseTab { tab } => Some(tab),
+            _ => None,
         }
     }
 
@@ -161,7 +182,13 @@ impl Operation {
             | ProposeEdit { .. }
             | OpenStudio {}
             | ReadStudio {}
-            | ProposeStudioView { .. } => Vec::new(),
+            | ProposeStudioView { .. }
+            | ListTabs {}
+            | ShowTab { .. }
+            | ReadTab { .. }
+            | WriteTab { .. }
+            | RunTab { .. }
+            | CloseTab { .. } => Vec::new(),
             ListSchemas { connection }
             | ListTables { connection, .. }
             | DescribeTable { connection, .. }
@@ -177,7 +204,8 @@ impl Operation {
             | ListConstraints(args)
             | GetRelationships(args)
             | GetTableStats(args)
-            | GetTableDdl(args) => vec![&args.connection],
+            | GetTableDdl(args)
+            | OpenTable(args) => vec![&args.connection],
             CompareSchemas {
                 source_connection,
                 target_connection,
@@ -245,12 +273,15 @@ mod tests {
     fn each_level_rules_on_every_tool() {
         use Rule::*;
         let expected = |name: &str| match name {
-            "query_sql" | "visualize_query" => [Refuse, Ask, Allow, Allow],
+            "query_sql" | "visualize_query" | "open_table" | "run_tab" => {
+                [Refuse, Ask, Allow, Allow]
+            }
             "explain_analyze" => [Refuse, Ask, Ask, Ask],
             "request_write" => [Refuse, Refuse, Refuse, Ask],
             "explain_query"
             | "read_editor"
             | "read_results"
+            | "read_tab"
             | "open_studio"
             | "read_studio"
             | "propose_edit"
@@ -258,7 +289,7 @@ mod tests {
             "list_connections" | "list_schemas" | "list_tables" | "describe_table"
             | "list_indexes" | "list_constraints" | "get_relationships" | "get_table_stats"
             | "get_table_ddl" | "compare_schemas" | "propose_migration" | "open_query"
-            | "open_diagram" => [Allow; 4],
+            | "open_diagram" | "list_tabs" | "show_tab" | "write_tab" | "close_tab" => [Allow; 4],
             other => panic!("{other} has no expected rules"),
         };
         for tool in crate::mcp::tools() {

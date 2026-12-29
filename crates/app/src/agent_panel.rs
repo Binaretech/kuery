@@ -23,8 +23,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 
@@ -343,6 +343,16 @@ impl AgentPanel {
         }
     }
 
+    /// Whether the message box has the keyboard.
+    pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.draft.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Whether the agent is answering a message.
+    pub(crate) fn is_working(&self) -> bool {
+        matches!(self.pending, Some(Pending::Waiting { .. }))
+    }
+
     fn busy(&self) -> bool {
         self.pending.is_some()
             || self.review.is_some()
@@ -642,8 +652,12 @@ impl AgentPanel {
                     let call = tool.and_then(|name| {
                         panel
                             .update(cx, |panel, cx| {
+                                let workspace = panel.workspace.upgrade()?;
+                                let tab = operation
+                                    .tab()
+                                    .and_then(|tab| workspace.read(cx).agent_tab_title(tab, cx));
                                 let turn = panel.turns.last_mut()?;
-                                let call = turn.start_call(name, &operation);
+                                let call = turn.start_call(name, &operation, tab.as_deref());
                                 cx.notify();
                                 Some(call)
                             })
@@ -825,14 +839,27 @@ impl AgentPanel {
                     )
             }))
             .when_some(self.pending.as_ref(), |column, pending| {
-                column.child(
-                    div()
-                        .text_color(color(theme::TEXT_SECONDARY))
-                        .child(match pending {
-                            Pending::Waiting { .. } => "Responding…",
-                            Pending::Stopping => "Stopping…",
-                        }),
-                )
+                let status = div().text_color(color(theme::TEXT_SECONDARY));
+                let tab = self
+                    .workspace
+                    .upgrade()
+                    .and_then(|workspace| workspace.read(cx).agent_works_in(cx));
+                column.child(match (pending, tab) {
+                    (Pending::Stopping, _) => status.child("Stopping…").into_any_element(),
+                    (_, None) => status.child("Responding…").into_any_element(),
+                    (_, Some(title)) => status
+                        .id("agent-tab")
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(|line| line.text_color(color(theme::TEXT)))
+                        .child(format!("Working in “{title}”…"))
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            let _ = panel.workspace.update(cx, |workspace, cx| {
+                                workspace.show_agent_tab(window, cx);
+                            });
+                        }))
+                        .into_any_element(),
+                })
             })
             .children(
                 self.error

@@ -60,7 +60,7 @@ impl Activity {
             let call = json!({"name": tool, "arguments": arguments});
             self.wording = serde_json::from_value(call)
                 .ok()
-                .map(|operation| wording::describe(&operation));
+                .map(|operation| wording::describe(&operation, None));
             self.arguments = Some(arguments);
         }
         self.wording.get_or_insert_with(|| wording::unknown(&tool));
@@ -136,15 +136,21 @@ impl Turn {
     }
 
     /// Lists a call that arrived at Kuery, in the row of the agent's own
-    /// report of it if there is one, and gives its number.
-    pub fn start_call(&mut self, tool: String, operation: &mcp::Operation) -> u64 {
+    /// report of it if there is one, and gives its number. `tab` is the title
+    /// of the tab it names.
+    pub fn start_call(
+        &mut self,
+        tool: String,
+        operation: &mcp::Operation,
+        tab: Option<&str>,
+    ) -> u64 {
         self.calls += 1;
         let mut value = serde_json::to_value(operation).unwrap_or_default();
         let mut started = Activity {
             call: Some(self.calls),
             tool: Some(tool),
             arguments: Some(value["arguments"].take()),
-            wording: Some(wording::describe(operation)),
+            wording: Some(wording::describe(operation, tab)),
             status: "Running",
             ..Default::default()
         };
@@ -425,8 +431,8 @@ mod tests {
         // Reported before it arrives, and after.
         report(&mut turn, codex("1", "select * from orders"));
         assert_eq!(turn.tools[0].label(), "Reading orders from shop");
-        let first = turn.start_call("query_sql".into(), &query("select * from orders"));
-        let second = turn.start_call("query_sql".into(), &query("select * from items"));
+        let first = turn.start_call("query_sql".into(), &query("select * from orders"), None);
+        let second = turn.start_call("query_sql".into(), &query("select * from items"), None);
         report(&mut turn, codex("2", "select * from items"));
         assert_eq!(turn.tools.len(), 2);
 
@@ -466,7 +472,7 @@ mod tests {
             json!({"toolCallId":"1", "title":title, "rawInput":{}}),
         );
         assert_eq!(turn.tools[0].label(), "Using query_sql");
-        turn.start_call("query_sql".into(), &query("select * from orders"));
+        turn.start_call("query_sql".into(), &query("select * from orders"), None);
         assert_eq!(turn.tools.len(), 1);
         assert_eq!(turn.tools[0].label(), "Reading orders from shop");
 

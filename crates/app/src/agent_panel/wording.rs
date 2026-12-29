@@ -28,8 +28,13 @@ pub(super) fn unknown(tool: &str) -> Wording {
     wording("Using", "Used", tool)
 }
 
-pub(super) fn describe(operation: &Operation) -> Wording {
+/// `tab` is the title of the tab the operation names, if it is open.
+pub(super) fn describe(operation: &Operation, tab: Option<&str>) -> Wording {
     use Operation::*;
+    let tab = || match tab {
+        Some(title) => format!("“{title}”"),
+        None => "a tab".into(),
+    };
     match operation {
         ListConnections {} => wording("Looking at", "Looked at", "your connections"),
         ListSchemas { connection } => wording(
@@ -97,6 +102,13 @@ pub(super) fn describe(operation: &Operation) -> Wording {
         OpenDiagram { schema, .. } => {
             wording("Opening", "Opened", format!("the diagram of {schema}"))
         }
+        OpenTable(args) => wording("Opening", "Opened", format!("the table {}", args.table)),
+        ListTabs {} => wording("Looking at", "Looked at", "your open tabs"),
+        ShowTab { .. } => wording("Switching to", "Switched to", tab()),
+        ReadTab { .. } => wording("Reading", "Read", tab()),
+        WriteTab { .. } => wording("Writing SQL in", "Wrote SQL in", tab()),
+        RunTab { .. } => wording("Running the query in", "Ran the query in", tab()),
+        CloseTab { .. } => wording("Closing", "Closed", tab()),
         QuerySql { connection, sql } => match tables(sql) {
             Some(tables) => wording("Reading", "Read", format!("{tables} from {connection}")),
             None => wording("Running", "Ran", format!("a query on {connection}")),
@@ -184,11 +196,11 @@ mod tests {
     use super::*;
 
     fn done(sql: &str) -> String {
-        describe(&Operation::QuerySql {
+        let query = Operation::QuerySql {
             connection: "shop".into(),
             sql: sql.into(),
-        })
-        .done
+        };
+        describe(&query, None).done
     }
 
     #[test]
@@ -224,7 +236,7 @@ mod tests {
                 arguments.insert(field.as_str().unwrap().into(), "x".into());
             }
             let call = serde_json::json!({"name": tool.name, "arguments": arguments});
-            let words = describe(&serde_json::from_value(call).unwrap());
+            let words = describe(&serde_json::from_value(call).unwrap(), None);
             for text in [&words.doing, &words.done] {
                 assert!(!text.contains('_'), "{}: {text}", tool.name);
             }

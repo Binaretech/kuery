@@ -1522,12 +1522,13 @@ user that can only read.
 - **Advanced: individual tools** turns off single tools for every connection.
   These choices stay in this window. Disabled tools are hidden from the agent
   and Kuery rejects direct calls to them, whatever the level.
-- `read_editor` and `read_results` also cover File SQL, which has no level.
+- `read_editor`, `read_results` and `read_tab` also cover File SQL, which has no level.
   Turn them off to keep local file queries and results out of automatic reads.
   **Attach SQL** still lets you share a fragment manually in either chat mode.
-- Turning off `read_editor` also disables `propose_edit`, and turning off
-  `read_studio` also disables `visualize_query`, `open_studio` and
-  `propose_studio_view`.
+- Turning off `read_editor` also disables `propose_edit` and `read_tab`, turning
+  off `read_results` also disables `read_tab`, turning off `query_sql` also
+  disables `run_tab`, and turning off `read_studio` also disables
+  `visualize_query`, `open_studio` and `propose_studio_view`.
 
 ### AI SQL completions
 
@@ -1651,6 +1652,25 @@ come from any connection; joins with data files are allowed. Proposals use
 the current fields and cannot add relationships. If the data changes before
 you answer, Kuery rejects the view and the agent has to read the tab again.
 
+### Tabs the agent works in
+
+The agent can open queries, tables and diagrams in tabs, and go on working in
+the query tabs it opened: change their SQL, run them so that you see every row
+in the grid, and close them. Try “Open a query with the orders of last month in
+a tab, run it and then narrow it to the ones not yet shipped.”
+
+While the agent answers, a spark marks the tab it last worked in, and the chat
+says **Working in** with the tab's title. Click that line to go to the tab. The
+agent can work in a tab while you look at another. When it brings a tab to the
+front while you are typing in the chat, the keyboard stays in the chat.
+
+Your tabs stay yours. The agent can list, show and read the tabs of shared
+connections and local files, but it only changes, runs or closes query tabs it
+opened. A tab becomes yours as soon as you edit its SQL, save it or switch it
+to a write mode; from then on the agent can only suggest edits for you to
+review. Running a tab follows the same checks and
+[level](#tool-permissions) as `query_sql` and never writes.
+
 ### Kuery tools (MCP)
 
 **Connect with Kuery tools** registers a session-specific stdio server in
@@ -1692,6 +1712,11 @@ describe the orders table and open a query to count orders by month.”
 | `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
 | `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
+| `open_table` | Show you a table's rows in a tab, after your approval at **Ask before each read**. The agent receives none of them. |
+| `list_tabs`, `show_tab` | List the open tabs of shared connections and local files, or bring one to the front. |
+| `read_tab` | The whole SQL of an SQL or File SQL tab, up to 32 KiB, and a sample of its last result. Requires `read_editor` and `read_results`. |
+| `write_tab`, `close_tab` | Replace the SQL of a query tab the agent opened, without running it, or close a tab it opened. Refused once you changed the tab. The agent never closes Visualize tabs. |
+| `run_tab` | Run the SQL of a query tab the agent opened as `query_sql` does, and show all its rows there, up to 100,000 or 128 MiB. Requires `query_sql`. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks, after your approval at **Ask before each read**. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
 | `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |
