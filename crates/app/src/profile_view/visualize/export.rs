@@ -73,6 +73,9 @@ impl Studio {
         let waiting = "Wait for the charts to finish grouping rows.";
         let mut add =
             |chart: &Chart, result: Option<&Result<Pivot, &'static str>>| -> Result<(), String> {
+                if let Some(reason) = self.blocked(chart) {
+                    return Err(reason);
+                }
                 let pivot = result
                     .ok_or(waiting)?
                     .as_ref()
@@ -89,13 +92,13 @@ impl Studio {
                         pivot.measures.clone(),
                     )
                 } else {
-                    let mut group = self.columns()[spec.dimension].clone();
+                    let mut group = self.set_of(chart.query).columns()[spec.dimension].clone();
                     if let Some(period) = spec.period {
                         let _ = write!(group, " ({})", period.label());
                     }
                     let split = spec
                         .series
-                        .map(|i| self.columns()[i].clone())
+                        .map(|i| self.set_of(chart.query).columns()[i].clone())
                         .unwrap_or_default();
                     let (mut title, columns) = plot_labels(pivot, spec, &group, chart.ranked());
                     if !split.is_empty() {
@@ -119,24 +122,36 @@ impl Studio {
                 add(chart, self.dashboard.results.get(i))?;
             }
         } else {
+            if self.spec.is_none() {
+                return Err(self.unavailable(self.current));
+            }
             add(&self.chart(), self.output.as_ref())?;
         }
-        let mut scope = format!(
-            "{} of {} rows",
-            thousands(tiles[0].data.rows as u64),
-            thousands(self.set.rows() as u64)
-        );
+        if tiles.is_empty() {
+            return Err("Add a chart to export the dashboard.".into());
+        }
+        let several = board && self.queries.len() > 1;
+        let mut scope = if several {
+            format!("{} queries", self.queries.len())
+        } else {
+            format!(
+                "{} of {} rows",
+                thousands(tiles[0].data.rows as u64),
+                thousands(self.set().rows() as u64)
+            )
+        };
         if self
-            .scope
-            .as_deref()
-            .is_some_and(|s| s.contains("limit reached") || s.starts_with("First "))
+            .queries
+            .iter()
+            .filter_map(|query| query.scope.as_deref())
+            .any(|s| s.contains("limit reached") || s.starts_with("First "))
         {
             scope.push_str(" · preview only");
         }
         let filters = self
             .filters
             .iter()
-            .map(|(i, v)| format!("{} = {}", self.columns()[*i], caption(v)))
+            .map(|filter| self.filter_label(filter))
             .collect::<Vec<_>>()
             .join("   /   ");
         let heading = if !self.title_text.is_empty() {
@@ -222,7 +237,7 @@ impl Studio {
 }
 
 /// A file name for `title`: lowercase words joined by dashes.
-fn file_stem(title: &str) -> String {
+pub(super) fn file_stem(title: &str) -> String {
     let stem = title
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

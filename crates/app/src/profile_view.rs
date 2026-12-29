@@ -46,7 +46,9 @@ use crate::theme::{self, color};
 use crate::ui::thousands;
 
 mod visualize;
-pub(crate) use visualize::{SourceRequest, Studio, StudioInput};
+pub(crate) use visualize::{
+    Board, DataSource, OpenQuery, ProjectQueries, SourceRequest, Studio, StudioInput, board_title,
+};
 
 /// Opens the results in Visualize: their columns, charts and dashboard, in a
 /// tab of their own. Drawn like the result tabs beside it.

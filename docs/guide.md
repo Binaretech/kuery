@@ -233,6 +233,7 @@ that folder, so it can live in a code repository:
 <folder>/.kuery/
 ├─ project.toml      project name and connections (no passwords)
 ├─ queries/          saved queries as .sql files, in any folder layout
+├─ dashboards/       dashboards, with the queries each one runs
 └─ diagrams/         where diagram cards were moved, per connection and schema
 ```
 
@@ -1206,7 +1207,7 @@ single chart editor.
 
 ![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
 
-All charts share the same result, joins and filters. Click a bar, point or
+The charts of a result share its rows, joins and filters. Click a bar, point or
 pivot cell to filter the entire dashboard by its group and split. Click
 the same mark again to remove that selection. **Shift-click** opens the
 underlying rows without changing filters. Click a KPI or **View rows** to
@@ -1224,6 +1225,51 @@ six orders.
 shared filters in one file. **Open view** restores the dashboard.
 **Import charts** adds charts from another compatible view or dashboard
 and keeps the current data, relationships and shared filters.
+
+#### Dashboards with several queries
+
+In a project, a dashboard can draw from up to 16 queries, on the same
+connection or on different ones. Choose **New Dashboard** in the **File** menu
+or the **+** next to **Dashboards** in the sidebar's Queries view. To add
+queries to the dashboard of a result, choose **Queries** over its charts.
+
+**Add query** offers:
+
+- **New query…**: one read-only statement on a connection you pick. It is
+  kept in the dashboard.
+- **Open tabs**: the SQL and the rows of a query tab.
+- **Saved queries**: a file of `.kuery/queries`. The dashboard reads the file
+  each time it runs, so changes to the query reach it. Editing its SQL from the
+  dashboard keeps a copy there and leaves the file as it is.
+- **Combine queries…**: a join of two queries of the dashboard.
+
+To combine two queries, pick both, the field they meet on and which rows to
+keep: only those in both, or every row of one side or of both. Kuery writes the
+SQL, and you can change it: add a third query, a `WHERE` or a `GROUP BY`. It
+runs in Kuery ([Polars SQL](#sql-over-open-files)) over the results the
+others returned, so they can come from different servers. It runs again
+whenever one of them has new rows. If the two keys differ in type, `CAST` one
+of them in its query.
+
+Each chart draws from one query. Pick it next to the chart's settings; its
+title in the dashboard says which one it is. A filter applies to every query
+that has a field of that name, and charts it does not reach say so. To limit it
+to one query, choose the query when you add the filter.
+
+A query returns up to 100,000 rows, 128 MiB and 128 columns. Over that it
+fails instead of charting part of the rows: aggregate or filter it in SQL.
+
+`secondary-s` keeps the dashboard in `.kuery/dashboards/`, in a file named
+after its title, with the SQL of its queries, the names of their connections
+and the filter values, and none of the rows. Commit it to share it with your
+team. Open it from **Dashboards** in the sidebar: it opens the connections it
+needs and runs its queries. The reload button runs them again. After a restart
+to update, an open dashboard waits for you to reload it.
+
+Dashboards with several queries only open from their project: **Open view** and
+**Paste view** refuse them, so a file someone sends you never runs SQL on your
+connections. Results of data files, and results joined under **Relationships**,
+cannot be kept in the project; save those as a view.
 
 #### Save and reopen a view
 
@@ -1646,7 +1692,9 @@ filters, formulas and table calculations, in the format of a `.kuery.json`
 view.
 
 The agent can read a Visualize tab while the tab it came from is open and,
-for a SQL result, while its connection is shared with the chat. A Visualize
+for a SQL result, while its connection is shared with the chat. A dashboard
+with several queries needs every connection behind it shared, and its queries
+run since it was opened. A Visualize
 tab that joins results from other tabs stays private, because those rows can
 come from any connection; joins with data files are allowed. Proposals use
 the current fields and cannot add relationships. If the data changes before

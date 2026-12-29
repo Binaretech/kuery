@@ -6,9 +6,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 
 use crate::commands::{
-    ClearRecentProjects, CloseTab, NewConnection, NewQuery, NextTab, OpenCommandPalette,
-    OpenDataFile, OpenKeymapFile, OpenProject, OpenRecentProject, PreviousTab, QueryDataFiles,
-    ReloadDataFile, ReloadKeymap, ToggleAgentChat, ToggleSidebar,
+    ClearRecentProjects, CloseTab, NewConnection, NewDashboard, NewQuery, NextTab,
+    OpenCommandPalette, OpenDataFile, OpenKeymapFile, OpenProject, OpenRecentProject, PreviousTab,
+    QueryDataFiles, ReloadDataFile, ReloadKeymap, ToggleAgentChat, ToggleSidebar,
 };
 use crate::query_tab::{SaveQuery, SaveQueryAs};
 use crate::updates::CheckForUpdates;
@@ -72,6 +72,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::submenu(Menu::new("Open Recent").items(recent)),
             MenuItem::separator(),
             MenuItem::action("New Query", NewQuery),
+            MenuItem::action("New Dashboard", NewDashboard),
             MenuItem::action("New Connection…", NewConnection),
             MenuItem::separator(),
             MenuItem::action("Save", SaveQuery),

@@ -40,7 +40,7 @@ fn exports_current_dashboard_and_roundtrips_editable_view(cx: &mut gpui::TestApp
     let europe = [(1, Match::Value("Europe".into()))];
     cx.update(|cx| {
         panel.update(cx, |studio, cx| {
-            studio.cross_filter(&europe, cx);
+            studio.cross_filter(studio.current, &europe, cx);
             assert!(studio.snapshot().is_err());
         })
     });
@@ -50,7 +50,7 @@ fn exports_current_dashboard_and_roundtrips_editable_view(cx: &mut gpui::TestApp
         panel.update(cx, |studio, cx| {
             studio.export(Format::Csv, cx);
             studio.copy_view(cx);
-            studio.cross_filter(&europe, cx);
+            studio.cross_filter(studio.current, &europe, cx);
         })
     });
     cx.simulate_new_path_selection(|_| Some(path.clone()));
@@ -67,7 +67,7 @@ fn exports_current_dashboard_and_roundtrips_editable_view(cx: &mut gpui::TestApp
     cx.run_until_parked();
     cx.update(|cx| {
         let studio = panel.read(cx);
-        assert_eq!(studio.filters, europe);
+        assert_eq!(studio.applied(studio.current), europe);
         assert_eq!(studio.title_text, "Q3 <sales> review");
         let shown = studio.board_title.read(cx).value().to_string();
         let pending = studio.pending_title.clone().unwrap_or(shown);
@@ -169,7 +169,7 @@ fn calculations_follow_dashboard_filters_and_roundtrip(cx: &mut gpui::TestAppCon
     cx.update(|cx| {
         panel.update(cx, |studio, cx| {
             studio.copy_view(cx);
-            studio.cross_filter(&[(1, Match::Value("Europe".into()))], cx);
+            studio.cross_filter(studio.current, &[(1, Match::Value("Europe".into()))], cx);
         })
     });
     cx.run_until_parked();

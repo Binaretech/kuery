@@ -32,6 +32,7 @@ actions!(
         NextTab,
         PreviousTab,
         NewQuery,
+        NewDashboard,
         ToggleSidebar,
         ToggleAgentChat,
         FindInSidebar,
@@ -165,6 +166,14 @@ pub const COMMANDS: &[Command] = &[
         context: None,
     },
     Command {
+        id: "tab.new_dashboard",
+        title: "New Dashboard",
+        category: "Tab",
+        action: action!(NewDashboard),
+        defaults: &[],
+        context: None,
+    },
+    Command {
         id: "tab.close",
         title: "Close Tab",
         category: "Tab",
@@ -258,7 +267,7 @@ pub const COMMANDS: &[Command] = &[
         category: "Query",
         action: action!(RunQuery),
         defaults: &["secondary-enter"],
-        context: Some("QueryTab || FileQueryTab || DocumentConsole"),
+        context: Some("QueryTab || FileQueryTab || DocumentConsole || Studio"),
     },
     Command {
         id: "query.run_all",
@@ -278,11 +287,11 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         id: "query.save",
-        title: "Save Query",
+        title: "Save Query or Dashboard",
         category: "Query",
         action: action!(SaveQuery),
         defaults: &["secondary-s"],
-        context: Some("QueryTab"),
+        context: Some("QueryTab || Studio"),
     },
     Command {
         id: "query.save_as",

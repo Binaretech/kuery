@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::commands::OpenStudio;
-use crate::profile_view::{ProfilePanel, SourceRequest, Studio, StudioInput};
+use crate::profile_view::{ProfilePanel, ProjectQueries, SourceRequest, Studio, StudioInput};
 use gpui_kit::SharedString;
 use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 use kuery_files::FileSource;
@@ -35,6 +35,11 @@ pub(crate) trait DataFileTabs: Sized + 'static {
     fn as_studio(tab: &Self::Tab) -> Option<&Entity<Studio>>;
     fn studio_tab(studio: Entity<Studio>) -> Self::Tab;
 
+    /// What Visualize can take from the project, in a window that has one.
+    fn project_queries(&self, _: &Context<Self>) -> Option<ProjectQueries> {
+        None
+    }
+
     fn open_studio(&mut self, _: &OpenStudio, window: &mut Window, cx: &mut Context<Self>) {
         let Some((source, title)) = self
             .tabs()
@@ -47,36 +52,41 @@ pub(crate) trait DataFileTabs: Sized + 'static {
             return;
         }
         let existing = source.read(cx).studio();
+        let project = self.project_queries(cx);
         self.focus_or_open(
             |tab, _| Self::as_studio(tab).is_some_and(|studio| Some(studio) == existing.as_ref()),
             |_, window, cx| {
-                let studio = cx.new(|cx| Studio::new(&source, title, window, cx));
-                cx.observe(&studio, |_, _, cx| cx.notify()).detach();
-                // Resolve the other tabs only when requested. The editor should
-                // see files and finished queries opened after it was created.
-                cx.subscribe(&studio, |this, studio, event: &SourceRequest, cx| {
-                    let inputs = this
-                        .tabs()
-                        .iter()
-                        .filter_map(|tab| {
-                            let (profile, title) = Self::studio_source(tab, cx)?;
-                            let input = if let Some(file) = Self::as_file(tab) {
-                                let (source, fingerprint, schema) = file.read(cx).sql_source()?;
-                                StudioInput::file(source, fingerprint, schema)
-                            } else {
-                                StudioInput::result(title.to_string(), profile.read(cx))?
-                            };
-                            Some((profile.entity_id(), input))
-                        })
-                        .collect();
-                    studio.update(cx, |studio, cx| studio.receive_sources(*event, inputs, cx));
-                })
-                .detach();
+                let studio = cx.new(|cx| Studio::new(&source, title, project, window, cx));
+                Self::watch_studio(&studio, cx);
                 Self::studio_tab(studio)
             },
             window,
             cx,
         );
+    }
+
+    fn watch_studio(studio: &Entity<Studio>, cx: &mut Context<Self>) {
+        cx.observe(studio, |_, _, cx| cx.notify()).detach();
+        // Resolve the other tabs only when requested. The editor should
+        // see files and finished queries opened after it was created.
+        cx.subscribe(studio, |this, studio, event: &SourceRequest, cx| {
+            let inputs = this
+                .tabs()
+                .iter()
+                .filter_map(|tab| {
+                    let (profile, title) = Self::studio_source(tab, cx)?;
+                    let input = if let Some(file) = Self::as_file(tab) {
+                        let (source, fingerprint, schema) = file.read(cx).sql_source()?;
+                        StudioInput::file(source, fingerprint, schema)
+                    } else {
+                        StudioInput::result(title.to_string(), profile.read(cx))?
+                    };
+                    Some((profile.entity_id(), input))
+                })
+                .collect();
+            studio.update(cx, |studio, cx| studio.receive_sources(*event, inputs, cx));
+        })
+        .detach();
     }
 
     /// Shows the first tab `matches` picks, or else the one `make` opens at

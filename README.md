@@ -271,6 +271,7 @@ my-project/
 └── .kuery/
     ├── project.toml      # Project and connection definitions; no passwords
     ├── queries/          # Saved database SQL queries
+    ├── dashboards/       # Dashboards, with the queries each one runs
     └── diagrams/         # Diagram positions
 ```
 

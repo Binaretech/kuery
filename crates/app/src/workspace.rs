@@ -8,6 +8,7 @@ pub(crate) use agent::AgentSessions;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{HandleEdge, resize_handle};
@@ -38,9 +39,9 @@ use crate::audit::OpenAuditLog;
 use crate::chrome;
 use crate::collection_tab::CollectionTab;
 use crate::commands::{
-    ClearRecentProjects, CloseTab, FindInSidebar, NewConnection, NewQuery, OpenCommandPalette,
-    OpenDataFile, OpenKeymapFile, OpenProject, OpenSchemaDiagram, ShowAgentQueries,
-    ShowServerActivity, ToggleAgentChat, ToggleSidebar,
+    ClearRecentProjects, CloseTab, FindInSidebar, NewConnection, NewDashboard, NewQuery,
+    OpenCommandPalette, OpenDataFile, OpenKeymapFile, OpenProject, OpenSchemaDiagram,
+    ShowAgentQueries, ShowServerActivity, ToggleAgentChat, ToggleSidebar,
 };
 use crate::connection::{
     ConnMeta, Db, DocDb, Environment, ReconnectConnection, RedisDb, WriteKind, status_tone,
@@ -55,7 +56,7 @@ use crate::file_query_tab::{self, FileQueryTab, Source};
 use crate::file_tab::FileTab;
 use crate::menus::CloseWindow;
 use crate::palette::{CommandPalette, PaletteEvent};
-use crate::profile_view::{ProfilePanel, Studio};
+use crate::profile_view::{Board, OpenQuery, ProfilePanel, ProjectQueries, Studio};
 use crate::project::{ProjectModel, query_connection};
 use crate::query_tab::{self, QueryRan, QuerySaved, QueryTab, ResultsToFileSql};
 use crate::recent::{self, RecentProject};
@@ -146,8 +147,8 @@ impl Tab {
             | Tab::Activity(_)
             | Tab::AgentQueries(_)
             | Tab::File(_)
-            | Tab::FileQuery(_)
-            | Tab::Studio(_) => false,
+            | Tab::FileQuery(_) => false,
+            Tab::Studio(studio) => studio.read(cx).is_dirty(),
         }
     }
 
@@ -246,7 +247,11 @@ impl Tab {
                     view: console.chosen_view(),
                 }
             }
-            Tab::AgentQueries(_) | Tab::FileQuery(_) | Tab::Studio(_) => return None,
+            Tab::Studio(studio) => {
+                let (path, text, saved) = studio.read(cx).board_state()?;
+                TabState::Dashboard { path, text, saved }
+            }
+            Tab::AgentQueries(_) | Tab::FileQuery(_) => return None,
         })
     }
 
@@ -415,6 +420,8 @@ impl WorkspaceView {
                 ExplorerEvent::OpenSavedQuery(path) => {
                     this.open_saved_query(path.clone(), window, cx)
                 }
+                ExplorerEvent::OpenDashboard(path) => this.open_dashboard(path.clone(), window, cx),
+                ExplorerEvent::NewDashboard => this.new_dashboard(&NewDashboard, window, cx),
                 ExplorerEvent::NewQuery(db) => {
                     this.open_query(db.clone(), None, None, None, window, cx)
                 }
@@ -610,6 +617,15 @@ impl WorkspaceView {
         for (place, tab) in state.tabs.into_iter().enumerate() {
             match tab {
                 TabState::File { path } => self.restore_data_file(place, path, window, cx),
+                TabState::Dashboard { path, text, saved } => {
+                    match Board::restored(path, &text, saved) {
+                        Ok(board) => {
+                            let tab = self.new_dashboard_tab(board, false, window, cx);
+                            self.insert_restored(place, tab, window, cx);
+                        }
+                        Err(error) => eprintln!("kuery: could not reopen a dashboard: {error}"),
+                    }
+                }
                 tab => {
                     if let Some(name) = tab.connection()
                         && !connections.iter().any(|open| open == name)
@@ -706,7 +722,8 @@ impl WorkspaceView {
                 | TabState::RedisConsole { .. }
                 | TabState::Collection { .. }
                 | TabState::DocumentConsole { .. }
-                | TabState::File { .. } => {
+                | TabState::File { .. }
+                | TabState::Dashboard { .. } => {
                     continue;
                 }
             };
@@ -732,7 +749,8 @@ impl WorkspaceView {
                 | TabState::Activity { .. }
                 | TabState::Collection { .. }
                 | TabState::DocumentConsole { .. }
-                | TabState::File { .. } => continue,
+                | TabState::File { .. }
+                | TabState::Dashboard { .. } => continue,
             };
             self.insert_restored(place, tab, window, cx);
         }
@@ -789,7 +807,8 @@ impl WorkspaceView {
                 | TabState::Activity { .. }
                 | TabState::RedisKey { .. }
                 | TabState::RedisConsole { .. }
-                | TabState::File { .. } => continue,
+                | TabState::File { .. }
+                | TabState::Dashboard { .. } => continue,
             };
             self.insert_restored(place, tab, window, cx);
         }
@@ -1491,6 +1510,11 @@ impl WorkspaceView {
                 self.activate(index, window, cx);
                 self.confirm_close_query(query, window, cx);
             }
+            Some(Tab::Studio(studio)) if studio.read(cx).is_dirty() => {
+                let studio = studio.clone();
+                self.activate(index, window, cx);
+                self.confirm_close_dashboard(studio, window, cx);
+            }
             Some(_) => self.remove_tab(index, window, cx),
             None => {}
         }
@@ -1579,7 +1603,7 @@ impl WorkspaceView {
             (
                 "Close the window without saving?",
                 format!(
-                    "{tabs} unsaved SQL, staged changes or an open transaction. \
+                    "{tabs} unsaved SQL or charts, staged changes or an open transaction. \
                      They will be lost, and open transactions rolled back."
                 ),
                 "Close Without Saving",
@@ -1648,6 +1672,49 @@ impl WorkspaceView {
         .detach();
     }
 
+    /// Asks whether to save a dashboard of the project before closing it.
+    fn confirm_close_dashboard(
+        &mut self,
+        studio: Entity<Studio>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = studio.read(cx).title();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Save changes to \"{name}\"?"),
+            Some("Your changes will be lost if you don't save them."),
+            &["Save", "Don't Save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let close = match answer.await {
+                // One that could not be saved stays open, and says why.
+                Ok(0) => cx
+                    .update(|window, cx| {
+                        studio.update(cx, |studio, cx| studio.save_board(window, cx))
+                    })
+                    .unwrap_or(false),
+                Ok(1) => true,
+                _ => false,
+            };
+            if !close {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                let index = this
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id() == studio.entity_id());
+                if let Some(index) = index {
+                    this.remove_tab(index, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Closes the tabs `close` picks. Tabs that need a question are left for
     /// last, and only the first of them asks (one prompt at a time).
     fn close_tabs(
@@ -1692,6 +1759,86 @@ impl WorkspaceView {
 
     fn new_query(&mut self, _: &NewQuery, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_query(window, cx);
+    }
+
+    fn new_dashboard(&mut self, _: &NewDashboard, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.new_dashboard_tab(Board::blank(), true, window, cx);
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    fn new_dashboard_tab(
+        &mut self,
+        board: Board,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let project = self.queries_for_dashboards(cx);
+        let studio = cx.new(|cx| Studio::open_board(board, project, run, window, cx));
+        Self::watch_studio(&studio, cx);
+        Tab::Studio(studio)
+    }
+
+    /// Opens a dashboard of the project and runs its queries, or shows it if
+    /// it is open.
+    fn open_dashboard(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.tabs.iter().position(|tab| match tab {
+            Tab::Studio(studio) => studio.read(cx).board_path() == Some(path.as_path()),
+            _ => false,
+        });
+        if let Some(index) = existing {
+            self.activate(index, window, cx);
+            return;
+        }
+        match Board::read(&path) {
+            Ok(board) => {
+                let tab = self.new_dashboard_tab(board, true, window, cx);
+                self.tabs.push(tab);
+                self.activate(self.tabs.len() - 1, window, cx);
+            }
+            Err(error) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Could not open {name}"),
+                    Some(&error),
+                    &["OK"],
+                    cx,
+                );
+                cx.spawn(async move |_, _| answer.await.ok()).detach();
+            }
+        }
+    }
+
+    /// The connections, saved queries and open query tabs a dashboard can
+    /// draw from.
+    fn queries_for_dashboards(&self, cx: &Context<Self>) -> ProjectQueries {
+        let workspace = cx.weak_entity();
+        ProjectQueries {
+            explorer: self.explorer.clone(),
+            model: self.model.clone(),
+            open: Rc::new(move |cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return Vec::new();
+                };
+                let tabs = &workspace.read(cx).tabs;
+                tabs.iter()
+                    .filter_map(|tab| {
+                        let Tab::Query(query) = tab else { return None };
+                        let query = query.read(cx);
+                        let (grid, sql) = query.agent_grid(cx)?;
+                        Some(OpenQuery {
+                            profile: query.profile.entity_id(),
+                            title: query.title(),
+                            db: query.db().clone(),
+                            sql: sql.to_owned(),
+                            result: Some(grid.results().clone()),
+                        })
+                    })
+                    .collect()
+            }),
+        }
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -2567,7 +2714,7 @@ impl WorkspaceView {
                 Tab::Diagram(_) => (AppIcon::Link, false),
                 Tab::Activity(_) | Tab::AgentQueries(_) => (AppIcon::Activity, false),
                 Tab::File(_) => (AppIcon::Table, false),
-                Tab::Studio(_) => (AppIcon::Chart, false),
+                Tab::Studio(studio) => (AppIcon::Chart, studio.read(cx).is_dirty()),
             };
             let agent_here = self.agent_tab == Some(tab.id());
             let tooltip: SharedString = match tab.connection(cx) {
@@ -2821,6 +2968,10 @@ impl DataFileTabs for WorkspaceView {
         }
     }
 
+    fn project_queries(&self, cx: &Context<Self>) -> Option<ProjectQueries> {
+        Some(self.queries_for_dashboards(cx))
+    }
+
     fn as_studio(tab: &Tab) -> Option<&Entity<Studio>> {
         if let Tab::Studio(studio) = tab {
             Some(studio)
@@ -2907,6 +3058,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::new_query))
+            .on_action(cx.listener(Self::new_dashboard))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_agent_chat))
             .on_action(cx.listener(Self::find_in_sidebar))

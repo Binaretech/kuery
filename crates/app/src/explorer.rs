@@ -45,7 +45,8 @@ use crate::connection::{ConnMeta, Db, DocDb, RedisDb};
 use crate::context_menus::{copy, item, item_icon, reveal};
 use crate::drivers::{self, Connection};
 use crate::history::{self, HistoryEntry};
-use crate::project::{ConnectionSpec, ProjectModel, QueryEntry};
+use crate::profile_view::board_title;
+use crate::project::{ConnectionSpec, Project, ProjectModel, QueryEntry};
 use crate::query_tab::describe_error;
 use crate::secrets;
 use crate::table_tab::TableView;
@@ -70,6 +71,9 @@ pub enum ExplorerEvent {
     },
     /// A file from the project's saved queries.
     OpenSavedQuery(PathBuf),
+    /// A dashboard of the project, by its file.
+    OpenDashboard(PathBuf),
+    NewDashboard,
     /// An empty query tab on this connection.
     NewQuery(Db),
     NewConnection,
@@ -196,6 +200,8 @@ pub struct Explorer {
     model: Entity<ProjectModel>,
     connections: Vec<ConnectionNode>,
     queries: Vec<QueryEntry>,
+    /// The project's dashboards: their titles and files.
+    dashboards: Vec<(SharedString, PathBuf)>,
     /// Collapsed query folders, by relative path.
     collapsed_folders: HashSet<PathBuf>,
     selected_query: Option<PathBuf>,
@@ -275,6 +281,7 @@ impl Explorer {
                 })
                 .collect(),
             queries: project.queries(),
+            dashboards: dashboards(&project),
             collapsed_folders: HashSet::new(),
             selected_query: None,
             expanded: HashSet::new(),
@@ -628,7 +635,9 @@ impl Explorer {
     }
 
     pub fn refresh_queries(&mut self, cx: &mut Context<Self>) {
-        self.queries = self.model.read(cx).project.queries();
+        let project = &self.model.read(cx).project;
+        self.queries = project.queries();
+        self.dashboards = dashboards(project);
         cx.notify();
     }
 
@@ -641,6 +650,26 @@ impl Explorer {
     pub fn db_by_name(&self, name: &str) -> Option<Db> {
         let index = self.connections.iter().position(|n| n.spec.name == name)?;
         self.db(index)
+    }
+
+    /// How opening the named SQL connection ended; `None` while it opens or
+    /// before it was asked to.
+    pub fn opened(&self, name: &str) -> Option<Result<Db, String>> {
+        let Some(node) = self.connections.iter().find(|n| n.spec.name == name) else {
+            return Some(Err(format!(
+                "This project has no connection named “{name}”."
+            )));
+        };
+        match &node.state {
+            ConnectionState::Idle | ConnectionState::Connecting => None,
+            ConnectionState::Ready { db, .. } => Some(Ok(db.clone())),
+            ConnectionState::RedisReady { .. } | ConnectionState::DocumentReady { .. } => {
+                Some(Err(format!("“{name}” is not a SQL connection.")))
+            }
+            ConnectionState::Failed(error) => {
+                Some(Err(format!("Could not connect to “{name}”. {error}")))
+            }
+        }
     }
 
     /// The connections open or opening, by name.
@@ -1752,6 +1781,60 @@ impl Explorer {
         rows
     }
 
+    fn render_dashboards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let header = section_header("DASHBOARDS").pl(px(8.)).child(header_button(
+            "new-dashboard",
+            IconName::Plus,
+            "New Dashboard",
+            cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewDashboard)),
+        ));
+        let mut rows = vec![header.into_any_element()];
+        if self.dashboards.is_empty() {
+            rows.push(note_row(
+                0,
+                "No dashboards yet. One draws from several queries, and is kept in \
+                 .kuery/dashboards.",
+                theme::TEXT_TERTIARY,
+            ));
+        }
+        for (position, (title, path)) in self.dashboards.iter().enumerate() {
+            let row = tree_row(
+                SharedString::from(format!("dashboard-{position}")),
+                0,
+                None,
+                false,
+            )
+            .child(icon(AppIcon::Chart, theme::ACCENT, false))
+            .child(div().flex_1().truncate().child(title.clone()))
+            .on_click({
+                let path = path.clone();
+                cx.listener(move |_, _, _, cx| {
+                    cx.emit(ExplorerEvent::OpenDashboard(path.clone()));
+                })
+            })
+            .context_menu({
+                let this = cx.entity().downgrade();
+                let path = path.clone();
+                move |menu, _, _| {
+                    let (open, delete) = (path.clone(), path.clone());
+                    menu.item(item("Open", &this, move |_, _, cx| {
+                        cx.emit(ExplorerEvent::OpenDashboard(open.clone()));
+                    }))
+                    .item(reveal(path.clone()))
+                    .item(copy("Copy Path", path.display().to_string()))
+                    .separator()
+                    .item(item(
+                        "Delete…",
+                        &this,
+                        move |this, window, cx| this.delete_saved_query(delete.clone(), window, cx),
+                    ))
+                }
+            });
+            rows.push(row.into_any_element());
+        }
+        rows
+    }
+
     /// Saved queries and history: few enough rows to build them all.
     fn render_list(&self, rows: Vec<AnyElement>) -> AnyElement {
         div()
@@ -1897,6 +1980,14 @@ fn select_sql(dialect: &Dialect, table: &TableRef) -> String {
 }
 
 /// The sidebar's title row: what it shows, then its actions.
+/// The project's dashboards, by title.
+fn dashboards(project: &Project) -> Vec<(SharedString, PathBuf)> {
+    let files = project.dashboards().into_iter();
+    files
+        .map(|path| (board_title(&path).into(), path))
+        .collect()
+}
+
 fn section_header(title: &'static str) -> gpui_kit::Div {
     h_flex()
         .h(px(38.))
@@ -2083,7 +2174,11 @@ impl Render for Explorer {
                 .pb_3()
                 .into_any_element()
             }
-            Mode::Queries => self.render_list(self.render_queries(cx)),
+            Mode::Queries => {
+                let mut rows = self.render_queries(cx);
+                rows.extend(self.render_dashboards(cx));
+                self.render_list(rows)
+            }
             Mode::History => self.render_list(self.render_history(cx)),
         };
         let open = self

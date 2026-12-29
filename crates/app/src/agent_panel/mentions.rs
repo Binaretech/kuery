@@ -79,7 +79,7 @@ impl WorkspaceView {
         let dbs = match source {
             Source::Tool(Operation::AttachHistory) => self.agent_databases(cx),
             Source::Tool(operation) if operation.need().1 == Need::Shown => {
-                self.shown_db(operation, cx).into_iter().collect()
+                self.shown_dbs(operation, cx)
             }
             Source::Tool(_) => Vec::new(),
             Source::Console(id) | Source::Result(id, _) => {

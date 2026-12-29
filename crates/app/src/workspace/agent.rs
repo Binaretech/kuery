@@ -8,17 +8,18 @@ mod tabs;
 use sessions::AgentDb;
 pub(crate) use sessions::AgentSessions;
 
-use super::{DataFileTabs as _, Db, Tab, WorkspaceView, WriteKind};
+use super::{DataFileTabs as _, Db, Studio, Tab, WorkspaceView, WriteKind};
 use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{Execution, Fault, Outcome, Request};
 use crate::history::HistoryEntry;
 use crate::mcp::{Answer, Operation};
+use crate::profile_view::DataSource;
 use crate::write_mode::{self, Review};
 use futures::channel::oneshot;
 use futures::future::{Either, select};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, EntityId, PromptLevel, SharedString, Task, WeakEntity,
-    Window,
+    App, AppContext as _, AsyncApp, Context, Entity, EntityId, PromptLevel, SharedString, Task,
+    WeakEntity, Window,
 };
 use kuery_core::catalog::TableRef;
 use kuery_core::result_set::ResultSet;
@@ -620,7 +621,7 @@ impl WorkspaceView {
             }
             ReadStudio {} => return self.read_agent_studio(grants, need, cx),
             ProposeStudioView { view } => {
-                let (studio, db) = self.agent_studio(grants, need, cx)?;
+                let (studio, dbs) = self.agent_studio(grants, need, cx)?;
                 let proposal = studio.read(cx).check_agent_view(&view)?;
                 let title = studio.read(cx).title();
                 let answer = window.prompt(
@@ -639,7 +640,7 @@ impl WorkspaceView {
                     if !matches!(answer.await, Ok(1)) {
                         return Err("The user declined the view.".into());
                     }
-                    if let Some(db) = db {
+                    for db in dbs {
                         grants.check(&db, need)?;
                     }
                     studio
@@ -652,20 +653,18 @@ impl WorkspaceView {
         Ok(Task::ready(Ok(value)))
     }
 
-    /// The connection whose data the active tab shows to `operation`.
-    pub(crate) fn shown_db(&self, operation: &Operation, cx: &App) -> Option<Db> {
-        let tab = match operation {
-            Operation::ReadStudio {} | Operation::ProposeStudioView { .. } => {
-                self.studio_origin(cx).ok()?.1
-            }
-            // It shows the active tab, or is there already.
-            Operation::OpenStudio {} => match self.studio_origin(cx) {
-                Ok((_, origin)) => origin,
-                Err(_) => self.tabs.get(self.active)?,
-            },
-            _ => self.tabs.get(self.active)?,
-        };
-        tab.db(cx)
+    /// The connections whose data the active tab shows to `operation`.
+    pub(crate) fn shown_dbs(&self, operation: &Operation, cx: &App) -> Vec<Db> {
+        use Operation::*;
+        let tab = self.tabs.get(self.active);
+        match (operation, tab) {
+            (
+                ReadStudio {} | ProposeStudioView { .. } | OpenStudio {},
+                Some(Tab::Studio(studio)),
+            ) => self.studio_dbs(studio, cx).unwrap_or_default(),
+            (ReadStudio {} | ProposeStudioView { .. }, _) => Vec::new(),
+            (_, tab) => tab.and_then(|tab| tab.db(cx)).into_iter().collect(),
+        }
     }
 
     pub(crate) fn tab_db(&self, id: EntityId, cx: &App) -> Option<Db> {
@@ -693,8 +692,10 @@ impl WorkspaceView {
         };
         match asked {
             ReadEditor {} | ReadResults {} | AttachPlan | ProposeEdit { .. } | OpenStudio {} => {
-                self.shown_db(asked, cx)
-                    .map_or(Ok(()), |db| check_active(&db, grants, need))
+                let shown = self.shown_dbs(asked, cx);
+                shown
+                    .iter()
+                    .try_for_each(|db| check_active(db, grants, need))
             }
             ReadStudio {} | ProposeStudioView { .. } if forwarding => {
                 self.agent_studio(grants, need, cx).map(drop)
@@ -809,64 +810,94 @@ impl WorkspaceView {
         need: (&'static str, Need),
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
-        let (studio, db) = self.agent_studio(grants, need, cx)?;
+        let (studio, _) = self.agent_studio(grants, need, cx)?;
+        self.read_dashboard(&studio, grants, need, cx)
+    }
+
+    /// What the agent reads about `studio`.
+    fn read_dashboard(
+        &self,
+        studio: &Entity<Studio>,
+        grants: &Grants,
+        need: (&'static str, Need),
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Answer>, String> {
+        let dbs = self.check_studio(studio, grants, need, cx)?;
         let (set, mut state) = studio.read(cx).agent_state();
         let job = cx.background_spawn(async move {
             state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
             Ok(state)
         });
-        Ok(share(job, grants, db, need, cx))
+        Ok(share(job, grants, dbs, need, cx))
     }
 
-    /// The active Visualize tab and the tab it came from.
-    fn studio_origin(
+    /// The connections the rows of a Visualize tab came from. It fails unless
+    /// every one of them is known and still open: the tab its result is from,
+    /// and the connection each query of a dashboard last ran on.
+    fn studio_dbs(&self, studio: &Entity<Studio>, cx: &App) -> Result<Vec<Db>, String> {
+        let mut dbs: Vec<Db> = Vec::new();
+        for source in studio.read(cx).data_sources() {
+            let db = match source {
+                DataSource::Tab(id) => {
+                    let origin = self.tabs.iter().find(|tab| match tab {
+                        Tab::File(file) => file.read(cx).profile.entity_id() == id,
+                        Tab::FileQuery(query) => query.read(cx).profile.entity_id() == id,
+                        Tab::Query(query) => query.read(cx).profile.entity_id() == id,
+                        _ => false,
+                    });
+                    let origin = origin.ok_or("Reopen the tab this Visualize tab shows.")?;
+                    origin.db(cx)
+                }
+                DataSource::Connection(name, key) => {
+                    let db = self.explorer.read(cx).db_by_name(&name);
+                    let same = db.filter(|db| key.as_ref().is_none_or(|key| key.matches(db)));
+                    Some(same.ok_or(NOT_REFRESHED)?)
+                }
+                DataSource::NotRun => return Err(NOT_REFRESHED.into()),
+            };
+            if let Some(db) = db
+                && !dbs.iter().any(|other| other.same_session(&db))
+            {
+                dbs.push(db);
+            }
+        }
+        Ok(dbs)
+    }
+
+    /// The active Visualize tab, if the agent may read its data.
+    fn agent_studio(
         &self,
+        grants: &Grants,
+        need: (&'static str, Need),
         cx: &App,
-    ) -> Result<(&gpui_kit::Entity<crate::profile_view::Studio>, &Tab), String> {
+    ) -> Result<(Entity<Studio>, Vec<Db>), String> {
         let Some(Tab::Studio(studio)) = self.tabs.get(self.active) else {
             return Err(
                 "No Visualize tab is active. Use visualize_query or open_studio first.".into(),
             );
         };
-        let origin = self
-            .origin_of(studio, cx)
-            .ok_or("Reopen the tab this Visualize tab shows.")?;
-        Ok((studio, origin))
+        let dbs = self.check_studio(studio, grants, need, cx)?;
+        Ok((studio.clone(), dbs))
     }
 
-    /// The tab a Visualize tab came from, if it is still open.
-    fn origin_of(
+    /// The connections behind `studio`, if the agent may read its data: every
+    /// one must be shared, and it must not join results from other tabs,
+    /// which may come from any connection.
+    fn check_studio(
         &self,
-        studio: &gpui_kit::Entity<crate::profile_view::Studio>,
-        cx: &App,
-    ) -> Option<&Tab> {
-        let source = studio.read(cx).source_id();
-        self.tabs.iter().find(|tab| match tab {
-            Tab::File(file) => file.read(cx).profile.entity_id() == source,
-            Tab::FileQuery(query) => query.read(cx).profile.entity_id() == source,
-            Tab::Query(query) => query.read(cx).profile.entity_id() == source,
-            _ => false,
-        })
-    }
-
-    /// The active Visualize tab, if the agent may read its data: the tab it
-    /// came from must still be open and its connection shared, and it must
-    /// not join results from other tabs, which may come from any connection.
-    fn agent_studio(
-        &self,
+        studio: &Entity<Studio>,
         grants: &Grants,
         need: (&'static str, Need),
-        cx: &gpui_kit::App,
-    ) -> Result<(gpui_kit::Entity<crate::profile_view::Studio>, Option<Db>), String> {
-        let (studio, origin) = self.studio_origin(cx)?;
-        let db = origin.db(cx);
-        if let Some(db) = &db {
+        cx: &App,
+    ) -> Result<Vec<Db>, String> {
+        let dbs = self.studio_dbs(studio, cx)?;
+        for db in &dbs {
             check_active(db, grants, need)?;
         }
         if studio.read(cx).joins_results() {
             return Err("This Visualize tab joins other results. Share one without them.".into());
         }
-        Ok((studio.clone(), db))
+        Ok(dbs)
     }
 
     fn request_agent_write(
@@ -994,18 +1025,18 @@ fn check_active(db: &Db, grants: &Grants, need: (&'static str, Need)) -> Result<
     grants.check(db, need).map(drop)
 }
 
-/// The answer of `job`, unless the level of `db` changed meanwhile.
+/// The answer of `job`, unless the level of one of `dbs` changed meanwhile.
 fn share<V: 'static>(
     job: Task<Answer>,
     grants: &Grants,
-    db: Option<Db>,
+    dbs: impl IntoIterator<Item = Db> + 'static,
     need: (&'static str, Need),
     cx: &mut Context<V>,
 ) -> Task<Answer> {
     let grants = grants.clone();
     cx.spawn(async move |_, _| {
         let answer = job.await;
-        if let Some(db) = db {
+        for db in dbs {
             grants.check(&db, need)?;
         }
         answer
@@ -1014,6 +1045,8 @@ fn share<V: 'static>(
 
 const NOTHING_TO_VISUALIZE: &str =
     "The active tab has no completed result or data file. Use visualize_query to run a query.";
+const NOT_REFRESHED: &str = "A query of this dashboard has not run on an open connection since it \
+                             changed. Ask the user to refresh the dashboard.";
 const DECLINED_QUERY: &str = "The user declined the query.";
 
 /// An execution that waits for the user's yes.

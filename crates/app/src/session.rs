@@ -221,6 +221,14 @@ pub enum TabState {
     File {
         path: PathBuf,
     },
+    /// A dashboard of the project. Its queries wait for the user to refresh.
+    Dashboard {
+        /// `None` if it was never saved.
+        path: Option<PathBuf>,
+        /// Its text as it was open, and as last saved.
+        text: String,
+        saved: String,
+    },
 }
 
 impl TabState {
@@ -235,7 +243,7 @@ impl TabState {
             | TabState::RedisConsole { connection, .. }
             | TabState::Collection { connection, .. }
             | TabState::DocumentConsole { connection, .. } => Some(connection),
-            TabState::File { .. } => None,
+            TabState::File { .. } | TabState::Dashboard { .. } => None,
         }
     }
 }

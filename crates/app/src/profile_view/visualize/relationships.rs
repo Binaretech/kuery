@@ -283,11 +283,11 @@ impl Studio {
         self.model.draft = None;
         self.model.available.clear();
         self.model.links = result.links;
-        self.set = result.set;
-        self.scope = result.scope;
-        self.filter_field = None;
-        self.lookup = None;
-        self.choices.clear();
+        if let Some(query) = self.tab_query_mut() {
+            query.set = result.set;
+            query.scope = result.scope;
+        }
+        self.close_values();
         self.details = None;
     }
 
@@ -352,7 +352,7 @@ impl Studio {
 
     fn apply_links(&mut self, links: Vec<Join>, reload: bool, cx: &mut Context<Self>) {
         let base = self.model.base.clone();
-        let generation = self.generation;
+        let generation = self.tab_query().map(|query| query.generation);
         self.model.task = Some(cx.spawn(async move |this, cx| {
             let permit = crate::file_jobs::limiter().acquire().await;
             let result = cx
@@ -362,7 +362,7 @@ impl Studio {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.generation != generation {
+                if this.tab_query().map(|query| query.generation) != generation {
                     return;
                 }
                 this.model.task = None;
@@ -370,6 +370,9 @@ impl Studio {
                     Ok(joined) => {
                         this.install(joined);
                         this.build_chart(cx);
+                        if let Some(uid) = this.tab_query().map(|query| query.uid) {
+                            this.run_dependents(uid, cx);
+                        }
                     }
                     Err(error) if reload => {
                         this.model.links.clear();

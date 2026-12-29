@@ -4,7 +4,8 @@
 //! ```text
 //! <folder>/.kuery/
 //! ├─ project.toml      name and connections (no passwords)
-//! └─ queries/          saved queries, plain .sql files, any folder layout
+//! ├─ queries/          saved queries, plain .sql files, any folder layout
+//! └─ dashboards/       dashboards, with the queries each one runs
 //! ```
 //!
 //! Passwords go to the OS keychain under each connection's `id` (see
@@ -26,6 +27,7 @@ pub const DIR: &str = ".kuery";
 const LEGACY_DIR: &str = ".dbadmin";
 const FILE: &str = "project.toml";
 const QUERIES: &str = "queries";
+const DASHBOARDS: &str = "dashboards";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
@@ -267,6 +269,23 @@ impl Project {
 
     pub fn queries_dir(&self) -> PathBuf {
         self.dir().join(QUERIES)
+    }
+
+    pub fn dashboards_dir(&self) -> PathBuf {
+        self.dir().join(DASHBOARDS)
+    }
+
+    /// The files of the project's dashboards, by name.
+    pub fn dashboards(&self) -> Vec<PathBuf> {
+        let Ok(read) = std::fs::read_dir(self.dashboards_dir()) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = read
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json") && path.is_file())
+            .collect();
+        files.sort();
+        files
     }
 
     pub fn is_project(root: &Path) -> bool {

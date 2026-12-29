@@ -323,7 +323,7 @@ mod tests {
             assert_eq!(studio.measures[1].calculation, Calculation::RunningTotal);
             let mut chart = studio.chart();
             chart.shape = Shape::Kpi;
-            let kpi = chart.build(&studio.set, &[]).unwrap();
+            let kpi = chart.build(studio.set(), &[]).unwrap();
             assert_eq!(kpi.calculations, [Calculation::Value; 2]);
             assert_eq!(kpi.cells[0][1].as_ref().unwrap().value, Some(7.));
         });

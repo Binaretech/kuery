@@ -19,15 +19,18 @@ fn identifier(tab: &Tab) -> String {
     format!("tab-{}", tab.id().as_u64())
 }
 
-/// The tab's connection, `None` for local files, if it is one the chat shares.
-/// A Visualize tab is as shared as the tab it came from.
-fn shared(view: &WorkspaceView, tab: &Tab, grants: &Grants, cx: &App) -> Option<Option<Db>> {
+/// The tab's connection, none for local files, if it is one the chat shares.
+/// A Visualize tab is only shared with every connection behind its rows.
+fn shared(view: &WorkspaceView, tab: &Tab, grants: &Grants, cx: &App) -> Option<Vec<Db>> {
     match tab {
         Tab::Query(_) | Tab::Table(_) | Tab::Diagram(_) | Tab::Activity(_) => {
-            tab.db(cx).filter(|db| grants.shares(db)).map(Some)
+            tab.db(cx).filter(|db| grants.shares(db)).map(|db| vec![db])
         }
-        Tab::File(_) | Tab::FileQuery(_) => Some(None),
-        Tab::Studio(studio) => shared(view, view.origin_of(studio, cx)?, grants, cx),
+        Tab::File(_) | Tab::FileQuery(_) => Some(Vec::new()),
+        Tab::Studio(studio) => {
+            let dbs = view.studio_dbs(studio, cx).ok()?;
+            dbs.iter().all(|db| grants.shares(db)).then_some(dbs)
+        }
         Tab::RedisKey(_)
         | Tab::RedisConsole(_)
         | Tab::Collection(_)
@@ -149,35 +152,36 @@ impl WorkspaceView {
     }
 
     /// The place of an open tab the agent may use for `need`, and its
-    /// connection.
+    /// connections: a Visualize tab can have several.
     pub(super) fn find_agent_tab(
         &self,
         tab: &str,
         grants: &Grants,
         need: (&'static str, Need),
         cx: &App,
-    ) -> Result<(usize, Option<Db>), String> {
+    ) -> Result<(usize, Vec<Db>), String> {
         let index = self
             .tabs
             .iter()
             .position(|open| identifier(open) == tab)
             .ok_or(NO_TAB)?;
         // One the chat does not share is not told from one that is not there.
-        let db = shared(self, &self.tabs[index], grants, cx).ok_or(NO_TAB)?;
-        if let Some(db) = &db {
+        let dbs = shared(self, &self.tabs[index], grants, cx).ok_or(NO_TAB)?;
+        for db in &dbs {
             grants.check(db, need)?;
         }
-        Ok((index, db))
+        Ok((index, dbs))
     }
 
     pub(super) fn list_agent_tabs(&self, grants: &Grants, cx: &App) -> serde_json::Value {
         let tabs = self.tabs.iter().enumerate().filter_map(|(index, tab)| {
-            let db = shared(self, tab, grants, cx)?;
+            let dbs = shared(self, tab, grants, cx)?;
+            let names: Vec<_> = dbs.iter().map(|db| db.name.to_string()).collect();
             Some(json!({
                 "tab": identifier(tab),
                 "title": tab.title(cx).as_str(),
                 "kind": kind(tab),
-                "connection": db.map(|db| db.name.to_string()),
+                "connection": (!names.is_empty()).then(|| names.join(", ")),
                 "active": index == self.active,
                 "opened_by_agent": self.agent_tabs.contains_key(&tab.id()),
             }))
@@ -278,7 +282,8 @@ impl WorkspaceView {
         need: (&'static str, Need),
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
-        let (index, db) = self.find_agent_tab(tab, grants, need, cx)?;
+        let (index, dbs) = self.find_agent_tab(tab, grants, need, cx)?;
+        let db = dbs.into_iter().next();
         let tab = &self.tabs[index];
         let (sql, running) = match tab {
             Tab::Query(query) => (query.read(cx).text(cx), query.read(cx).is_running()),
@@ -359,9 +364,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
-        let (index, db) = self.find_agent_tab(tab, grants, need, cx)?;
+        let (index, dbs) = self.find_agent_tab(tab, grants, need, cx)?;
         let query = self.own_query(index, cx)?;
-        let db = db.ok_or(NOT_YOURS)?;
+        let db = dbs.into_iter().next().ok_or(NOT_YOURS)?;
         self.check_session(&db, cx)?;
         let sql = query.read(cx).text(cx);
         let note = format!(

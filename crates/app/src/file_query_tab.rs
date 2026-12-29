@@ -45,6 +45,18 @@ pub struct Source {
 }
 
 impl Source {
+    /// `results` as a table called exactly `name`.
+    pub fn named(name: &str, results: ResultSet) -> Self {
+        Source {
+            columns: kuery_files::result_columns(&results),
+            origin: name.to_owned().into(),
+            sql: SqlSource::Table(SqlTable {
+                name: name.to_owned(),
+                results,
+            }),
+        }
+    }
+
     pub fn name(&self) -> &str {
         self.sql.name()
     }
@@ -119,7 +131,7 @@ pub fn name_sources(
 /// `text` as a table name SQL reads unquoted: lowercase letters, digits
 /// and `_`, starting with `fallback` when empty or a digit, with a suffix
 /// when `used` has it already.
-fn table_name(text: &str, fallback: &str, used: &mut HashSet<String>) -> String {
+pub(crate) fn table_name(text: &str, fallback: &str, used: &mut HashSet<String>) -> String {
     let mut base: String = text
         .chars()
         .map(|c| {
@@ -146,7 +158,7 @@ fn table_name(text: &str, fallback: &str, used: &mut HashSet<String>) -> String 
 }
 
 /// What completion knows of `sources`: each table and its columns.
-fn catalog_tables(sources: &[Source]) -> Vec<Table> {
+pub(crate) fn catalog_tables(sources: &[Source]) -> Vec<Table> {
     sources
         .iter()
         .map(|s| Table {
