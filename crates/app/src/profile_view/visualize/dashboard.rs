@@ -555,7 +555,10 @@ impl Studio {
             .child(
                 Input::new(&self.board_title)
                     .appearance(false)
-                    .with_size(gpui_kit::component::Size::Size(px(23.))),
+                    .with_size(gpui_kit::component::Size::Size(px(23.)))
+                    // Its own height cuts the tails off letters this large.
+                    .h(px(32.))
+                    .line_height(px(28.)),
             );
         let header = h_flex()
             .gap(px(8.))
