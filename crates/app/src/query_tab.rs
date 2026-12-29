@@ -709,6 +709,24 @@ impl QueryTab {
         rx
     }
 
+    /// Shows a read that already ran as if it ran here: `events` are all it
+    /// sent. Only for a fresh tab.
+    pub(crate) fn show_finished_read(
+        &mut self,
+        sql: String,
+        events: Vec<Event>,
+        cx: &mut Context<Self>,
+    ) {
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().start();
+            table.refresh(cx);
+        });
+        self.last_sql = sql;
+        for event in events {
+            self.on_event(event, cx);
+        }
+    }
+
     fn execute_reporting(
         &mut self,
         sql: String,

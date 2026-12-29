@@ -144,7 +144,9 @@ impl Handler {
             .filter(|tool| {
                 !disabled.contains(tool.name.as_ref())
                     && !(tool.name == "propose_edit" && disabled.contains("read_editor"))
-                    && !(tool.name == "propose_studio_view" && disabled.contains("read_studio"))
+                    && !(["open_studio", "visualize_query", "propose_studio_view"]
+                        .contains(&tool.name.as_ref())
+                        && disabled.contains("read_studio"))
             })
             .collect();
         Self {
@@ -284,6 +286,13 @@ pub enum Operation {
         sql: String,
     },
     RequestWrite {
+        connection: String,
+        sql: String,
+    },
+    /// Opens Visualize on the active tab's result or data file.
+    OpenStudio {},
+    /// Runs a query and opens Visualize on all its rows.
+    VisualizeQuery {
         connection: String,
         sql: String,
     },
@@ -437,6 +446,18 @@ pub fn tools() -> Vec<Tool> {
             true,
         ),
         tool(
+            "visualize_query",
+            "Start a chart or dashboard from a database: run one read-only SELECT on an open connection and open all its rows in a new Visualize tab. Returns what read_studio returns, ready for propose_studio_view. The user may have to approve the query. Select one row per event or a fine grouping, with the columns to chart, group and filter by, since charts aggregate and filter these rows. At most 100000 rows: aggregate in SQL beyond that.",
+            &["connection", "sql"],
+            false,
+        ),
+        tool(
+            "open_studio",
+            "Open Visualize on the completed result or data file in the active tab. Returns what read_studio returns, ready for propose_studio_view.",
+            &[],
+            false,
+        ),
+        tool(
             "read_studio",
             "Read the active Visualize tab: its fields and kinds, row count, a sample of rows, and the current chart or dashboard as a Studio view.",
             &[],
@@ -581,6 +602,13 @@ mod tests {
         assert!(!shows_studio_views(&Handler::new(
             ["read_studio".to_string()].into()
         )));
+        let no_reading = Handler::new(["read_studio".to_string()].into());
+        assert!(
+            !no_reading
+                .enabled
+                .iter()
+                .any(|tool| ["open_studio", "visualize_query"].contains(&tool.name.as_ref()))
+        );
         for name in ["attach_history", "attach_plan"] {
             let call = serde_json::json!({"name":name,"arguments":{}});
             assert!(serde_json::from_value::<Operation>(call).is_err());
