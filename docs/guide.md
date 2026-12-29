@@ -233,6 +233,7 @@ that folder, so it can live in a code repository:
 <folder>/.kuery/
 ├─ project.toml      project name and connections (no passwords)
 ├─ queries/          saved queries as .sql files, in any folder layout
+├─ dashboards/       dashboards, with the queries each one runs
 └─ diagrams/         where diagram cards were moved, per connection and schema
 ```
 
@@ -1206,7 +1207,7 @@ single chart editor.
 
 ![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
 
-All charts share the same result, joins and filters. Click a bar, point or
+The charts of a result share its rows, joins and filters. Click a bar, point or
 pivot cell to filter the entire dashboard by its group and split. Click
 the same mark again to remove that selection. **Shift-click** opens the
 underlying rows without changing filters. Click a KPI or **View rows** to
@@ -1224,6 +1225,56 @@ six orders.
 shared filters in one file. **Open view** restores the dashboard.
 **Import charts** adds charts from another compatible view or dashboard
 and keeps the current data, relationships and shared filters.
+
+#### Dashboards with several queries
+
+In a project, a dashboard can draw from up to 16 queries, on the same
+connection or on different ones. Choose **New Dashboard** in the **+** at the
+end of the tabs, in the **File** menu, or with the **+** next to **Dashboards**
+in the sidebar's Queries view. To add queries to the dashboard of a result,
+choose **Queries** over its charts.
+
+![A dashboard with three queries: monthly orders, sales by customer segment and country, and customers by segment](screenshots/dashboard-queries.png)
+
+**Add query** offers:
+
+- **New query…**: one read-only statement on a connection you pick. It is
+  kept in the dashboard.
+- **Open tabs**: the SQL and the rows of a query tab.
+- **Saved queries**: a file of `.kuery/queries`. The dashboard reads the file
+  each time it runs, so changes to the query reach it. Editing its SQL from the
+  dashboard keeps a copy there and leaves the file as it is.
+- **Combine queries…**: a join of two queries of the dashboard.
+
+To combine two queries, pick both, the field they meet on and which rows to
+keep: only those in both, or every row of one side or of both. Kuery writes the
+SQL, and you can change it: add a third query, a `WHERE` or a `GROUP BY`. It
+runs in Kuery ([Polars SQL](#sql-over-open-files)) over the results the
+others returned, so they can come from different servers. It runs again
+whenever one of them has new rows. If the two keys differ in type, `CAST` one
+of them in its query.
+
+![Combine queries joining orders and customers by customer_id, with the LEFT JOIN that Kuery wrote](screenshots/dashboard-combine.png)
+
+Each chart draws from one query. Pick it next to the chart's settings; its
+title in the dashboard says which one it is. A filter applies to every query
+that has a field of that name, and charts it does not reach say so. To limit it
+to one query, choose the query when you add the filter.
+
+A query returns up to 100,000 rows, 128 MiB and 128 columns. Over that it
+fails instead of charting part of the rows: aggregate or filter it in SQL.
+
+`secondary-s` keeps the dashboard in `.kuery/dashboards/`, in a file named
+after its title, with the SQL of its queries, the names of their connections
+and the filter values, and none of the rows. Commit it to share it with your
+team. Open it from **Dashboards** in the sidebar: it opens the connections it
+needs and runs its queries. The reload button runs them again. After a restart
+to update, an open dashboard waits for you to reload it.
+
+Dashboards with several queries only open from their project: **Open view** and
+**Paste view** refuse them, so a file someone sends you never runs SQL on your
+connections. Results of data files, and results joined under **Relationships**,
+cannot be kept in the project; save those as a view.
 
 #### Save and reopen a view
 
@@ -1522,12 +1573,13 @@ user that can only read.
 - **Advanced: individual tools** turns off single tools for every connection.
   These choices stay in this window. Disabled tools are hidden from the agent
   and Kuery rejects direct calls to them, whatever the level.
-- `read_editor` and `read_results` also cover File SQL, which has no level.
+- `read_editor`, `read_results` and `read_tab` also cover File SQL, which has no level.
   Turn them off to keep local file queries and results out of automatic reads.
   **Attach SQL** still lets you share a fragment manually in either chat mode.
-- Turning off `read_editor` also disables `propose_edit`, and turning off
-  `read_studio` also disables `visualize_query`, `open_studio` and
-  `propose_studio_view`.
+- Turning off `read_editor` also disables `propose_edit` and `read_tab`, turning
+  off `read_results` also disables `read_tab`, turning off `query_sql` also
+  disables `run_tab`, and turning off `read_studio` also disables
+  `visualize_query`, `open_studio` and `propose_studio_view`.
 
 ### AI SQL completions
 
@@ -1636,6 +1688,13 @@ count, a sample of up to 100 rows and the current chart or dashboard in the
 saved-view format. Type `@studio` to attach the same snapshot to a message
 yourself.
 
+For a dashboard with several queries, ask for them: “Build a dashboard with the
+orders of the shop connection and the customers of the CRM, and join them by
+customer.” The agent adds each query with `add_dashboard_query`, under the same
+levels and approval as `visualize_query`, and joins their results with
+`cross_dashboard_queries`, which runs in Kuery and reaches nothing but the rows
+already in the dashboard. Use `secondary-s` to keep the dashboard in the project.
+
 The agent answers with `propose_studio_view`. Kuery checks the view against
 the tab's fields before asking you, then lists each chart's measures, group
 and split, and each filter. Choose **Show View** to replace the current chart
@@ -1645,11 +1704,32 @@ filters, formulas and table calculations, in the format of a `.kuery.json`
 view.
 
 The agent can read a Visualize tab while the tab it came from is open and,
-for a SQL result, while its connection is shared with the chat. A Visualize
+for a SQL result, while its connection is shared with the chat. A dashboard
+with several queries needs every connection behind it shared, and its queries
+run since it was opened. A Visualize
 tab that joins results from other tabs stays private, because those rows can
 come from any connection; joins with data files are allowed. Proposals use
 the current fields and cannot add relationships. If the data changes before
 you answer, Kuery rejects the view and the agent has to read the tab again.
+
+### Tabs the agent works in
+
+The agent can open queries, tables and diagrams in tabs, and go on working in
+the query tabs it opened: change their SQL, run them so that you see every row
+in the grid, and close them. Try “Open a query with the orders of last month in
+a tab, run it and then narrow it to the ones not yet shipped.”
+
+While the agent answers, a spark marks the tab it last worked in, and the chat
+says **Working in** with the tab's title. Click that line to go to the tab. The
+agent can work in a tab while you look at another. When it brings a tab to the
+front while you are typing in the chat, the keyboard stays in the chat.
+
+Your tabs stay yours. The agent can list, show and read the tabs of shared
+connections and local files, but it only changes, runs or closes query tabs it
+opened. A tab becomes yours as soon as you edit its SQL, save it or switch it
+to a write mode; from then on the agent can only suggest edits for you to
+review. Running a tab follows the same checks and
+[level](#tool-permissions) as `query_sql` and never writes.
 
 ### Kuery tools (MCP)
 
@@ -1658,7 +1738,9 @@ the [agent session](https://agentclientprotocol.com/protocol/v1/session-setup).
 The agent must support MCP servers supplied by its client. Kuery starts a
 local relay with a temporary token. There is no server to install or port
 to configure. **MCP pending** changes to **MCP** when the agent connects
-to the server. The chat lists the tools requested for each message.
+to the server. The chat lists what the agent does for each message in plain
+words, such as “Read orders and customers from shop”. Click a line to see the
+tool it used, the exact SQL, the rest of its input and the answer it got.
 **Disconnect** ends access. Hiding the panel keeps the
 conversation running.
 
@@ -1688,8 +1770,15 @@ describe the orders table and open a query to count orders by month.”
 | `visualize_query` | Run a single SELECT or WITH query under the same checks and approval as `query_sql`, and open all its rows in a query tab and in Visualize. Requires `read_studio`. |
 | `open_studio` | Open Visualize on the completed result or data file in the active tab. Requires `read_studio`. |
 | `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
+| `add_dashboard_query` | Run a query as `visualize_query` does and add its rows to the dashboard in the active Visualize tab, or to a new one. Requires `read_studio`. |
+| `cross_dashboard_queries` | Add a query that joins or combines the results of the active dashboard's other queries. It runs in Kuery, not in a database. Requires `read_studio`. |
 | `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
+| `open_table` | Show you a table's rows in a tab, after your approval at **Ask before each read**. The agent receives none of them. |
+| `list_tabs`, `show_tab` | List the open tabs of shared connections and local files, or bring one to the front. |
+| `read_tab` | The whole SQL of an SQL or File SQL tab, up to 32 KiB, and a sample of its last result. Requires `read_editor` and `read_results`. |
+| `write_tab`, `close_tab` | Replace the SQL of a query tab the agent opened, without running it, or close a tab it opened. Refused once you changed the tab. The agent never closes Visualize tabs. |
+| `run_tab` | Run the SQL of a query tab the agent opened as `query_sql` does, and show all its rows there, up to 100,000 or 128 MiB. Requires `query_sql`. |
 | `query_sql` | Run a single SELECT or WITH query through Kuery’s read-only checks, after your approval at **Ask before each read**. The sidebar history records the query. |
 | `explain_query` | Estimate a single read-only query plan on PostgreSQL or SQL Server without running the query. |
 | `explain_analyze` | Ask to execute one read-only query and return its measured plan. Review the SQL and choose **Run and Measure** or **Cancel**. |

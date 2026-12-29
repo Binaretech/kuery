@@ -7,10 +7,12 @@ mod mentions;
 mod providers;
 mod review;
 mod status;
+mod wording;
 use activity::Activity;
 pub(crate) use review::Target;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use wording::Wording;
 
 use agent_client_protocol::schema::v1::{SessionInfo, StopReason};
 use futures::channel::oneshot;
@@ -21,8 +23,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px, relative,
 };
 
@@ -30,7 +32,7 @@ use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
 use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{AgentQueries, State};
-use crate::chrome;
+use crate::chrome::{self, Pressable as _};
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
@@ -116,6 +118,7 @@ struct Turn {
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
+    calls: u64,
     plan: Option<agent_client_protocol::schema::v1::Plan>,
     note: Option<&'static str>,
 }
@@ -337,6 +340,15 @@ impl AgentPanel {
         if self.settings.is_none() {
             self.draft.update(cx, |input, cx| input.focus(window, cx));
         }
+    }
+
+    /// Whether the message box has the keyboard.
+    pub(crate) fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.draft.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn is_working(&self) -> bool {
+        matches!(self.pending, Some(Pending::Waiting { .. }))
     }
 
     fn busy(&self) -> bool {
@@ -635,13 +647,17 @@ impl AgentPanel {
                     if reply.is_canceled() {
                         continue;
                     }
-                    let index = tool.and_then(|name| {
+                    let call = tool.and_then(|name| {
                         panel
                             .update(cx, |panel, cx| {
+                                let workspace = panel.workspace.upgrade()?;
+                                let tab = operation
+                                    .tab()
+                                    .and_then(|tab| workspace.read(cx).agent_tab_title(tab, cx));
                                 let turn = panel.turns.last_mut()?;
-                                turn.tools.push(Activity::mcp(name, &operation));
+                                let call = turn.start_call(name, &operation, tab.as_deref());
                                 cx.notify();
-                                Some(turn.tools.len() - 1)
+                                Some(call)
                             })
                             .ok()
                             .flatten()
@@ -651,10 +667,10 @@ impl AgentPanel {
                     }) else {
                         break;
                     };
-                    if let Some(index) = index {
+                    if let Some(call) = call {
                         let _ = panel.update(cx, |panel, cx| {
                             let turn = panel.turns.last_mut();
-                            if let Some(call) = turn.and_then(|turn| turn.tools.get_mut(index)) {
+                            if let Some(call) = turn.and_then(|turn| turn.call_mut(call)) {
                                 call.query = query;
                                 cx.notify();
                             }
@@ -665,12 +681,10 @@ impl AgentPanel {
                     if let futures::future::Either::Left((answer, _)) =
                         futures::future::select(job, reply.cancellation()).await
                     {
-                        if let Some(index) = index {
+                        if let Some(call) = call {
                             let _ = panel.update(cx, |panel, cx| {
-                                if let Some(call) = panel
-                                    .turns
-                                    .last_mut()
-                                    .and_then(|turn| turn.tools.get_mut(index))
+                                if let Some(call) =
+                                    panel.turns.last_mut().and_then(|turn| turn.call_mut(call))
                                 {
                                     let query =
                                         call.query.and_then(|id| panel.queries.read(cx).get(id));
@@ -823,14 +837,28 @@ impl AgentPanel {
                     )
             }))
             .when_some(self.pending.as_ref(), |column, pending| {
-                column.child(
-                    div()
-                        .text_color(color(theme::TEXT_SECONDARY))
-                        .child(match pending {
-                            Pending::Waiting { .. } => "Responding…",
-                            Pending::Stopping => "Stopping…",
-                        }),
-                )
+                let status = div().text_color(color(theme::TEXT_SECONDARY));
+                let tab = self
+                    .workspace
+                    .upgrade()
+                    .and_then(|workspace| workspace.read(cx).agent_works_in(cx));
+                column.child(match (pending, tab) {
+                    (Pending::Stopping, _) => status.child("Stopping…").into_any_element(),
+                    (_, None) => status.child("Responding…").into_any_element(),
+                    (_, Some(title)) => status
+                        .id("agent-tab")
+                        .pressable(title.clone())
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(|line| line.text_color(color(theme::TEXT)))
+                        .child(format!("Working in “{title}”…"))
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            let _ = panel.workspace.update(cx, |workspace, cx| {
+                                workspace.show_agent_tab(window, cx);
+                            });
+                        }))
+                        .into_any_element(),
+                })
             })
             .children(
                 self.error
@@ -1103,6 +1131,7 @@ impl AgentPanel {
                 .unwrap_or_else(|| format!("Session {}", i + 1));
             v_flex()
                 .id(("resume-session", i))
+                .pressable(title.clone())
                 .gap_1()
                 .p_2()
                 .flex_shrink_0()
@@ -1339,7 +1368,10 @@ pub(crate) fn check_draft(
     assert_eq!(answer["sql"], "select 2;\n");
     cx.update_window(window, |_, window, cx| {
         panel.update(cx, |panel, cx| {
-            assert_eq!(panel.turns[0].tools[0].title, "Kuery · read_editor");
+            assert_eq!(
+                panel.turns[0].tools[0].label(),
+                "Read the SQL in your editor"
+            );
             assert_eq!(panel.turns[0].tools[0].status, "Done");
             assert!(panel.draft.read(cx).value().is_empty());
             panel.receive(Event::Text("One ".into()), window, cx);

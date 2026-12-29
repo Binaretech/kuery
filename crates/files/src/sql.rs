@@ -166,3 +166,79 @@ fn validate(sql: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuery_core::result_set::{BatchBuilder, ColumnKind};
+
+    fn table(name: &str, fields: [&str; 2], rows: &[[Option<&str>; 2]]) -> SqlSource {
+        let mut results = ResultSet::new(fields.map(String::from).to_vec());
+        results.set_kinds(vec![ColumnKind::Integer, ColumnKind::Text]);
+        let mut batch = BatchBuilder::new(2, rows.len());
+        for row in rows {
+            batch.push_row(|i| row[i]);
+        }
+        results.push(batch.finish());
+        SqlSource::Table(SqlTable {
+            name: name.into(),
+            results,
+        })
+    }
+
+    /// The statement a dashboard writes to cross two of its queries.
+    #[test]
+    fn every_join_keeps_both_sides_under_the_names_given() {
+        let sources = [
+            table(
+                "orders",
+                ["customer_id", "Order state"],
+                &[
+                    [Some("1"), Some("paid")],
+                    [Some("1"), Some("open")],
+                    [Some("9"), Some("paid")],
+                ],
+            ),
+            table(
+                "customers",
+                ["customer_id", "name"],
+                &[[Some("1"), Some("Ana")], [Some("2"), Some("Ben")]],
+            ),
+        ];
+        for (join, rows) in [("INNER", 2), ("LEFT", 3), ("RIGHT", 3), ("FULL", 4)] {
+            let sql = format!(
+                "SELECT\n  \"orders\".\"customer_id\",\n  \"orders\".\"Order state\",\n  \
+                 \"customers\".\"customer_id\" AS \"customers_customer_id\",\n  \
+                 \"customers\".\"name\"\nFROM \"orders\"\n{join} JOIN \"customers\"\n  \
+                 ON \"orders\".\"customer_id\" = \"customers\".\"customer_id\""
+            );
+            let result = query_sources(&sources, &sql, PreviewRequest::default())
+                .unwrap_or_else(|error| panic!("{join}: {error}"))
+                .results;
+            assert_eq!(
+                result.columns(),
+                [
+                    "customer_id",
+                    "Order state",
+                    "customers_customer_id",
+                    "name"
+                ],
+                "{join}"
+            );
+            assert_eq!(result.rows(), rows, "{join}");
+            let unmatched = (0..rows)
+                .filter(|row| result.cell(*row, 1).flatten() == Some("paid"))
+                .filter(|row| result.cell(*row, 3).flatten().is_none())
+                .count();
+            let kept = usize::from(matches!(join, "LEFT" | "FULL"));
+            assert_eq!(unmatched, kept, "{join}");
+            let lonely = (0..rows)
+                .filter(|row| result.cell(*row, 3).flatten() == Some("Ben"))
+                .all(|row| {
+                    result.cell(row, 0).flatten().is_none()
+                        && result.cell(row, 2).flatten() == Some("2")
+                });
+            assert!(lonely, "{join}");
+        }
+    }
+}

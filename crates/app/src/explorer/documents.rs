@@ -47,7 +47,7 @@ pub(super) fn node_key(index: usize, path: &[String]) -> String {
 }
 
 /// `path` with `name` added.
-fn child(path: &[String], name: &str) -> Vec<String> {
+pub(super) fn child(path: &[String], name: &str) -> Vec<String> {
     let mut path = path.to_vec();
     path.push(name.to_string());
     path
@@ -238,7 +238,12 @@ impl Explorer {
         }
     }
 
-    fn toggle_document_node(&mut self, index: usize, path: Vec<String>, cx: &mut Context<Self>) {
+    pub(super) fn toggle_document_node(
+        &mut self,
+        index: usize,
+        path: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let key = node_key(index, &path);
         if self.expanded.remove(&key) {
             cx.notify();
@@ -255,7 +260,7 @@ impl Explorer {
         cx.notify();
     }
 
-    fn open_collection(
+    pub(super) fn open_collection(
         &mut self,
         index: usize,
         path: Vec<String>,
@@ -289,7 +294,7 @@ impl Explorer {
         cx.emit(ExplorerEvent::OpenDocumentConsole { db, path });
     }
 
-    fn show_more(&mut self, index: usize, parent: Vec<String>, cx: &mut Context<Self>) {
+    pub(super) fn show_more(&mut self, index: usize, parent: Vec<String>, cx: &mut Context<Self>) {
         let place = (self.connections[index].spec.id.clone(), parent);
         if let Some(Children::Loaded { shown, .. }) = self.documents.get_mut(&place) {
             *shown += PAGE;
@@ -299,7 +304,12 @@ impl Explorer {
     }
 
     /// The node `item` of what was read under `parent`.
-    fn document_node(&self, index: usize, parent: &[String], item: usize) -> Option<&Container> {
+    pub(super) fn document_node(
+        &self,
+        index: usize,
+        parent: &[String],
+        item: usize,
+    ) -> Option<&Container> {
         let id = self.connections.get(index)?.spec.id.clone();
         match self.documents.get(&(id, parent.to_vec()))? {
             Children::Loaded { items, .. } => items.get(item),

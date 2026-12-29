@@ -26,9 +26,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PromptLevel, Render,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, PromptLevel, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 use kuery_core::catalog::{
     CatalogOverview, EnumInfo, FunctionInfo, TableInfo, TableRef, TriggerRef,
@@ -41,11 +42,13 @@ use kuery_core::sql::{Dialect, POSTGRES};
 use crate::activity_tab::ActivitySource;
 use crate::app;
 use crate::assets::AppIcon;
+use crate::chrome::{Pane as _, Pressable as _};
 use crate::connection::{ConnMeta, Db, DocDb, RedisDb};
 use crate::context_menus::{copy, item, item_icon, reveal};
 use crate::drivers::{self, Connection};
 use crate::history::{self, HistoryEntry};
-use crate::project::{ConnectionSpec, ProjectModel, QueryEntry};
+use crate::profile_view::board_title;
+use crate::project::{ConnectionSpec, Project, ProjectModel, QueryEntry};
 use crate::query_tab::describe_error;
 use crate::secrets;
 use crate::table_tab::TableView;
@@ -70,6 +73,9 @@ pub enum ExplorerEvent {
     },
     /// A file from the project's saved queries.
     OpenSavedQuery(PathBuf),
+    /// A dashboard of the project, by its file.
+    OpenDashboard(PathBuf),
+    NewDashboard,
     /// An empty query tab on this connection.
     NewQuery(Db),
     NewConnection,
@@ -196,6 +202,8 @@ pub struct Explorer {
     model: Entity<ProjectModel>,
     connections: Vec<ConnectionNode>,
     queries: Vec<QueryEntry>,
+    /// The project's dashboards: their titles and files.
+    dashboards: Vec<(SharedString, PathBuf)>,
     /// Collapsed query folders, by relative path.
     collapsed_folders: HashSet<PathBuf>,
     selected_query: Option<PathBuf>,
@@ -222,6 +230,9 @@ pub struct Explorer {
     rows_query: String,
     rows_stale: bool,
     scroll: UniformListScrollHandle,
+    /// The row the arrow keys are on, the tree's one stop for Tab.
+    cursor: usize,
+    row_focus: FocusHandle,
     /// The sidebar itself, focused by a click anywhere in it, so its own
     /// shortcuts (Find in Sidebar) apply there and nowhere else.
     focus_handle: FocusHandle,
@@ -275,6 +286,7 @@ impl Explorer {
                 })
                 .collect(),
             queries: project.queries(),
+            dashboards: dashboards(&project),
             collapsed_folders: HashSet::new(),
             selected_query: None,
             expanded: HashSet::new(),
@@ -291,6 +303,8 @@ impl Explorer {
             rows_query: String::new(),
             rows_stale: true,
             scroll: UniformListScrollHandle::new(),
+            cursor: 0,
+            row_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus_handle: cx.focus_handle(),
         };
         // No connection opens by itself: the project file says where it goes
@@ -628,7 +642,9 @@ impl Explorer {
     }
 
     pub fn refresh_queries(&mut self, cx: &mut Context<Self>) {
-        self.queries = self.model.read(cx).project.queries();
+        let project = &self.model.read(cx).project;
+        self.queries = project.queries();
+        self.dashboards = dashboards(project);
         cx.notify();
     }
 
@@ -641,6 +657,26 @@ impl Explorer {
     pub fn db_by_name(&self, name: &str) -> Option<Db> {
         let index = self.connections.iter().position(|n| n.spec.name == name)?;
         self.db(index)
+    }
+
+    /// How opening the named SQL connection ended; `None` while it opens or
+    /// before it was asked to.
+    pub fn opened(&self, name: &str) -> Option<Result<Db, String>> {
+        let Some(node) = self.connections.iter().find(|n| n.spec.name == name) else {
+            return Some(Err(format!(
+                "This project has no connection named “{name}”."
+            )));
+        };
+        match &node.state {
+            ConnectionState::Idle | ConnectionState::Connecting => None,
+            ConnectionState::Ready { db, .. } => Some(Ok(db.clone())),
+            ConnectionState::RedisReady { .. } | ConnectionState::DocumentReady { .. } => {
+                Some(Err(format!("“{name}” is not a SQL connection.")))
+            }
+            ConnectionState::Failed(error) => {
+                Some(Err(format!("Could not connect to “{name}”. {error}")))
+            }
+        }
     }
 
     /// The connections open or opening, by name.
@@ -1017,7 +1053,10 @@ impl Explorer {
     /// The element of one row, in a slot of the same height as every other
     /// row, which the list needs. A row that no longer matches the catalog
     /// (it changed since the rows were built) is left empty.
-    fn render_row(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, position: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let at_cursor = position == self.cursor;
+        let ringed =
+            at_cursor && self.row_focus.is_focused(window) && window.last_input_was_keyboard();
         let row = self
             .rows
             .get(position)
@@ -1025,8 +1064,161 @@ impl Explorer {
         div()
             .h(px(ROW_HEIGHT + ROW_GAP))
             .pb(px(ROW_GAP))
+            .relative()
             .children(row)
+            // The arrow keys go on from the row clicked last.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.cursor = position;
+                    window.focus(&this.row_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .when(at_cursor, |slot| {
+                slot.track_focus(&self.row_focus)
+                    .on_key_down(cx.listener(Self::row_key))
+            })
+            .when(ringed, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bottom(px(ROW_GAP))
+                        .rounded(px(6.))
+                        .border_2()
+                        .border_color(color(theme::ACCENT)),
+                )
+            })
             .into_any_element()
+    }
+
+    /// Arrows move along the tree, open and close nodes; Enter and Space do
+    /// what a click on the row does.
+    fn row_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let expanded = self.rows.get(self.cursor).and_then(rows::Row::expanded);
+        match event.keystroke.key.as_str() {
+            "up" => self.move_cursor((0..self.cursor).rev(), cx),
+            "down" => self.move_cursor(self.cursor + 1..self.rows.len(), cx),
+            "home" => self.move_cursor(0..self.rows.len(), cx),
+            "end" => self.move_cursor((0..self.rows.len()).rev(), cx),
+            "right" if expanded == Some(false) => self.toggle_row(cx),
+            "left" if expanded == Some(true) => self.toggle_row(cx),
+            "enter" | "space" => self.press_row(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Puts the cursor on the first of `places` that is not just a note.
+    fn move_cursor(&mut self, mut places: impl Iterator<Item = usize>, cx: &mut Context<Self>) {
+        let next = places.find(|at| !matches!(self.rows[*at], rows::Row::Note { .. }));
+        if let Some(next) = next {
+            self.cursor = next;
+            self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn toggle_row(&mut self, cx: &mut Context<Self>) {
+        match self.rows.get(self.cursor).cloned() {
+            // Pressing a collection opens it instead of its indexes.
+            Some(rows::Row::DocumentNode {
+                index, path, item, ..
+            }) => {
+                if let Some(node) = self.document_node(index, &path, item) {
+                    let path = documents::child(&path, &node.name);
+                    self.toggle_document_node(index, path, cx);
+                }
+            }
+            _ => self.press_row(cx),
+        }
+    }
+
+    fn press_row(&mut self, cx: &mut Context<Self>) {
+        use rows::Row;
+        let Some(row) = self.rows.get(self.cursor).cloned() else {
+            return;
+        };
+        match row {
+            Row::Note { .. } | Row::Error { .. } | Row::DocumentIndex { .. } => {}
+            Row::Connection { index, .. } => self.toggle_connection(index, cx),
+            Row::EditConnection { index } => {
+                if let Some(node) = self.connections.get(index) {
+                    cx.emit(ExplorerEvent::EditConnection(node.spec.id.clone()));
+                }
+            }
+            Row::Schema { index, schema, .. } => {
+                let name = self.catalog(index).and_then(|c| c.schemas.get(schema));
+                if let Some(key) = name.map(|name| format!("{index}/{name}")) {
+                    self.toggle(key, cx);
+                }
+            }
+            Row::Group {
+                index,
+                schema,
+                group,
+                ..
+            } => {
+                let name = self.catalog(index).and_then(|c| c.schemas.get(schema));
+                if let Some(key) = name.map(|name| format!("{index}/{name}/{}", group.key())) {
+                    self.toggle(key, cx);
+                }
+            }
+            Row::Table { index, table } => {
+                let info = self.catalog(index).and_then(|c| c.tables.get(table));
+                if let Some(info) = info.cloned() {
+                    self.open_table(index, info, TableView::Data, cx);
+                }
+            }
+            Row::Function { index, function } => {
+                let function = self.catalog(index).and_then(|c| c.functions.get(function));
+                if let Some(function) = function.cloned() {
+                    self.open_function(index, function, cx);
+                }
+            }
+            Row::Trigger { index, trigger } => {
+                let trigger = self.catalog(index).and_then(|c| c.triggers.get(trigger));
+                if let Some(trigger) = trigger.cloned() {
+                    self.open_trigger(index, trigger, cx);
+                }
+            }
+            Row::Enum { index, item } => {
+                let info = self.catalog(index).and_then(|c| c.enums.get(item));
+                if let Some(info) = info.cloned() {
+                    self.open_enum(index, info, cx);
+                }
+            }
+            Row::RedisDatabase {
+                index, database, ..
+            } => self.toggle_database(index, database, cx),
+            Row::RedisFolder { key, .. } => self.toggle(key, cx),
+            Row::RedisKey {
+                index,
+                database,
+                key,
+                ..
+            } => self.open_key(index, database, key, cx),
+            Row::RedisMore {
+                index, database, ..
+            } => self.load_keys(index, database, true, cx),
+            Row::DocumentNode {
+                index, path, item, ..
+            } => {
+                let Some(node) = self.document_node(index, &path, item).cloned() else {
+                    return;
+                };
+                let path = documents::child(&path, &node.name);
+                match node.leaf {
+                    true => self.open_collection(index, path, node.kind, cx),
+                    false => self.toggle_document_node(index, path, cx),
+                }
+            }
+            Row::DocumentMore { index, parent, .. } => self.show_more(index, parent, cx),
+        }
     }
 
     fn row_element(
@@ -1689,6 +1881,7 @@ impl Explorer {
                             .text_color(color(theme::ACCENT)),
                     )
                     .child(div().flex_1().truncate().child(entry.name()))
+                    .pressable(entry.name())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_folders.remove(&relative) {
                             this.collapsed_folders.insert(relative.clone());
@@ -1715,6 +1908,7 @@ impl Explorer {
                     )
                     .child(icon(AppIcon::Code, 0xc49bff, selected))
                     .child(div().flex_1().truncate().child(entry.name()))
+                    .pressable(entry.name())
                     .on_click({
                         let (path, relative) = (path.clone(), relative.clone());
                         cx.listener(move |this, _, _, cx| {
@@ -1748,6 +1942,61 @@ impl Explorer {
                     .into_any_element(),
                 );
             }
+        }
+        rows
+    }
+
+    fn render_dashboards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let header = section_header("DASHBOARDS").pl(px(8.)).child(header_button(
+            "new-dashboard",
+            IconName::Plus,
+            "New Dashboard",
+            cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewDashboard)),
+        ));
+        let mut rows = vec![header.into_any_element()];
+        if self.dashboards.is_empty() {
+            rows.push(note_row(
+                0,
+                "No dashboards yet. One draws from several queries, and is kept in \
+                 .kuery/dashboards.",
+                theme::TEXT_TERTIARY,
+            ));
+        }
+        for (position, (title, path)) in self.dashboards.iter().enumerate() {
+            let row = tree_row(
+                SharedString::from(format!("dashboard-{position}")),
+                0,
+                None,
+                false,
+            )
+            .child(icon(AppIcon::Chart, theme::ACCENT, false))
+            .child(div().flex_1().truncate().child(title.clone()))
+            .pressable(title.clone())
+            .on_click({
+                let path = path.clone();
+                cx.listener(move |_, _, _, cx| {
+                    cx.emit(ExplorerEvent::OpenDashboard(path.clone()));
+                })
+            })
+            .context_menu({
+                let this = cx.entity().downgrade();
+                let path = path.clone();
+                move |menu, _, _| {
+                    let (open, delete) = (path.clone(), path.clone());
+                    menu.item(item("Open", &this, move |_, _, cx| {
+                        cx.emit(ExplorerEvent::OpenDashboard(open.clone()));
+                    }))
+                    .item(reveal(path.clone()))
+                    .item(copy("Copy Path", path.display().to_string()))
+                    .separator()
+                    .item(item(
+                        "Delete…",
+                        &this,
+                        move |this, window, cx| this.delete_saved_query(delete.clone(), window, cx),
+                    ))
+                }
+            });
+            rows.push(row.into_any_element());
         }
         rows
     }
@@ -1818,6 +2067,7 @@ impl Explorer {
                 let opened = entry.clone();
                 v_flex()
                     .id(("history", position))
+                    .pressable(first_line.clone())
                     .px_2()
                     .py(px(6.))
                     .gap(px(2.))
@@ -1896,6 +2146,13 @@ fn select_sql(dialect: &Dialect, table: &TableRef) -> String {
     dialect.first_rows(&dialect.quote_qualified(&table.schema, &table.name), 100)
 }
 
+fn dashboards(project: &Project) -> Vec<(SharedString, PathBuf)> {
+    let files = project.dashboards().into_iter();
+    files
+        .map(|path| (board_title(&path).into(), path))
+        .collect()
+}
+
 /// The sidebar's title row: what it shows, then its actions.
 fn section_header(title: &'static str) -> gpui_kit::Div {
     h_flex()
@@ -1919,6 +2176,7 @@ fn header_button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .pressable(tooltip)
         .size(px(26.))
         .flex()
         .items_center()
@@ -2071,9 +2329,13 @@ impl Render for Explorer {
                 uniform_list(
                     "explorer-tree",
                     self.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                        // Tab needs the cursor on screen, unless it is in use.
+                        if !range.contains(&this.cursor) && !this.row_focus.is_focused(window) {
+                            this.cursor = range.start;
+                        }
                         range
-                            .map(|position| this.render_row(position, cx))
+                            .map(|position| this.render_row(position, window, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -2083,7 +2345,11 @@ impl Render for Explorer {
                 .pb_3()
                 .into_any_element()
             }
-            Mode::Queries => self.render_list(self.render_queries(cx)),
+            Mode::Queries => {
+                let mut rows = self.render_queries(cx);
+                rows.extend(self.render_dashboards(cx));
+                self.render_list(rows)
+            }
             Mode::History => self.render_list(self.render_history(cx)),
         };
         let open = self
@@ -2143,7 +2409,7 @@ impl Render for Explorer {
         // is also the handle that resizes it.
         v_flex()
             .key_context("Explorer")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .size_full()
             .bg(color(theme::SIDEBAR))
             .child(header)
@@ -2588,5 +2854,39 @@ mod tests {
             "could not connect: ssh: Permission denied (publickey)"
         );
         assert_eq!(one_line("refused"), "refused");
+    }
+
+    #[gpui::test]
+    async fn the_arrow_keys_walk_the_tree(cx: &mut TestAppContext) {
+        let (_, explorer) = open(cx, vec![spec("a", "sqlite", 0), spec("b", "sqlite", 0)]);
+        let window = cx.windows()[0];
+        explorer.update(cx, |this, _| {
+            for node in &mut this.connections {
+                node.state = ConnectionState::Connecting;
+            }
+        });
+        cx.run_until_parked();
+        // From the filter, the tree is the next stop.
+        window
+            .update(cx, |_, window, cx| {
+                explorer.update(cx, |this, cx| {
+                    this.search
+                        .update(cx, |search, cx| search.focus(window, cx))
+                })
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window, "tab");
+        // Below the second connection there is nothing left to reach.
+        cx.simulate_keystrokes(window, "down down");
+        explorer.read_with(cx, |this, _| assert_eq!(this.cursor, 1));
+        cx.simulate_keystrokes(window, "up right");
+        explorer.read_with(cx, |this, _| {
+            assert_eq!(this.cursor, 0);
+            assert!(this.expanded.contains("0"));
+        });
+        cx.simulate_keystrokes(window, "left");
+        explorer.read_with(cx, |this, _| assert!(!this.expanded.contains("0")));
+        cx.simulate_keystrokes(window, "enter");
+        explorer.read_with(cx, |this, _| assert!(this.expanded.contains("0")));
     }
 }

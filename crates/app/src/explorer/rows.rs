@@ -118,6 +118,20 @@ pub(super) enum Row {
     },
 }
 
+impl Row {
+    /// Whether a node that opens in place is open.
+    pub fn expanded(&self) -> Option<bool> {
+        match self {
+            Row::Connection { expanded, .. }
+            | Row::Schema { expanded, .. }
+            | Row::RedisDatabase { expanded, .. }
+            | Row::DocumentNode { expanded, .. } => Some(*expanded),
+            Row::Group { open, .. } | Row::RedisFolder { open, .. } => Some(*open),
+            _ => None,
+        }
+    }
+}
+
 /// What the rows need to know about one connection.
 pub(super) enum NodeView<'a> {
     Idle,

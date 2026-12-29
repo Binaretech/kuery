@@ -149,7 +149,13 @@ impl Explorer {
     }
 
     /// Reads the first page of keys (or the next one, with `more`).
-    fn load_keys(&mut self, index: usize, database: i64, more: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_keys(
+        &mut self,
+        index: usize,
+        database: i64,
+        more: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(db) = self.redis_db(index) else {
             return;
         };
@@ -214,7 +220,13 @@ impl Explorer {
         }
     }
 
-    fn open_key(&mut self, index: usize, database: i64, key: String, cx: &mut Context<Self>) {
+    pub(super) fn open_key(
+        &mut self,
+        index: usize,
+        database: i64,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(db) = self.redis_db(index) else {
             return;
         };

@@ -33,7 +33,7 @@ use kuery_core::diagram::{self, CARD_WIDTH, Diagram, HEADER, Layout, ROW, Wire, 
 use serde::{Deserialize, Serialize};
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::connection::Db;
 use crate::context_menus::item;
 use crate::project;
@@ -543,7 +543,7 @@ impl DiagramTab {
                                 })
                             })
                             .when(enabled, |s| {
-                                s.on_click(
+                                s.pressable(label).on_click(
                                     cx.listener(move |this, _, _, cx| this.set_focus(choice, cx)),
                                 )
                             })
@@ -571,6 +571,7 @@ impl DiagramTab {
             .child(
                 div()
                     .id("diagram-zoom")
+                    .pressable("Back to 100%")
                     .w(px(44.))
                     .text_center()
                     .text_size(px(12.))
@@ -1074,7 +1075,7 @@ impl Render for DiagramTab {
         v_flex()
             .size_full()
             .bg(color(theme::GROUND))
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .child(self.render_toolbar(cx))
             .children(body)
     }

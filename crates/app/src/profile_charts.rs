@@ -21,6 +21,7 @@ use kuery_core::stats::{
 };
 
 use crate::assets::AppIcon;
+use crate::chrome::Pressable as _;
 use crate::theme::{self, color};
 use crate::ui::thousands;
 
@@ -658,6 +659,7 @@ fn value_bars(
                 .overflow_hidden()
                 .when_some(picks, |row, picks| {
                     row.cursor_pointer()
+                        .pressable(format!("Rows with {text}"))
                         .hover(|s| s.bg(color(theme::ACTIVE)))
                         .tooltip(|window, cx| {
                             Tooltip::new("Click to see the rows").build(window, cx)

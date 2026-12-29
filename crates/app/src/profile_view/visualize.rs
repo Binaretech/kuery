@@ -1,21 +1,26 @@
 //! Visualize: one tab for a result's columns, charts and dashboard.
 //!
-//! Columns is the column profile ([`ProfilePanel`]); Chart drags fields from
-//! the result into a chart; Dashboard lays several charts over one set of
-//! filters. A pivot cell and its mark always refer to the same rows, even
-//! with duplicate result column names.
+//! A pivot cell and its mark always refer to the same rows, even with
+//! duplicate result column names.
 mod dashboard;
 mod export;
 mod filters;
 mod measures;
+mod queries;
+mod query_editor;
 mod relationships;
+pub(crate) use queries::{OpenQuery, ProjectQueries};
 pub(crate) use relationships::{SourceRequest, StudioInput};
 mod views;
+pub(crate) use views::{Board, DataSource, board_title};
 
 use super::*;
+use crate::chrome::Pane as _;
+use crate::query_tab::{RunQuery, SaveQuery};
 use crate::results::ResultsDelegate;
 use crate::results_pane::ResultsPane;
 use dashboard::{Chart, Dashboard, Plot};
+use filters::Filter;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::TableState;
@@ -85,8 +90,21 @@ impl Sort {
 /// result available here without keeping the SQL editor or connection alive.
 pub(crate) struct Studio {
     title: SharedString,
-    /// Where the results come from; its view is the Columns page.
-    source: Entity<ProfilePanel>,
+    /// The queries the charts draw from. One opened on a tab's result starts
+    /// with that one.
+    queries: Vec<queries::Query>,
+    /// The query in the Columns and Chart pages.
+    current: u64,
+    next_query: u64,
+    /// What `set` gives while there is no query.
+    empty: ResultSet,
+    /// The project this is in, which has the saved queries and connections.
+    project: Option<ProjectQueries>,
+    /// Set for a dashboard of the project: it stays one with no charts.
+    board: Option<views::BoardFile>,
+    query_editor: Option<query_editor::Draft>,
+    /// The list of queries is in view, next to the dashboard.
+    queries_open: bool,
     /// The Columns page is in view, over the chart or the dashboard.
     columns_page: bool,
     /// The name the dashboard and its exports carry.
@@ -97,9 +115,6 @@ pub(crate) struct Studio {
     model: relationships::Model,
     dashboard: Dashboard,
     focus: FocusHandle,
-    set: ResultSet,
-    scope: Option<String>,
-    generation: u64,
     analysis_version: u64,
     task: Option<Task<()>>,
     spec: Option<Spec>,
@@ -107,14 +122,16 @@ pub(crate) struct Studio {
     formula: Option<measures::Editor>,
     view_path: Option<std::path::PathBuf>,
     view_notice: Option<String>,
-    schema: Vec<(String, ColumnKind)>,
     shape: Shape,
     sort: Sort,
     /// Keep only the first groups: a Top (or Bottom) N.
     limit: Option<usize>,
     output: Option<Result<Pivot, &'static str>>,
-    filters: Vec<(usize, Match)>,
-    filter_field: Option<usize>,
+    filters: Vec<Filter>,
+    /// The field whose values are listed, and a query that has it.
+    filter_field: Option<(u64, usize)>,
+    /// The query the filter being chosen is limited to.
+    filter_only: Option<u64>,
     search: Entity<InputState>,
     choices: Vec<Match>,
     lookup: Option<Task<()>>,
@@ -135,9 +152,25 @@ impl Render for Studio {
         }
         let root = v_flex()
             .size_full()
-            .track_focus(&self.focus)
+            .key_context("Studio")
+            .pane(&self.focus)
+            .on_action(cx.listener(|this, _: &SaveQuery, window, cx| {
+                if this.board.is_some() || (this.project.is_some() && this.dashboard.showing()) {
+                    this.save_board(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RunQuery, window, cx| {
+                if this.query_editor.is_some() {
+                    this.run_draft(window, cx);
+                } else if this.mixed() {
+                    this.run_all(cx);
+                }
+            }))
             .text_size(px(12.5));
-        if self.columns().is_empty() {
+        if self.query_editor.is_some() {
+            return root.child(self.render_query_editor(cx));
+        }
+        if self.columns().is_empty() && !self.mixed() {
             return root.child(message(
                 "No results available. Run the query or reload the file.",
             ));
@@ -162,6 +195,7 @@ impl Render for Studio {
                         .child(
                             h_flex()
                                 .id("studio-back")
+                                .pressable(back)
                                 .h(px(26.))
                                 .pl(px(4.))
                                 .pr(px(8.))
@@ -183,17 +217,23 @@ impl Render for Studio {
                 )
                 .child(div().flex_1().min_h_0().child(details.clone()));
         }
-        let page = if self.columns_page {
+        let page = if self.page() != Page::Dashboard && self.columns().is_empty() {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(self.source.clone())
+                .child(message(self.unavailable(self.current)))
+                .into_any_element()
+        } else if self.columns_page {
+            div()
+                .flex_1()
+                .min_h_0()
+                .children(self.query(self.current).map(|query| query.profile.clone()))
                 .into_any_element()
         } else if self.dashboard.showing() {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_dashboard(cx))
+                .child(self.render_dashboard(window, cx))
                 .into_any_element()
         } else {
             let width = f32::from(window.viewport_size().width);
@@ -317,9 +357,36 @@ fn caption(key: &Match) -> String {
 }
 
 impl Studio {
+    /// Opens on the result of a tab, which stays its source.
     pub(crate) fn new(
         source: &Entity<ProfilePanel>,
         title: SharedString,
+        project: Option<ProjectQueries>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut studio = Self::blank(source.entity_id(), &title, project, window, cx);
+        let weak = cx.entity().downgrade();
+        source.update(cx, |p, _| p.studio = Some(weak));
+        let name = studio.free_name(&title);
+        studio.attach(queries::Origin::Tab, name, source.clone(), window, cx);
+        cx.observe(source, |this, source, cx| {
+            let changed = this.tab_query().is_some_and(|query| {
+                query.profile == source && query.generation != source.read(cx).generation
+            });
+            if changed {
+                this.load(cx);
+            }
+        })
+        .detach();
+        studio.load(cx);
+        studio
+    }
+
+    fn blank(
+        id: gpui_kit::EntityId,
+        title: &str,
+        project: Option<ProjectQueries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -339,37 +406,23 @@ impl Studio {
             }
         })
         .detach();
-        let weak = cx.entity().downgrade();
-        source.update(cx, |p, _| p.studio = Some(weak));
-        cx.subscribe_in(
-            source,
-            window,
-            |this, _, event: &ProfileEvent, window, cx| match event {
-                ProfileEvent::ShowRows(rows) => this.show_source_rows(rows.clone(), window, cx),
-                ProfileEvent::Chart(column) => this.chart_column(column, cx),
-            },
-        )
-        .detach();
-        cx.observe(source, |this, source, cx| {
-            let profile = source.read(cx);
-            if profile.generation != this.generation {
-                this.load(&source, cx);
-            }
-        })
-        .detach();
-        let mut studio = Self {
+        Self {
             dashboard: Dashboard::default(),
-            model: relationships::Model::new(source.entity_id(), title.to_string()),
+            model: relationships::Model::new(id, title.to_string()),
             title: format!("Visualize · {title}").into(),
-            source: source.clone(),
+            queries: Vec::new(),
+            current: 0,
+            next_query: 0,
+            empty: ResultSet::default(),
+            project,
+            board: None,
+            query_editor: None,
+            queries_open: false,
             columns_page: false,
             board_title,
             title_text: String::new(),
             pending_title: None,
             focus: cx.focus_handle(),
-            set: ResultSet::default(),
-            scope: None,
-            generation: 0,
             analysis_version: 0,
             task: None,
             spec: None,
@@ -377,24 +430,26 @@ impl Studio {
             formula: None,
             view_path: None,
             view_notice: None,
-            schema: Vec::new(),
             shape: Shape::default(),
             sort: Sort::default(),
             limit: None,
             output: None,
             filters: Vec::new(),
             filter_field: None,
+            filter_only: None,
             search,
             choices: Vec::new(),
             lookup: None,
             details: None,
-        };
-        studio.load(source, cx);
-        studio
+        }
     }
 
     pub(crate) fn title(&self) -> SharedString {
-        self.title.clone()
+        match &self.board {
+            Some(_) if self.title_text.is_empty() => "Untitled dashboard".into(),
+            Some(_) => self.title_text.clone().into(),
+            None => self.title.clone(),
+        }
     }
 
     fn page(&self) -> Page {
@@ -409,16 +464,24 @@ impl Studio {
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.columns_page = page == Page::Columns;
-        if page == Page::Dashboard && !self.dashboard.showing() && !self.dashboard.charts.is_empty()
-        {
+        if page == Page::Dashboard && !self.dashboard.showing() {
             self.finish_tile(false, cx);
+        } else if page == Page::Chart && self.dashboard.showing() {
+            // Which of the charts to edit would be a guess: compose a new one.
+            self.edit_tile(self.dashboard.charts.len(), cx);
         }
         cx.notify();
     }
 
     /// The rows the page draws: all of them, or those the filters keep.
     fn scope_text(&self) -> String {
-        let total = self.set.rows();
+        if self.page() == Page::Dashboard && self.mixed() {
+            return match self.queries.len() {
+                1 => "1 query".into(),
+                n => format!("{n} queries"),
+            };
+        }
+        let total = self.set().rows();
         let kept = match self.page() {
             Page::Columns => None,
             Page::Chart => match &self.output {
@@ -432,12 +495,12 @@ impl Studio {
                 .find_map(|result| result.as_ref().ok().map(|p| p.rows)),
         };
         match kept {
-            Some(kept) if !self.filters.is_empty() && !self.columns_page => format!(
+            Some(kept) if !self.applied(self.current).is_empty() && !self.columns_page => format!(
                 "{} of {} rows",
                 thousands(kept as u64),
                 thousands(total as u64)
             ),
-            _ if self.scope.is_some() && !self.model.joined() => self.status(),
+            _ if self.scope().is_some() && !self.showing_join() => self.status(),
             _ if total == 1 => "1 row".into(),
             _ => format!("{} rows", thousands(total as u64)),
         }
@@ -462,11 +525,14 @@ impl Studio {
                 Page::Chart,
             ),
         ];
-        if charts > 0 {
+        if charts > 0 || self.board.is_some() {
             pages.push((
                 "studio-page-dashboard",
                 AppIcon::Activity,
-                format!("Dashboard · {charts}"),
+                match charts {
+                    0 => "Dashboard".to_string(),
+                    n => format!("Dashboard · {n}"),
+                },
                 Page::Dashboard,
             ));
         }
@@ -477,37 +543,48 @@ impl Studio {
                         .on_click(cx.listener(move |this, _, _, cx| this.show_page(target, cx)))
                 },
             )))
+            .when(page != Page::Dashboard && self.mixed(), |row| {
+                row.child(self.query_picker(cx))
+            })
             .child(
                 div()
                     .id("studio-scope")
                     .text_color(color(theme::TEXT_TERTIARY))
                     .child(self.scope_text())
-                    .when_some(self.scope.clone(), |scope, text| {
+                    .when_some(self.scope().cloned(), |scope, text| {
                         scope
                             .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                     }),
             )
             .child(div().flex_1())
+            .when(page == Page::Dashboard && self.project.is_some(), |row| {
+                row.child(self.queries_toggle(cx))
+            })
             .when(page != Page::Columns && self.formula.is_none(), |row| {
-                row.child(
-                    toggle(
-                        "relationships",
-                        if self.model.joined() {
-                            format!("Relationships · {}", self.model.links.len())
-                        } else {
-                            "Relationships".to_string()
-                        },
-                        self.model.joined(),
+                row.when(self.current_on_tab(), |row| {
+                    row.child(
+                        toggle(
+                            "relationships",
+                            if self.model.joined() {
+                                format!("Relationships · {}", self.model.links.len())
+                            } else {
+                                "Relationships".to_string()
+                            },
+                            self.model.joined(),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceRequest::Edit))),
                     )
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceRequest::Edit))),
-                )
+                })
                 .child(self.view_actions(cx))
             })
     }
 
     /// Shows the rows of the source behind a column's mark.
     fn show_source_rows(&mut self, rows: Rows, window: &mut Window, cx: &mut Context<Self>) {
-        let set = self.source.read(cx).set.clone().unwrap_or_default();
+        let set = self
+            .query(self.current)
+            .and_then(|query| query.profile.read(cx).set.clone())
+            .unwrap_or_default();
         let table = cx.new(|cx| {
             let mut delegate = ResultsDelegate::default();
             delegate.load(set);
@@ -541,36 +618,47 @@ impl Studio {
     }
 
     pub(crate) fn status(&self) -> String {
-        self.scope
-            .clone()
-            .unwrap_or_else(|| format!("{} result rows", thousands(self.set.rows() as u64)))
+        if self.mixed() {
+            return match self.queries.len() {
+                1 => "1 query".into(),
+                n => format!("{n} queries"),
+            };
+        }
+        self.scope()
+            .cloned()
+            .unwrap_or_else(|| format!("{} result rows", thousands(self.set().rows() as u64)))
     }
 
-    fn load(&mut self, source: &Entity<ProfilePanel>, cx: &mut Context<Self>) {
-        let source = source.read(cx);
-        self.generation = source.generation;
-        self.set = source.set.clone().unwrap_or_default();
-        self.scope.clone_from(&source.scope);
-        self.model.reload(&self.set, self.scope.clone());
+    /// Takes the result its tab has now.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self.queries.iter_mut().find(|query| query.on_tab()) else {
+            return;
+        };
+        let uid = query.uid;
+        let profile = query.profile.read(cx);
+        query.generation = profile.generation;
+        query.set = profile.set.clone().unwrap_or_default();
+        query.scope.clone_from(&profile.scope);
+        self.model.reload(&query.set, query.scope.clone());
+        let loaded = !query.set.columns().is_empty();
         self.details = None;
-        self.filter_field = None;
-        self.lookup = None;
-        self.choices.clear();
-        if self.model.joined() && !self.columns().is_empty() {
+        self.close_values();
+        if self.model.joined() && loaded {
             self.analysis_version += 1;
             self.task = None;
             self.output = None;
             cx.emit(SourceRequest::Reload);
         } else {
             self.build_chart(cx);
+            self.run_dependents(uid, cx);
         }
     }
 
     fn columns(&self) -> &[String] {
-        self.set.columns()
+        self.set().columns()
     }
     fn kind(&self, i: usize) -> ColumnKind {
-        self.set.kinds()[i]
+        self.set().kinds()[i]
     }
     /// A number worth adding up: numeric and not an identifier, which is
     /// listed with the dimensions as Tableau does.
@@ -583,18 +671,20 @@ impl Studio {
 
     fn show_rows(
         &mut self,
+        query: u64,
         mut fields: Vec<(usize, Match)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for condition in &self.filters {
-            if !fields.contains(condition) {
-                fields.push(condition.clone());
+        for condition in self.applied(query) {
+            if !fields.contains(&condition) {
+                fields.push(condition);
             }
         }
+        let set = self.set_of(query).clone();
         let table = cx.new(|cx| {
             let mut delegate = ResultsDelegate::default();
-            delegate.load(self.set.clone());
+            delegate.load(set);
             TableState::new(delegate, window, cx).cell_selectable(true)
         });
         self.details = Some(cx.new(|cx| {
@@ -614,27 +704,16 @@ impl Studio {
         self.analysis_version += 1;
         let version = self.analysis_version;
         self.task = None;
-        let set = self.set.clone();
-        if self.columns().is_empty() {
+        if !self.mixed() && self.columns().is_empty() {
             cx.notify();
             return;
         }
-        let schema: Vec<_> = self
-            .columns()
-            .iter()
-            .cloned()
-            .zip(set.kinds().iter().copied())
-            .collect();
-        if !schema.starts_with(&self.schema) || self.spec.is_none() {
-            self.dashboard = Dashboard::default();
-            self.filters.clear();
-            self.view_path = None;
-            self.measures = vec![Measure::Rows.into()];
-            self.formula = None;
-            self.spec = None;
+        self.settle();
+        if !self.dashboard.showing() && self.columns().is_empty() {
+            cx.notify();
+            return;
         }
-        self.schema = schema;
-        if self.spec.is_none() {
+        if self.spec.is_none() && !self.columns().is_empty() {
             let group = self
                 .visible()
                 .min_by_key(|(i, _)| match self.kind(*i) {
@@ -656,18 +735,24 @@ impl Studio {
             }
             self.shape = if temporal { Shape::Lines } else { Shape::Bars };
         }
-        let filters = self.filters.clone();
         let charts = if self.dashboard.showing() {
             self.dashboard.charts.clone()
         } else {
             vec![self.chart()]
         };
+        let charts: Vec<_> = charts
+            .into_iter()
+            .map(|chart| {
+                let (set, filters) = (self.set_of(chart.query).clone(), self.applied(chart.query));
+                (chart, set, filters)
+            })
+            .collect();
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut results = cx
                 .background_spawn(async move {
                     charts
                         .iter()
-                        .map(|chart| chart.build(&set, &filters))
+                        .map(|(chart, set, filters)| chart.build(set, filters))
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -685,6 +770,47 @@ impl Studio {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Takes in the columns the queries have now. Charts and filters follow
+    /// their fields by name; a result on its own starts over instead.
+    fn settle(&mut self) {
+        let mixed = self.mixed();
+        for q in 0..self.queries.len() {
+            let query = &mut self.queries[q];
+            if query.set.columns().is_empty() {
+                continue;
+            }
+            let uid = query.uid;
+            let schema: Vec<_> = query
+                .set
+                .columns()
+                .iter()
+                .cloned()
+                .zip(query.set.kinds().iter().copied())
+                .collect();
+            let kept = schema.starts_with(&query.schema);
+            let old = std::mem::replace(&mut query.schema, schema);
+            if !kept || (self.spec.is_none() && !mixed) {
+                if !mixed {
+                    self.dashboard = Dashboard::default();
+                    self.filters.clear();
+                    self.view_path = None;
+                }
+                if uid == self.current {
+                    self.measures = vec![Measure::Rows.into()];
+                    self.formula = None;
+                    self.spec = None;
+                }
+            }
+            let old: Vec<String> = old.into_iter().map(|(name, _)| name).collect();
+            let set = self.queries[q].set.clone();
+            for chart in &mut self.dashboard.charts {
+                if chart.query == uid && (!kept || chart.pending.is_some()) {
+                    chart.rebind(&old, &set);
+                }
+            }
+        }
     }
 
     fn assign(&mut self, shelf: Shelf, field: Option<usize>, cx: &mut Context<Self>) {
@@ -758,8 +884,8 @@ impl Studio {
             .border_r_1()
             .border_color(color(theme::HAIRLINE))
             .bg(color(theme::SIDEBAR))
-            .when_some(self.filter_field, |side, i| {
-                side.child(self.value_list(i, cx))
+            .when_some(self.filter_field, |side, field| {
+                side.child(self.value_list(field, cx))
             })
             .when(self.filter_field.is_none(), |side| {
                 side.child(
@@ -807,6 +933,7 @@ impl Studio {
                                         let used = self.in_use(i);
                                         h_flex()
                                             .id(("visual-field", i))
+                                            .pressable(name.clone())
                                             .h(px(28.))
                                             .gap(px(8.))
                                             .px(px(6.))
@@ -1048,7 +1175,7 @@ impl Studio {
         div().child(
             picker(
                 "visual-sort",
-                Some((AppIcon::Sort, theme::TEXT_TERTIARY)),
+                Some((AppIcon::Sort.into(), theme::TEXT_TERTIARY)),
                 current.label().into(),
                 current != Sort::Natural,
             )
@@ -1154,18 +1281,23 @@ impl Studio {
     }
 
     fn render_chart(&self, mono: SharedString, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let spec = self.spec.unwrap();
+        let Some(spec) = self.spec else {
+            return message(self.unavailable(self.current)).into_any_element();
+        };
         let body = match &self.output {
             None => message("Grouping rows…").into_any_element(),
             Some(Err(reason)) => message(*reason).into_any_element(),
-            Some(Ok(pivot)) if pivot.groups.is_empty() => message(if self.filters.is_empty() {
-                "No rows to visualize"
-            } else {
-                "No rows match these filters."
-            })
-            .into_any_element(),
+            Some(Ok(pivot)) if pivot.groups.is_empty() => {
+                message(if self.applied(self.current).is_empty() {
+                    "No rows to visualize"
+                } else {
+                    "No rows match these filters."
+                })
+                .into_any_element()
+            }
             Some(Ok(pivot)) => self.plot(
                 Plot {
+                    query: self.current,
                     spec,
                     shape: self.shape,
                     height: 0.,
@@ -1190,7 +1322,7 @@ impl Studio {
                     .overflow_y_scroll()
                     .child(self.chart_toolbar(cx))
                     .child(self.encoding(spec, cx))
-                    .when(self.model.joined(), |body| {
+                    .when(self.showing_join(), |body| {
                         body.child(div().px(px(16.)).pt(px(10.)).child(self.join_summary(cx)))
                     })
                     .when_some(self.view_notice.clone(), |view, notice| {
@@ -1209,7 +1341,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if view.shape == Shape::Kpi {
-            return self.kpi_panel(pivot, view.tile, cx);
+            return self.kpi_panel(view, pivot, cx);
         }
         let fill = view.tile.is_none();
         let spec = view.spec;
@@ -1217,7 +1349,12 @@ impl Studio {
             Some(i) => self.dashboard.charts[i].ranked(),
             None => self.chart().ranked(),
         };
-        let (title, columns) = plot_labels(pivot, spec, &self.columns()[spec.dimension], ranked);
+        let (title, columns) = plot_labels(
+            pivot,
+            spec,
+            &self.set_of(view.query).columns()[spec.dimension],
+            ranked,
+        );
         let mut panel = self
             .plot_panel(view.tile, title, cx)
             .when(fill, |p| p.flex_1().min_h_0());
@@ -1312,7 +1449,7 @@ impl Studio {
                 div()
                     .truncate()
                     .text_color(color(theme::TEXT_TERTIARY))
-                    .child(self.columns()[spec.dimension].clone()),
+                    .child(self.set_of(view.query).columns()[spec.dimension].clone()),
             )
             .children(columns.iter().map(|text| {
                 div()
@@ -1654,7 +1791,7 @@ impl Studio {
         if !fill {
             return chart.into_any_element();
         }
-        let mut across = self.columns()[view.spec.dimension].clone();
+        let mut across = self.set_of(view.query).columns()[view.spec.dimension].clone();
         if let Some(period) = view.spec.period {
             across = format!("{across} · {}", period.label());
         }
@@ -2096,11 +2233,18 @@ impl Studio {
                     .items_center()
                     .rounded(px(6.))
                     .hover(|s| s.bg(color(theme::ACTIVE)))
-                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(COLORS[k])))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .flex_shrink_0()
+                            .rounded(px(2.))
+                            .bg(color(COLORS[k])),
+                    )
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            // Over the share, where there is no room for both.
+                            .min_w(px(56.))
                             .truncate()
                             .child(caption(&pivot.groups[k])),
                     )
@@ -2127,7 +2271,13 @@ impl Studio {
                     .px(px(8.))
                     .gap(px(8.))
                     .text_color(color(theme::TEXT_TERTIARY))
-                    .child(div().size(px(9.)).rounded(px(2.)).bg(color(OTHER)))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .flex_shrink_0()
+                            .rounded(px(2.))
+                            .bg(color(OTHER)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2433,9 +2583,9 @@ fn mark_with(
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if view.tile.is_some() && !event.modifiers().shift {
-                this.cross_filter(&fields, cx);
+                this.cross_filter(view.query, &fields, cx);
             } else {
-                this.show_rows(fields.clone(), window, cx);
+                this.show_rows(view.query, fields.clone(), window, cx);
             }
         }))
 }
@@ -2533,7 +2683,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    cx.new(|cx| Studio::new(&studio_source, "Orders".into(), window, cx))
+                    cx.new(|cx| Studio::new(&studio_source, "Orders".into(), None, window, cx))
                 },
             )
         });
@@ -2632,7 +2782,7 @@ mod tests {
                 let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
                 assert_eq!(pivot.groups.len(), 1);
                 assert_eq!(pivot.cells[0][0].as_ref().unwrap().value, Some(-5.));
-                panel.show_rows(vec![(1, pivot.groups[0].clone())], window, cx);
+                panel.show_rows(0, vec![(1, pivot.groups[0].clone())], window, cx);
             });
         })
         .unwrap();
@@ -2660,7 +2810,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let visual = panel.read(cx);
-            assert_eq!(visual.filters, [(0, Match::Value("East".into()))]);
+            assert_eq!(visual.applied(0), [(0, Match::Value("East".into()))]);
             assert_eq!(visual.spec.unwrap().series, Some(0));
             let pivot = visual.output.as_ref().unwrap().as_ref().unwrap();
             assert_eq!(pivot.groups.len(), 1);

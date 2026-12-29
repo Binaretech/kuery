@@ -113,6 +113,7 @@ impl Studio {
                         let label = name.clone();
                         div()
                             .id((side, index))
+                            .pressable(name.clone())
                             .px_2()
                             .py_1()
                             .truncate()
@@ -169,14 +170,22 @@ impl Studio {
     ) -> impl IntoElement {
         option_row()
             .child(self.chain())
-            .child(charts::footnote(self.status()))
+            .children(
+                self.tab_query()
+                    .and_then(|q| q.scope.clone())
+                    .map(charts::footnote),
+            )
             .child(
                 chrome::pill_button("refresh-joins", "Refresh from tabs", false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SourceRequest::Refresh))),
             )
             .child(
                 chrome::pill_button("joined-rows", "View joined rows", false).on_click(
-                    cx.listener(|this, _, window, cx| this.show_rows(Vec::new(), window, cx)),
+                    cx.listener(|this, _, window, cx| {
+                        if let Some(uid) = this.tab_query().map(|query| query.uid) {
+                            this.show_rows(uid, Vec::new(), window, cx)
+                        }
+                    }),
                 ),
             )
     }
@@ -337,7 +346,7 @@ mod tests {
             window.draw(cx).clear(cx);
             panel.update(cx, |studio, cx| {
                 assert_eq!(studio.model.links.len(), 1);
-                assert_eq!(studio.set.rows(), 6);
+                assert_eq!(studio.set().rows(), 6);
                 assert_eq!(studio.columns()[5], "market");
                 studio.apply_links(Vec::new(), false, cx);
             });

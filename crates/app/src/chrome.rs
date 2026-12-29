@@ -6,11 +6,59 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, div, px,
+    BoxShadow, Div, ElementId, FocusHandle, FontWeight, InteractiveElement, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div, px,
 };
 
 use crate::theme::{self, color};
+
+/// A line inside an element's edges, where no scrolled or clipped parent
+/// cuts it off.
+pub fn focus_ring(tone: u32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), color(tone))
+            .spread_radius(px(2.))
+            .inset(),
+    ]
+}
+
+pub trait Pressable: Sized {
+    /// Makes a clickable element a button for the keyboard and screen
+    /// readers: Tab reaches it, Enter and Space press it.
+    fn pressable(self, name: impl Into<SharedString>) -> Self {
+        self.pressable_ringed(name, theme::ACCENT)
+    }
+
+    /// The same, with the focus ring in `ring`, for accent or light fills.
+    fn pressable_ringed(self, name: impl Into<SharedString>, ring: u32) -> Self;
+}
+
+impl Pressable for Stateful<Div> {
+    fn pressable_ringed(self, name: impl Into<SharedString>, ring: u32) -> Self {
+        self.role(Role::Button)
+            .aria_label(name)
+            .tab_index(0)
+            .focus_visible(|s| s.shadow(focus_ring(ring)))
+            // A click leaves the focus where it was, in the editor for one.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+    }
+}
+
+pub trait Pane: InteractiveElement {
+    /// Tracks `focus` and takes it on a click anywhere inside, even on a
+    /// button, so the pane's shortcuts apply.
+    fn pane(self, focus: &FocusHandle) -> Self {
+        let pane = focus.clone();
+        self.track_focus(focus)
+            .capture_any_mouse_down(move |_, window, cx| {
+                if !pane.contains_focused(window, cx) {
+                    window.focus(&pane, cx);
+                }
+            })
+    }
+}
+
+impl<E: InteractiveElement> Pane for E {}
 
 /// A 32×30 icon button with a tooltip (which names its shortcut, if any).
 /// Disabled ones are dimmed and ignore clicks: give them no handler.
@@ -39,6 +87,7 @@ pub fn icon_button(
             button.hover(|s| s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT)))
         })
         .child(icon.into().size(px(16.)))
+        .when(enabled, |button| button.pressable(tooltip.clone()))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
@@ -50,8 +99,10 @@ pub fn primary_button(
     label: impl Into<SharedString>,
     hint: Option<&'static str>,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .pressable_ringed(label.clone(), 0xffffff)
         .h(px(30.))
         .flex_shrink_0()
         .flex()
@@ -60,25 +111,26 @@ pub fn primary_button(
         .pl(px(10.))
         .pr(px(12.))
         .rounded(px(7.))
-        .bg(color(theme::ACCENT))
+        .bg(color(theme::ACCENT_FILL))
         .text_color(color(0xffffff))
         .font_weight(FontWeight::MEDIUM)
-        .hover(|s| s.bg(color(0x4796ff)))
+        .hover(|s| s.bg(color(theme::ACCENT_FILL_HOVER)))
         .child(icon.into().size(px(12.)))
-        .child(label.into())
-        .children(hint.map(|hint| {
-            div()
-                .text_size(px(11.))
-                .text_color(color(0xffffff).opacity(0.7))
-                .child(hint)
-        }))
+        .child(label)
+        .children(hint.map(|hint| div().text_size(px(11.)).child(hint)))
 }
 
 /// A small text button for clusters like the transaction pill. `strong`
 /// makes it the light, filled one (Commit, Save).
 pub fn pill_button(id: impl Into<ElementId>, label: &'static str, strong: bool) -> Stateful<Div> {
+    let ring = if strong {
+        theme::SELECTION
+    } else {
+        theme::ACCENT
+    };
     div()
         .id(id)
+        .pressable_ringed(label, ring)
         .h(px(22.))
         .px(px(8.))
         .flex()
@@ -136,8 +188,15 @@ pub fn segment(
     label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .pressable(label.clone())
+        .aria_toggled(if active {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .flex()
         .items_center()
         .gap(px(5.))
@@ -153,7 +212,7 @@ pub fn segment(
                 .hover(|s| s.text_color(color(theme::TEXT)))
         })
         .child(icon.into().size(px(12.)))
-        .child(label.into())
+        .child(label)
 }
 
 /// A thin vertical rule between toolbar groups.
@@ -186,4 +245,66 @@ pub fn kbd(keys: impl Into<SharedString>, mono: SharedString) -> Div {
         .font_family(mono)
         .text_size(px(11.))
         .child(keys.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, KeyUpEvent, Keystroke, Modifiers, Render,
+        TestAppContext, Window, point,
+    };
+
+    use super::*;
+
+    struct Panel {
+        focus: FocusHandle,
+        pressed: Vec<&'static str>,
+    }
+
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let press = |name: &'static str, cx: &mut Context<Self>| {
+                pill_button(name, name, false)
+                    .on_click(cx.listener(move |this, _, _, _| this.pressed.push(name)))
+            };
+            div()
+                .size_full()
+                .pane(&self.focus)
+                .child(press("one", cx))
+                .child(press("two", cx))
+        }
+    }
+
+    #[gpui::test]
+    async fn keys_press_what_tab_reaches_and_clicks_leave_the_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply(cx);
+        });
+        let (window, panel) = crate::test_support::open_test_window(cx, |cx| {
+            gpui_kit::open_window(Default::default(), cx, |_, cx| {
+                cx.new(|cx| Panel {
+                    focus: cx.focus_handle(),
+                    pressed: Vec::new(),
+                })
+            })
+        });
+        cx.run_until_parked();
+        let mut cx = gpui_kit::VisualTestContext::from_window(window, cx);
+        for key in ["enter", "space"] {
+            cx.simulate_keystrokes("tab");
+            cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyUpEvent { keystroke });
+        }
+        panel.read_with(&cx, |panel, _| assert_eq!(panel.pressed, ["one", "two"]));
+
+        // A click takes the focus to the pane, never to the button.
+        cx.update(|window, cx| window.blur(cx));
+        cx.simulate_click(point(px(6.), px(8.)), Modifiers::default());
+        cx.update(|window, cx| {
+            assert_eq!(panel.read(cx).pressed, ["one", "two", "one"]);
+            assert!(panel.read(cx).focus.is_focused(window));
+        });
+    }
 }

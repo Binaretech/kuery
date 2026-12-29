@@ -28,7 +28,7 @@ use kuery_core::redis::{join_command, split_command};
 use kuery_redis::{Content, KeyInfo, KeyKind, Page, Reply, Table, display_bytes};
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::connection::RedisDb;
 use crate::context_menus::item_icon;
 use crate::redis_write::{self, Command};
@@ -1019,6 +1019,7 @@ impl KeyTab {
                         .child(
                             div()
                                 .id(("key-unstage", index))
+                                .pressable("Discard this change")
                                 .p(px(3.))
                                 .rounded(px(4.))
                                 .text_color(color(theme::TEXT_TERTIARY))
@@ -1152,6 +1153,7 @@ impl KeyTab {
                                 row.child(
                                     div()
                                         .id("key-load-more")
+                                        .pressable("Load more")
                                         .px_2()
                                         .rounded(px(4.))
                                         .text_color(color(theme::ACCENT))
@@ -1332,7 +1334,7 @@ impl Render for KeyTab {
         let json = self.text().is_some_and(|(_, json)| json);
         v_flex()
             .size_full()
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .child(self.render_toolbar(json, cx))
             .children(self.render_form(cx))
             .children(self.render_pending(cx))

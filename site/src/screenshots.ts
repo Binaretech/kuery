@@ -16,4 +16,8 @@ export const screenshots = {
     'A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table.',
   'visualize-filter.png':
     'The same dashboard filtered to Europe: three orders worth 275, split into completed and refunded.',
+  'dashboard-queries.png':
+    'A dashboard with three queries: monthly orders, sales by customer segment and country, and customers by segment.',
+  'dashboard-combine.png':
+    'Combine queries joining orders and customers by customer_id, with the LEFT JOIN that Kuery wrote.',
 } as const;

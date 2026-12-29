@@ -32,7 +32,7 @@ use kuery_core::session::{Access, QueryError};
 
 use crate::assets::AppIcon;
 use crate::audit::{self, AuditAction, AuditRecord};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::connection::{ConnMeta, Db, DocDb, Environment, WriteKind};
 use crate::theme::{self, color};
 use crate::write_mode;
@@ -679,6 +679,7 @@ impl ActivityTab {
                         .child(
                             div()
                                 .id(SharedString::from(format!("activity-select-blocker-{id}")))
+                                .pressable("Show")
                                 .px_2()
                                 .rounded(px(5.))
                                 .text_color(color(theme::TEXT_SECONDARY))
@@ -696,6 +697,7 @@ impl ActivityTab {
                             row.child(
                                 div()
                                     .id(SharedString::from(format!("activity-end-blocker-{id}")))
+                                    .pressable("End Session")
                                     .px_2()
                                     .rounded(px(5.))
                                     .text_color(color(theme::RED))
@@ -783,6 +785,7 @@ impl ActivityTab {
                 .collect();
             h_flex()
                 .id(SharedString::from(format!("activity-row-{id}")))
+                .pressable(format!("Session {id}"))
                 .h(px(30.))
                 .flex_shrink_0()
                 .px_3()
@@ -915,6 +918,7 @@ impl ActivityTab {
         let action = |id: &'static str, label: SharedString, tone: u32| {
             div()
                 .id(id)
+                .pressable(label.clone())
                 .h(px(26.))
                 .px_2()
                 .flex()
@@ -1069,7 +1073,7 @@ impl Render for ActivityTab {
         v_flex()
             .size_full()
             .bg(color(theme::GROUND))
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .child(self.render_toolbar(cx))
             .children(body)
             .children(footer.map(|(text, tone)| {

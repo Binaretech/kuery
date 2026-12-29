@@ -38,7 +38,7 @@ use kuery_core::session::Session;
 
 use crate::assets::AppIcon;
 use crate::audit::{self, AuditAction, AuditRecord};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::completion::{SharedCatalog, SqlCompletions};
 use crate::connection::{Db, ReconnectConnection, WriteKind};
 use crate::history::HistoryEntry;
@@ -709,18 +709,37 @@ impl QueryTab {
         rx
     }
 
+    /// Replaces the SQL of a tab the agent opened, which counts as opened with
+    /// it. Undo brings the previous text back.
+    pub(crate) fn write_agent_sql(
+        &mut self,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saved_text = sql.clone();
+        self.editor
+            .update(cx, |editor, cx| editor.replace_all(sql, window, cx));
+        self.dirty = self.text(cx) != self.saved_text;
+        cx.notify();
+    }
+
     /// Shows a read that already ran as if it ran here: `events` are all it
-    /// sent. Only for a fresh tab.
+    /// sent. Not while the tab runs something or is in write mode.
     pub(crate) fn show_finished_read(
         &mut self,
         sql: String,
         events: Vec<Event>,
         cx: &mut Context<Self>,
     ) {
+        self.profile.update(cx, |profile, cx| profile.clear(cx));
         self.table.update(cx, |table, cx| {
             table.delegate_mut().start();
             table.refresh(cx);
         });
+        self.connection_lost = false;
+        self.panel_collapsed = false;
+        self.panel_tab = PanelTab::Results;
         self.last_sql = sql;
         for event in events {
             self.on_event(event, cx);
@@ -1975,6 +1994,7 @@ impl QueryTab {
             let active = self.panel_tab == tab && !self.panel_collapsed;
             h_flex()
                 .id(id)
+                .pressable(label)
                 .h(px(26.))
                 .gap(px(6.))
                 .px(px(10.))
@@ -2255,7 +2275,7 @@ impl Render for QueryTab {
         v_flex()
             .size_full()
             .key_context("QueryTab")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::agent_explain))
             .on_action(cx.listener(Self::agent_optimize))
             .on_action(cx.listener(Self::agent_fix))

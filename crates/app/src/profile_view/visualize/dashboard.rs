@@ -1,11 +1,15 @@
-//! A board shares one result and one set of predicates. A chart stores only
-//! its own axes and measures. Editing uses the regular Studio chart editor.
+//! A board shares one set of predicates. A chart stores the query it draws
+//! from and its own axes and measures. Editing uses the regular Studio chart editor.
 use super::*;
 
 pub(super) const MAX_CHARTS: usize = 12;
 
 #[derive(Clone)]
 pub(super) struct Chart {
+    pub query: u64,
+    /// Set while its fields are not in the query's columns, because the query
+    /// has not run yet or returns others now. The fields below say nothing then.
+    pub pending: Option<Pending>,
     pub spec: Spec,
     pub measures: Vec<Metric>,
     pub shape: Shape,
@@ -14,12 +18,68 @@ pub(super) struct Chart {
     pub wide: bool,
 }
 
+/// A chart kept by the names of its fields until its query has them.
+#[derive(Clone)]
+pub(super) struct Pending {
+    pub saved: views::SavedChart,
+    /// What is missing, once the query ran.
+    pub reason: Option<String>,
+}
+
 impl Chart {
+    /// One known only by its saved form, to bind once its query has columns.
+    pub fn pending(query: u64, saved: views::SavedChart) -> Self {
+        Self {
+            query,
+            spec: Spec {
+                dimension: 0,
+                period: None,
+                series: None,
+            },
+            measures: vec![Measure::Rows.into()],
+            shape: saved.chart,
+            sort: Sort::Natural,
+            limit: None,
+            wide: saved.wide,
+            pending: Some(Pending {
+                saved,
+                reason: None,
+            }),
+        }
+    }
+
+    /// Finds its fields by name in `set`; `columns` are those it was on.
+    pub fn rebind(&mut self, columns: &[String], set: &ResultSet) {
+        let saved = match self.pending.take() {
+            Some(pending) => pending.saved,
+            None => views::SavedChart::of(columns, self),
+        };
+        let (query, wide) = (self.query, self.wide);
+        match saved.clone().bind(set) {
+            Ok(chart) => {
+                *self = Chart {
+                    query,
+                    wide,
+                    ..chart
+                }
+            }
+            Err(reason) => {
+                self.pending = Some(Pending {
+                    saved,
+                    reason: Some(reason),
+                })
+            }
+        }
+    }
+
     pub fn build(
         &self,
         set: &ResultSet,
         filters: &[(usize, Match)],
     ) -> Result<Pivot, &'static str> {
+        if self.pending.is_some() || set.columns().is_empty() {
+            return Err("This query has no data for the chart yet.");
+        }
         let bases = self
             .measures
             .iter()
@@ -91,6 +151,7 @@ impl Chart {
 
 #[derive(Clone, Copy)]
 pub(super) struct Plot {
+    pub query: u64,
     pub spec: Spec,
     pub shape: Shape,
     pub height: f32,
@@ -111,18 +172,20 @@ pub(super) struct Dashboard {
     pub results: Vec<Result<Pivot, &'static str>>,
     // An index at the end means the user is composing a new chart.
     editing: Option<usize>,
+    /// Stays a dashboard with no charts, as those of a project do.
+    pub kept: bool,
 }
 
 impl Dashboard {
     pub fn showing(&self) -> bool {
-        !self.charts.is_empty() && self.editing.is_none()
+        (self.kept || !self.charts.is_empty()) && self.editing.is_none()
     }
 
     pub fn loaded(charts: Vec<Chart>, results: Vec<Result<Pivot, &'static str>>) -> Self {
         Self {
             charts,
             results,
-            editing: None,
+            ..Self::default()
         }
     }
 }
@@ -144,6 +207,8 @@ impl Render for DragChart {
 impl Studio {
     pub(super) fn chart(&self) -> Chart {
         Chart {
+            query: self.current,
+            pending: None,
             spec: self.spec.expect("chart editor has an active result"),
             shape: self.shape,
             sort: self.sort,
@@ -154,6 +219,11 @@ impl Studio {
     }
 
     pub(super) fn use_chart(&mut self, chart: &Chart) {
+        self.current = chart.query;
+        if chart.pending.is_some() {
+            self.spec = None;
+            return;
+        }
         self.spec = Some(chart.spec);
         self.shape = chart.shape;
         self.sort = chart.sort;
@@ -165,9 +235,30 @@ impl Studio {
         if i > self.dashboard.charts.len() || i >= MAX_CHARTS {
             return;
         }
-        if let Some(chart) = self.dashboard.charts.get(i).cloned() {
-            self.use_chart(&chart);
+        match self.dashboard.charts.get(i).cloned() {
+            Some(chart) if chart.pending.is_some() => {
+                self.view_notice = Some(self.unavailable(chart.query));
+                cx.notify();
+                return;
+            }
+            Some(chart) => self.use_chart(&chart),
+            // A new chart starts on a query with data to draw.
+            None if self.columns().is_empty() => {
+                let ready = self.queries.iter().find(|q| !q.set.columns().is_empty());
+                let Some(query) = ready.map(|query| query.uid) else {
+                    self.view_notice = Some(if self.queries.is_empty() {
+                        "Add a query first: charts draw from its results.".into()
+                    } else {
+                        "No query of this dashboard has data yet.".into()
+                    });
+                    cx.notify();
+                    return;
+                };
+                self.reset_editor(query);
+            }
+            None => {}
         }
+        self.columns_page = false;
         self.dashboard.editing = Some(i);
         self.build_chart(cx);
     }
@@ -181,6 +272,11 @@ impl Studio {
         if apply {
             if self.dashboard.charts.is_empty() {
                 self.view_path = None;
+            }
+            if self.spec.is_none() {
+                self.dashboard.editing = Some(i);
+                self.build_chart(cx);
+                return;
             }
             let mut chart = self.chart();
             if let Some(existing) = self.dashboard.charts.get_mut(i) {
@@ -223,12 +319,28 @@ impl Studio {
         }
     }
 
-    pub(super) fn cross_filter(&mut self, fields: &[(usize, Match)], cx: &mut Context<Self>) {
-        let toggle_off = fields.iter().all(|field| self.filters.contains(field));
-        self.filters
-            .retain(|(i, _)| !fields.iter().any(|(j, _)| i == j));
+    /// Keeps the rows of a mark of `query`'s chart, in every query that has
+    /// its fields.
+    pub(super) fn cross_filter(
+        &mut self,
+        query: u64,
+        fields: &[(usize, Match)],
+        cx: &mut Context<Self>,
+    ) {
+        let applied = self.applied(query);
+        let toggle_off = fields.iter().all(|field| applied.contains(field));
+        let columns = self.set_of(query).columns().to_vec();
+        self.filters.retain(|filter| {
+            !fields
+                .iter()
+                .any(|(i, _)| filter.reaches(query) && filter.index(&columns) == Some(*i))
+        });
         if !toggle_off {
-            self.filters.extend_from_slice(fields);
+            self.filters.extend(
+                fields
+                    .iter()
+                    .map(|(i, value)| Filter::new(&columns, *i, value.clone())),
+            );
         }
         self.build_chart(cx);
     }
@@ -264,6 +376,11 @@ impl Studio {
             return charts::panel().child(div().font_weight(FontWeight::MEDIUM).child(title));
         };
         let wide = self.dashboard.charts[i].wide;
+        let query = self.dashboard.charts[i].query;
+        let source = (self.queries.len() > 1)
+            .then(|| self.query(query).map(|query| query.name.clone()))
+            .flatten();
+        let unfiltered = self.unfiltered(query);
         let single = self.dashboard.charts.len() == 1;
         let drag = DragChart(i, title.clone());
         let heading = h_flex()
@@ -321,15 +438,22 @@ impl Studio {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_tile(i, cx))),
             );
-        charts::panel().min_w_0().child(heading)
+        let about: Vec<String> = source.into_iter().chain(unfiltered).collect();
+        charts::panel()
+            .min_w_0()
+            .child(heading)
+            .when(!about.is_empty(), |panel| {
+                panel.child(charts::footnote(about.join(" · ")))
+            })
     }
 
     pub(super) fn kpi_panel(
         &self,
+        view: Plot,
         pivot: &Pivot,
-        tile: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Plot { tile, query, .. } = view;
         self.plot_panel(tile, "Key figures".to_owned(), cx)
             .child(
                 option_row().children(pivot.measures.iter().enumerate().map(|(i, name)| {
@@ -339,6 +463,7 @@ impl Studio {
                             "kpi-value",
                             tile.map_or(0, |i| i + 1) * pivot::MAX_SERIES + i,
                         ))
+                        .pressable(name.clone())
                         .flex_grow_1()
                         .min_w(px(125.))
                         .p_2()
@@ -356,11 +481,9 @@ impl Studio {
                         .tooltip(|window, cx| {
                             Tooltip::new("View underlying rows").build(window, cx)
                         })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_rows(Vec::new(), window, cx)
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_rows(query, Vec::new(), window, cx)
+                        }))
                 })),
             )
             .into_any_element()
@@ -368,13 +491,28 @@ impl Studio {
 
     fn render_tile(&self, i: usize, chart: &Chart, cx: &mut Context<Self>) -> impl IntoElement {
         let view = Plot {
+            query: chart.query,
             spec: chart.spec,
             shape: chart.shape,
             height: 196.,
             width: if chart.wide { 1000. } else { 480. },
             tile: Some(i),
         };
+        let blocked = self.blocked(chart);
         let content = match self.dashboard.results.get(i) {
+            _ if blocked.is_some() => {
+                let title = match &chart.pending {
+                    Some(pending) => pending.saved.group.name.clone(),
+                    None => self.names_of(chart.query)[chart.spec.dimension].clone(),
+                };
+                self.plot_panel(Some(i), title, cx)
+                    .child(
+                        div()
+                            .py_4()
+                            .child(charts::footnote(blocked.unwrap_or_default())),
+                    )
+                    .into_any_element()
+            }
             Some(Ok(pivot)) if !pivot.groups.is_empty() => {
                 self.plot(view, pivot, cx.theme().mono_font_family.clone(), cx)
             }
@@ -384,9 +522,13 @@ impl Studio {
                     None => "Grouping rows…",
                     _ => "No rows match these filters.",
                 };
-                self.plot_panel(Some(i), self.columns()[chart.spec.dimension].clone(), cx)
-                    .child(div().py_4().child(charts::footnote(status)))
-                    .into_any_element()
+                self.plot_panel(
+                    Some(i),
+                    self.set_of(chart.query).columns()[chart.spec.dimension].clone(),
+                    cx,
+                )
+                .child(div().py_4().child(charts::footnote(status)))
+                .into_any_element()
             }
         };
         div()
@@ -402,28 +544,46 @@ impl Studio {
             .child(content)
     }
 
-    pub(super) fn render_dashboard(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_dashboard(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let count = self.dashboard.charts.len();
         // The title sits where a document's would: large, on the page.
+        let editing = self.board_title.focus_handle(cx).is_focused(window);
         let title = div()
             .ml(px(-8.))
             .max_w(px(760.))
+            .h(px(32.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .when(editing, |title| {
+                title.shadow(chrome::focus_ring(theme::ACCENT))
+            })
             .font_weight(FontWeight::SEMIBOLD)
             .child(
                 Input::new(&self.board_title)
                     .appearance(false)
-                    .with_size(gpui_kit::component::Size::Size(px(23.))),
+                    .with_size(gpui_kit::component::Size::Size(px(23.)))
+                    // Its own height cuts the tails off letters this large.
+                    .h(px(32.))
+                    .line_height(px(28.)),
             );
         let header = h_flex()
             .gap(px(8.))
             .child(charts::footnote("Filters"))
             .child(div().flex_1().min_w_0().child(self.filter_bar(cx)))
-            .child(
-                toggle("dashboard-rows", "View rows", false).on_click(
-                    cx.listener(|this, _, window, cx| this.show_rows(Vec::new(), window, cx)),
-                ),
-            )
-            .when(count < MAX_CHARTS, |row| {
+            .when(!self.mixed(), |row| {
+                row.child(toggle("dashboard-rows", "View rows", false).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.show_rows(this.current, Vec::new(), window, cx)
+                    }),
+                ))
+            })
+            .when(count < MAX_CHARTS && self.queries.iter().any(|q| !q.set.columns().is_empty()), |row| {
                 row.child(toggle("dashboard-import", "Import charts", false)
                     .tooltip(|window, cx| Tooltip::new("Use charts from another view with this dashboard’s data and filters").build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.import_charts(cx))))
@@ -435,7 +595,8 @@ impl Studio {
         let body = v_flex().p(px(16.)).gap(px(10.)).child(title).child(header)
             .when(self.model.joined(), |v| v.child(self.join_summary(cx)))
             .when_some(self.view_notice.clone(), |v, text| v.child(charts::footnote(text)))
-            .child(charts::footnote("Click a mark to filter every chart; click it again to clear. Shift-click shows its rows. Drag a title to move a chart."))
+            .when(count > 0, |v| v.child(charts::footnote("Click a mark to filter every chart; click it again to clear. Shift-click shows its rows. Drag a title to move a chart.")))
+            .when(count == 0, |v| v.child(self.empty_board(cx)))
             .child(h_flex().flex_wrap().items_start().mx(px(-4.)).children(self.dashboard.charts.iter().enumerate()
                 .map(|(i, chart)| self.render_tile(i, chart, cx).into_any_element())));
         h_flex()
@@ -443,6 +604,9 @@ impl Studio {
             .items_start()
             .when(self.filter_field.is_some(), |row| {
                 row.child(self.field_list(cx))
+            })
+            .when(self.queries_open && self.filter_field.is_none(), |row| {
+                row.child(self.query_list(cx))
             })
             .child(
                 div()
@@ -509,7 +673,7 @@ mod tests {
         );
         visual.simulate_click(bar.center(), Default::default());
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(panel.read(cx).filters, europe, "Europe bar at {bar:?}"));
+        cx.update(|cx| assert_eq!(panel.read(cx).applied(0), europe, "Europe bar at {bar:?}"));
         cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);
             panel.update(cx, |studio, cx| {
@@ -525,7 +689,7 @@ mod tests {
                 assert_eq!(figures[1].as_ref().unwrap().value, Some(3.));
                 studio.move_tile(0, 2, cx);
                 assert!(studio.dashboard.charts[2].wide);
-                studio.cross_filter(&[(2, Match::Value("completed".into()))], cx);
+                studio.cross_filter(0, &[(2, Match::Value("completed".into()))], cx);
             });
         })
         .unwrap();
@@ -538,7 +702,7 @@ mod tests {
         cx.update(|cx| {
             panel.update(cx, |studio, cx| {
                 studio.remove_tile(2, cx);
-                studio.cross_filter(&europe, cx);
+                studio.cross_filter(0, &europe, cx);
                 assert_eq!(studio.filters.len(), 1);
                 studio.open_view(cx);
             })
@@ -582,6 +746,8 @@ mod tests {
         }
         set.push(batch.finish());
         let mut chart = Chart {
+            query: 0,
+            pending: None,
             spec: Spec {
                 dimension: 0,
                 period: None,
@@ -656,7 +822,7 @@ mod tests {
                 assert!(studio.dashboard.charts[1].shape == Shape::Kpi);
                 let period = studio.dashboard.results[0].as_ref().unwrap().groups[0].clone();
                 assert!(matches!(period, Match::Period { .. }));
-                studio.cross_filter(&[(1, period)], cx);
+                studio.cross_filter(0, &[(1, period)], cx);
             })
         });
         cx.run_until_parked();
@@ -676,7 +842,7 @@ mod tests {
         std::fs::remove_file(saved).unwrap();
         cx.update(|cx| {
             let studio = panel.read(cx);
-            assert!(matches!(studio.filters[0].1, Match::Period { .. }));
+            assert!(matches!(studio.filters[0].value, Match::Period { .. }));
             let kpi = studio.dashboard.results[1].as_ref().unwrap();
             assert_eq!(kpi.rows, 2);
             assert_eq!(kpi.cells[0][0].as_ref().unwrap().value, Some(-5.));

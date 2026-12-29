@@ -12,6 +12,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
+use crate::chrome::Pressable as _;
 use crate::context_menus::REVEAL_LABEL;
 use crate::recent::{self, RecentProject};
 use crate::theme::{self, color};
@@ -77,9 +78,11 @@ impl Welcome {
             .rounded(px(8.))
             .when(available, |row| {
                 let path = path.clone();
-                row.hover(|s| s.bg(color(0x2e2e32))).on_click(
-                    cx.listener(move |this, _, window, cx| this.open(path.clone(), window, cx)),
-                )
+                row.pressable(project.name.clone())
+                    .hover(|s| s.bg(color(0x2e2e32)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open(path.clone(), window, cx)),
+                    )
             })
             .child(
                 Icon::new(IconName::FolderClosed)

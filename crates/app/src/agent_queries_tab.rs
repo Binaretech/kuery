@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::agent_queries::{AgentQueries, AgentQuery, State};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::query_tab::QueryTab;
 use crate::theme::{self, color};
 use crate::ui::{format_duration, thousands};
@@ -190,6 +190,7 @@ impl AgentQueriesTab {
         };
         h_flex()
             .id(("agent-query", id))
+            .pressable(query.preview.clone())
             .h(px(30.))
             .flex_shrink_0()
             .px_3()
@@ -421,6 +422,7 @@ impl AgentQueriesTab {
 fn action(id: &'static str, label: &'static str, tone: u32) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
+        .pressable(label)
         .h(px(26.))
         .px_2()
         .flex_shrink_0()
@@ -446,7 +448,7 @@ impl Render for AgentQueriesTab {
         v_flex()
             .size_full()
             .bg(color(theme::GROUND))
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .child(self.render_toolbar(cx))
             .child(self.render_rows(cx))
             .children(self.render_details(cx))

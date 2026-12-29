@@ -23,7 +23,7 @@ use kuery_core::plan::{
 };
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pressable as _};
 use crate::theme::{self, color};
 
 /// What the explain buttons and the empty tab say, which differs by the
@@ -379,7 +379,8 @@ impl PlanPanel {
                                 ),
                         )
                         .when_some(node, |row, id| {
-                            row.on_click(cx.listener(move |this, _, _, cx| this.reveal(id, cx)))
+                            row.pressable(insight.title.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| this.reveal(id, cx)))
                         })
                 })),
         )
@@ -599,6 +600,7 @@ impl PlanPanel {
                         row.tooltip(|window, cx| {
                             Tooltip::new("Show this step in the plan").build(window, cx)
                         })
+                        .pressable("Show this step in the plan")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.comparing = false;
                             this.reveal(id, cx);
@@ -1089,6 +1091,7 @@ impl PlanPanel {
         rows.push(
             h_flex()
                 .id(("plan-node", id))
+                .pressable(node.title.clone())
                 .min_h(px(44.))
                 .pl(px(8. + depth as f32 * 22.))
                 .pr_3()
@@ -1108,6 +1111,7 @@ impl PlanPanel {
                             .size(px(12.))
                             .text_color(color(theme::TEXT_TERTIARY)),
                         )
+                        .pressable(if collapsed { "Expand" } else { "Collapse" })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle_children(id, cx);

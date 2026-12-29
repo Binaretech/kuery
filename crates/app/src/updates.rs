@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use kuery_update::{Installation, Update, Updater};
 
+use crate::chrome::Pressable as _;
 use crate::settings;
 use crate::theme::{self, color};
 use crate::ui::notify;
@@ -339,6 +340,7 @@ pub fn status_item(cx: &App) -> AnyElement {
     match status {
         Status::Ready { .. } => div()
             .id("restart-to-update")
+            .pressable("Restart to update")
             .cursor_pointer()
             .text_color(color(theme::ACCENT))
             .child(text)

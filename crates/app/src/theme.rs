@@ -15,6 +15,9 @@ pub const HAIRLINE: u32 = 0x2a2a2e;
 pub const ROW_EVEN: u32 = 0x19191b;
 pub const SELECTION: u32 = 0x0a5fd6;
 pub const ACCENT: u32 = 0x2f86ff;
+/// Behind white text, where the accent falls short of 4.5:1.
+pub const ACCENT_FILL: u32 = 0x1d6ce6;
+pub const ACCENT_FILL_HOVER: u32 = 0x1a62d2;
 pub const TEXT: u32 = 0xececef;
 pub const TEXT_SECONDARY: u32 = 0xaeaeb2;
 pub const TEXT_TERTIARY: u32 = 0x8e8e93;
@@ -50,9 +53,6 @@ pub fn apply(cx: &mut App) {
     theme.sidebar = color(SIDEBAR);
     theme.sidebar_border = color(HAIRLINE);
     theme.status_bar = color(TOOLBAR);
-    theme.primary = color(ACCENT);
-    theme.primary_hover = color(0x4796ff);
-    theme.primary_foreground = color(0xffffff);
     theme.ring = color(ACCENT);
     theme.selection = color(SELECTION).opacity(0.45);
 
@@ -65,9 +65,17 @@ pub fn apply(cx: &mut App) {
     theme.table_active_border = color(SELECTION);
     theme.table_row_border = color(GROUND);
 
-    // Fonts go through `Theme::update` so they also reach the base layer and
-    // the default text styles.
+    // Buttons and fonts read copies of the theme that only `Theme::update`
+    // brings up to date.
     Theme::update(cx, |theme| {
+        theme.primary = color(ACCENT_FILL);
+        theme.primary_hover = color(ACCENT_FILL_HOVER);
+        theme.primary_active = color(ACCENT_FILL_HOVER);
+        theme.primary_foreground = color(0xffffff);
+        theme.button_primary = color(ACCENT_FILL);
+        theme.button_primary_hover = color(ACCENT_FILL_HOVER);
+        theme.button_primary_active = color(ACCENT_FILL_HOVER);
+        theme.button_primary_foreground = color(0xffffff);
         theme.font_family = SANS_FAMILY.into();
         theme.mono_font_family = MONO_FAMILY.into();
     });

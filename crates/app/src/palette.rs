@@ -293,7 +293,7 @@ impl Render for CommandPalette {
                     .px(px(10.))
                     .gap(px(10.))
                     .rounded(px(7.))
-                    .when(selected, |row| row.bg(color(theme::ACCENT)))
+                    .when(selected, |row| row.bg(color(theme::ACCENT_FILL)))
                     .when(!selected, |row| row.hover(|s| s.bg(color(theme::ACTIVE))))
                     .child(icon.size(px(14.)).text_color(color(if selected {
                         0xffffff
@@ -312,7 +312,7 @@ impl Render for CommandPalette {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(color(if selected {
-                                0xdde9ff
+                                0xffffff
                             } else {
                                 theme::TEXT_TERTIARY
                             }))
@@ -327,7 +327,7 @@ impl Render for CommandPalette {
                             .py(px(1.))
                             .rounded(px(4.))
                             .bg(if selected {
-                                gpui_kit::white().opacity(0.18)
+                                gpui_kit::black().opacity(0.2)
                             } else {
                                 color(theme::ACTIVE)
                             })

@@ -18,7 +18,7 @@ use kuery_files::{
 };
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pane as _};
 use crate::commands::{QueryDataFiles, ReloadDataFile};
 use crate::context_menus::item;
 use crate::file_jobs::{self, LoadState};
@@ -406,7 +406,7 @@ impl Render for FileTab {
         let mut content = v_flex()
             .size_full()
             .key_context("FileTab")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::reload_action))
             .child(self.toolbar(cx));
         if self.options {

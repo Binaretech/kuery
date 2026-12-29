@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use crate::assets::AppIcon;
+use crate::chrome::{Pane as _, Pressable as _};
 use crate::commands::{CloseTab, OpenDataFile};
 use crate::context_menus::{copy, item, reveal};
 use crate::data_file_tabs::DataFileTabs;
@@ -171,6 +172,7 @@ impl FileWindow {
             strip = strip.child(
                 h_flex()
                     .id(("tab", index))
+                    .pressable(tab.title(cx))
                     .group(group.clone())
                     .h(px(30.))
                     .max_w(px(240.))
@@ -400,7 +402,7 @@ impl Render for FileWindow {
         v_flex()
             .size_full()
             .key_context("Workspace")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))

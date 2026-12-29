@@ -98,6 +98,7 @@ export const groups = [
           take('Context mentions'),
           take('Review SQL edits'),
           take('Charts from the agent'),
+          take('Tabs the agent works in'),
           take('Kuery tools (MCP)'),
           take('Agent Queries'),
         ],

@@ -72,7 +72,7 @@ use crate::assets::AppIcon;
 use crate::audit;
 #[cfg(test)]
 use crate::audit::AuditRecord;
-use crate::chrome;
+use crate::chrome::{self, Pane as _};
 use crate::collection_sections;
 use crate::connection::{DocDb, Environment};
 use crate::context_menus::{Cell, copy, item};
@@ -1978,7 +1978,7 @@ impl Render for CollectionTab {
             return v_flex()
                 .size_full()
                 .key_context("CollectionTab")
-                .track_focus(&self.focus_handle)
+                .pane(&self.focus_handle)
                 .child(self.render_sections(cx))
                 .child(div().flex_1().min_h_0().child(section))
                 .into_any_element();
@@ -2012,7 +2012,7 @@ impl Render for CollectionTab {
         v_flex()
             .size_full()
             .key_context("CollectionTab")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ReloadCollection, _, cx| {
                 if !this.loading() {
                     this.reload(cx);
