@@ -41,17 +41,18 @@ Windows and Linux.
 | Area | What you can do |
 | --- | --- |
 | **SQL workspace** | Open multiple query tabs; use syntax highlighting, table/column completion and formatting; run a selection or the statement under the cursor. Database queries also support scripts, cancellation, timeouts and an output log. |
-| **[Agent chat](docs/guide.md#agent-chat)** | Choose an agent and the connections and MCP tools to share. Attach tables, results or plans with `@`. Inspect tool calls and review SQL edits block by block. Approve each write and review it before committing. |
+| **[Agent chat](docs/guide.md#agent-chat)** | Choose an agent and the connections and MCP tools to share. Attach tables, results or plans with `@`. Follow each action in plain words, with its SQL one click away, and see which tab the agent is in: it works in tabs of its own. Review SQL edits block by block. Approve each write and review it before committing. |
 | **Database explorer** | Browse connections, schemas, tables, views and driver-supported routines, triggers and types. Filter, sort and page table data on the server; inspect columns, keys, indexes and definitions. |
 | **Local files** | Open CSV/TSV, JSON arrays, JSONL/NDJSON and Parquet. Inspect native/inferred types, adjust CSV options and distinguish a complete file from a limited preview. |
 | **SQL over files** | Use Polars SQL for SELECT, WITH, filters, aggregations, unions and joins across the files registered in a File SQL tab. Queries read complete inputs; the grid limits the displayed output. |
 | **Visualize** | Explore missing values, distinct values, distributions, percentiles, categories and timelines. Compare groups with box plots, cross tabs, time breakdowns and numeric correlations. Analysis runs when requested. |
+| **[Dashboards](docs/guide.md#dashboards-with-several-queries)** | Put several queries in one dashboard, on the same connection or on different ones, with filters shared between them. Join their results inside Kuery, even across servers. A dashboard is saved in the project with its SQL and none of the rows, and runs its queries again when opened. |
 | **Query plans** | Explore supported EXPLAIN output as a tree or graph, inspect step details and compare plans. PostgreSQL plans include timing, row-estimate comparisons and insights. |
 | **Schema diagrams** | Explore tables and foreign keys with crow's-foot relationships, keys-only views and saved card positions. |
 | **Controlled writes** | Start in read-only mode. Use explicit SQL write modes, transaction commit/rollback and impact previews where supported. Table edits are staged and checked before saving. Environment policies govern development, staging and production. |
 | **MongoDB tools** | Browse databases and collections, page through documents with a filter bar, see their sampled schema, indexes and plans, and run mongosh's commands in a console that reads them without evaluating JavaScript. Edit documents with a typed diff, query with read-only SQL translated to the `aggregate` it runs, and watch or stop running operations. |
 | **Redis tools** | Browse keys with SCAN, inspect strings/JSON, hashes, lists, sets, sorted sets and streams, and run commands in a dedicated console. Writes use explicit environment-aware controls. |
-| **Projects & navigation** | Keep connection definitions, saved SQL and diagram positions in a folder-based project. Use recent projects, the command palette, contextual menus, history and configurable shortcuts. |
+| **Projects & navigation** | Keep connection definitions, saved SQL, dashboards and diagram positions in a folder-based project. Use recent projects, the command palette, contextual menus, history and configurable shortcuts. |
 | **Connectivity** | Use driver-specific TLS settings and OpenSSH tunnels. Connection passwords are stored in the operating system's credential store rather than the project file. |
 | **Result workflows** | Copy cells and rows as text, TSV or JSON. Export database SQL query results to CSV, TSV or JSON. File SQL results currently use the shared grid's copy menus. |
 | **Updates** | Release builds check for a newer release at startup and every six hours, download and verify it in the background, and offer to restart into it. The status bar's right corner shows the running version (`Version: 0.3.2`) or the update's progress: `Checking for updates`, `New update available`, `Downloading updates`, then `Restart to update` (click it to restart). Check by hand with **Check for Updates…**; turn the automatic check off with **Toggle Automatic Update Checks**. |
@@ -98,6 +99,20 @@ columns, ranked bars, stacked bars, lines, area, donut, a pivot table with
 totals, scatter and KPIs. Order the groups by value, keep the Top or Bottom N
 (even across thousands of values), and click any mark to see its rows. Charts
 combine into a dashboard that filters together and saves as a view.
+
+### Build a dashboard from several queries
+
+Choose **New Dashboard** in the **+** at the end of the tabs and add new
+queries, saved ones or those of open tabs, from any SQL connection of the
+project. Each chart draws from one of them. Here orders and customers live in
+two databases, and the charts by segment and country use both.
+
+![A Kuery dashboard with three queries: monthly orders, sales by customer segment and country, and customers by segment](docs/screenshots/dashboard-queries.png)
+
+**Combine queries…** joins two of them by a field. Kuery writes the SQL, which
+you can edit, and runs it over their results.
+
+![Combine queries joining orders and customers by customer_id, with the LEFT JOIN that Kuery wrote](docs/screenshots/dashboard-combine.png)
 
 ### Browse a database
 
@@ -297,7 +312,7 @@ modifier used by Kuery's keymap.
 | Insert a newline in the SQL editor | ⌘⇧↵ | Ctrl+Shift+Enter |
 | Format SQL | ⌘⇧F | Ctrl+Shift+F |
 | Cancel query | ⌘. | Ctrl+. |
-| Save a database SQL query | ⌘S | Ctrl+S |
+| Save a database SQL query or a dashboard | ⌘S | Ctrl+S |
 | Close tab | ⌘W | Ctrl+W |
 | Toggle sidebar | ⌘B | Ctrl+B |
 | Toggle agent chat | ⌘⇧A | Ctrl+Shift+A |
@@ -319,6 +334,9 @@ with **Open Keymap File**, then apply edits with **Reload Keymap**.
   produce errors rather than silently discarding values.
 - **Statistics:** Visualize analyzes the current displayed result. Numeric
   statistics use f64; temporal grouping reads timestamp hours as written.
+- **Dashboards:** up to 16 queries, each returning up to 100,000 rows,
+  128 MiB and 128 columns; over that a query fails instead of charting part of
+  its rows. Results of data files cannot be kept in a project dashboard.
 - **File SQL lifecycle:** tabs are temporary and read-only. One statement runs
   at a time; file-path table functions and writes are disabled. Closing a
   source preview does not remove bindings already captured by a SQL tab.

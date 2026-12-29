@@ -1231,8 +1231,10 @@ and keeps the current data, relationships and shared filters.
 In a project, a dashboard can draw from up to 16 queries, on the same
 connection or on different ones. Choose **New Dashboard** in the **+** at the
 end of the tabs, in the **File** menu, or with the **+** next to **Dashboards**
-in the sidebar's Queries view. To add
-queries to the dashboard of a result, choose **Queries** over its charts.
+in the sidebar's Queries view. To add queries to the dashboard of a result,
+choose **Queries** over its charts.
+
+![A dashboard with three queries: monthly orders, sales by customer segment and country, and customers by segment](screenshots/dashboard-queries.png)
 
 **Add query** offers:
 
@@ -1251,6 +1253,8 @@ runs in Kuery ([Polars SQL](#sql-over-open-files)) over the results the
 others returned, so they can come from different servers. It runs again
 whenever one of them has new rows. If the two keys differ in type, `CAST` one
 of them in its query.
+
+![Combine queries joining orders and customers by customer_id, with the LEFT JOIN that Kuery wrote](screenshots/dashboard-combine.png)
 
 Each chart draws from one query. Pick it next to the chart's settings; its
 title in the dashboard says which one it is. A filter applies to every query
