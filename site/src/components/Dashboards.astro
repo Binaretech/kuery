@@ -1,0 +1,68 @@
+---
+import Screenshot from './Screenshot.astro';
+---
+
+<section id="dashboards" class="sec wrap" aria-labelledby="dashboards-title">
+  <div class="intro g12">
+    <h2 class="h2" id="dashboards-title">Several queries in one dashboard</h2>
+    <div class="text">
+      <p>
+        Choose <strong>New Dashboard</strong> in the <strong>+</strong> next to your tabs and add up to 16
+        queries: new ones, saved ones or those of open tabs. They can run on different connections. Each
+        chart draws from the query you pick, and a filter applies to every query that has its field.
+      </p>
+      <p>
+        Your project keeps the dashboard with its SQL and none of the rows. Opening it from the sidebar
+        runs the queries again, read-only.
+      </p>
+    </div>
+  </div>
+  <div class="shots">
+    <figure>
+      <Screenshot file="dashboard-queries.png" sizes="(max-width: 760px) 94vw, 47vw" />
+      <figcaption>
+        Orders come from one SQLite database and customers from another. The charts by segment and country
+        use both.
+      </figcaption>
+    </figure>
+    <figure>
+      <Screenshot file="dashboard-combine.png" sizes="(max-width: 760px) 94vw, 47vw" />
+      <figcaption>
+        Pick two queries and the field they share. Kuery writes the join, you can edit it, and it runs on
+        your computer.
+      </figcaption>
+    </figure>
+  </div>
+  <a class="tlink" href={import.meta.env.BASE_URL + 'docs/studio/#dashboards-with-several-queries'}>
+    Read about dashboards with several queries
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 12h14" />
+      <path d="m13 6 6 6-6 6" />
+    </svg>
+  </a>
+</section>
+
+<style>
+  .intro { align-items: start; row-gap: 16px }
+  .intro .h2 { grid-column: 1 / 6; text-wrap: balance }
+  .text { grid-column: 7 / -1 }
+  .text p, figcaption { color: var(--muted) }
+  .text p + p { margin-top: 12px }
+  strong { font-weight: 500; color: var(--ink) }
+  .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--g); margin: clamp(32px, 4vw, 56px) 0 24px }
+  figure { margin: 0 }
+  figcaption { margin-top: 16px; font-size: 16px; max-width: 52ch }
+  @media (max-width: 760px) {
+    .shots { grid-template-columns: minmax(0, 1fr); row-gap: 40px }
+  }
+</style>
