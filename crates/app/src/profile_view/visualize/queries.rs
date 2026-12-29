@@ -106,6 +106,9 @@ pub(super) struct Loaded {
     pub ran_on: Option<(SharedString, SessionKey)>,
 }
 
+/// The name an agent's query got, and its rows.
+pub(crate) type Added = (String, ResultSet);
+
 /// The names `sql` reads from.
 pub(super) fn relations(sql: &str) -> Vec<String> {
     struct Names(Vec<String>);
@@ -670,6 +673,77 @@ impl Studio {
             self.use_chart(&first);
         }
         self.build_chart(cx);
+    }
+
+    /// Adds the rows an agent's query returned. Gives the name it got.
+    pub(crate) fn add_agent_query(
+        &mut self,
+        db: &Db,
+        name: &str,
+        sql: String,
+        events: Vec<Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Added, String> {
+        let mut set = ResultSet::default();
+        for event in events {
+            match event {
+                Event::Columns(names) => set = ResultSet::new(names),
+                Event::Types(kinds) => set.set_kinds(kinds),
+                Event::Batch(batch) => set.push(batch),
+                _ => {}
+            }
+        }
+        let origin = Origin::Connection {
+            connection: db.name.to_string(),
+            sql,
+        };
+        let loaded = Loaded {
+            set,
+            ran_on: origin_of(db),
+        };
+        self.added(origin, name, loaded, window, cx)
+    }
+
+    /// Combines the queries here for an agent, once `sql` ran.
+    pub(crate) fn cross_agent_queries(
+        &mut self,
+        name: String,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<Result<Added, String>>, String> {
+        if self.inputs(&sql).is_empty() {
+            let names: Vec<_> = self.queries.iter().map(|q| q.name.as_str()).collect();
+            return Err(format!(
+                "Read at least one query of this dashboard by its name: {}.",
+                names.join(", ")
+            ));
+        }
+        let origin = Origin::Combined(sql);
+        let rows = self.fetch(&origin, cx);
+        Ok(cx.spawn_in(window, async move |this, cx| {
+            let rows = rows.await?;
+            this.update_in(cx, |this, window, cx| {
+                this.added(origin, &name, rows, window, cx)
+            })
+            .map_err(|_| "The user closed the dashboard.".to_owned())?
+        }))
+    }
+
+    fn added(
+        &mut self,
+        origin: Origin,
+        name: &str,
+        loaded: Loaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Added, String> {
+        let uid = self
+            .add_query(origin, name, Some(loaded), window, cx)
+            .ok_or(format!("A dashboard has up to {MAX_QUERIES} queries."))?;
+        let query = self.query(uid).expect("just added");
+        Ok((query.name.clone(), query.set.clone()))
     }
 
     // Views ----------------------------------------------------------------

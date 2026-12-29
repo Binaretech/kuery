@@ -871,7 +871,7 @@ impl Studio {
             );
         }
         if object.contains_key("queries") {
-            return Err("Leave out “queries”: a view cannot bring its own.".into());
+            return Err("Leave out “queries”. Add them with add_dashboard_query.".into());
         }
         object
             .entry("filters")

@@ -135,6 +135,18 @@ pub(super) fn describe(operation: &Operation, tab: Option<&str>) -> Wording {
             "Loaded",
             format!("{} into Visualize", a_query(connection, sql)),
         ),
+        AddDashboardQuery {
+            connection, sql, ..
+        } => wording(
+            "Adding",
+            "Added",
+            format!("{} to the dashboard", a_query(connection, sql)),
+        ),
+        CrossDashboardQueries { sql, .. } => wording(
+            "Combining",
+            "Combined",
+            tables(sql).unwrap_or_else(|| "the dashboard’s queries".into()),
+        ),
         ReadStudio {} => wording("Reading", "Read", "the chart on screen"),
         ProposeStudioView { .. } => wording("Suggesting", "Suggested", "a chart"),
         // Never tool calls.

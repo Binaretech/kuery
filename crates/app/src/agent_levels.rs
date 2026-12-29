@@ -144,10 +144,12 @@ impl Operation {
             ProposeEdit { .. } => ("propose_edit", Need::Shown),
             OpenStudio {} => ("open_studio", Need::Shown),
             ReadStudio {} => ("read_studio", Need::Shown),
+            CrossDashboardQueries { .. } => ("cross_dashboard_queries", Need::Shown),
             ProposeStudioView { .. } => ("propose_studio_view", Need::Shown),
             ExplainQuery { .. } => ("explain_query", Need::Estimate),
             QuerySql { .. } => ("query_sql", Need::Query),
             VisualizeQuery { .. } => ("visualize_query", Need::Query),
+            AddDashboardQuery { .. } => ("add_dashboard_query", Need::Query),
             OpenTable(_) => ("open_table", Need::Query),
             RunTab { .. } => ("run_tab", Need::Query),
             ExplainAnalyze { .. } => ("explain_analyze", Need::Measure),
@@ -182,6 +184,7 @@ impl Operation {
             | ProposeEdit { .. }
             | OpenStudio {}
             | ReadStudio {}
+            | CrossDashboardQueries { .. }
             | ProposeStudioView { .. }
             | ListTabs {}
             | ShowTab { .. }
@@ -197,6 +200,7 @@ impl Operation {
             | OpenDiagram { connection, .. }
             | QuerySql { connection, .. }
             | VisualizeQuery { connection, .. }
+            | AddDashboardQuery { connection, .. }
             | ExplainQuery { connection, .. }
             | ExplainAnalyze { connection, .. }
             | RequestWrite { connection, .. } => vec![connection],
@@ -273,7 +277,7 @@ mod tests {
     fn each_level_rules_on_every_tool() {
         use Rule::*;
         let expected = |name: &str| match name {
-            "query_sql" | "visualize_query" | "open_table" | "run_tab" => {
+            "query_sql" | "visualize_query" | "add_dashboard_query" | "open_table" | "run_tab" => {
                 [Refuse, Ask, Allow, Allow]
             }
             "explain_analyze" => [Refuse, Ask, Ask, Ask],
@@ -284,6 +288,7 @@ mod tests {
             | "read_tab"
             | "open_studio"
             | "read_studio"
+            | "cross_dashboard_queries"
             | "propose_edit"
             | "propose_studio_view" => [Refuse, Allow, Allow, Allow],
             "list_connections" | "list_schemas" | "list_tables" | "describe_table"

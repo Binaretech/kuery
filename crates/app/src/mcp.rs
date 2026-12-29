@@ -144,8 +144,14 @@ impl Handler {
             .filter(|tool| {
                 !disabled.contains(tool.name.as_ref())
                     && !(tool.name == "propose_edit" && disabled.contains("read_editor"))
-                    && !(["open_studio", "visualize_query", "propose_studio_view"]
-                        .contains(&tool.name.as_ref())
+                    && !([
+                        "open_studio",
+                        "visualize_query",
+                        "add_dashboard_query",
+                        "cross_dashboard_queries",
+                        "propose_studio_view",
+                    ]
+                    .contains(&tool.name.as_ref())
                         && disabled.contains("read_studio"))
                     && !(tool.name == "read_tab"
                         && (disabled.contains("read_editor") || disabled.contains("read_results")))
@@ -334,6 +340,18 @@ pub enum Operation {
         connection: String,
         sql: String,
     },
+    /// Runs a query and adds its rows to the dashboard on screen, or to a new
+    /// one.
+    AddDashboardQuery {
+        connection: String,
+        name: String,
+        sql: String,
+    },
+    /// Adds a query over the results of the dashboard's other queries.
+    CrossDashboardQueries {
+        name: String,
+        sql: String,
+    },
     ReadStudio {},
     ProposeStudioView {
         view: String,
@@ -345,7 +363,8 @@ const STUDIO_VIEW: &str = "Propose a chart or dashboard for the active Visualize
 Format: {\"title\":\"…\",\"charts\":[CHART,…],\"filters\":[[FIELD,\"value\"],…]} for a dashboard of 1 to 12 charts, or CHART's keys at the top level for one chart. \
 CHART: {\"chart\":\"bars|stacked|lines|area|pivot|kpi|horizontal|donut|scatter\",\"group\":FIELD,\"period\":null|\"Day|Week|Month|Year\" (date fields only),\"split\":null|FIELD,\"measures\":[MEASURE,…] (1 to 12),\"wide\":false,\"sort\":\"natural|descending|ascending\",\"limit\":null|N}. \
 MEASURE: {\"type\":\"rows\"} | {\"type\":\"column\",\"field\":FIELD,\"aggregate\":\"count|sum|avg|min|max|median\"} (numeric fields except count) | {\"type\":\"formula\",\"name\":\"…\",\"expression\":\"SUM(revenue) / COUNT(DISTINCT order_id)\"}, each with an optional \"calculation\":\"percent_of_total|running_total|rank|difference|percent_change\". \
-FIELD: {\"name\":\"column\",\"occurrence\":0}, occurrence counting duplicate names. A filter value of null matches empty values. No relationships.";
+FIELD: {\"name\":\"column\",\"occurrence\":0}, occurrence counting duplicate names. A filter value of null matches empty values. No relationships. \
+When read_studio lists several queries, each CHART also takes \"query\":\"name\", the query it draws from, and a filter applies to every query with that field.";
 
 pub fn tools() -> Vec<Tool> {
     let tool = |name: &'static str, description: &'static str, fields: &[&str], read_only| {
@@ -539,9 +558,21 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "read_studio",
-            "Read the active Visualize tab: its fields and kinds, row count, a sample of rows, and the current chart or dashboard as a Studio view.",
+            "Read the active Visualize tab: its fields and kinds, row count, a sample of rows, and the current chart or dashboard as a Studio view. A dashboard with several queries also lists each one, with its connection, SQL and fields.",
             &[],
             true,
+        ),
+        tool(
+            "add_dashboard_query",
+            "Add one more query to the active Visualize tab, so a dashboard draws from several, on the same or another open connection. Without a Visualize tab in front it starts a new dashboard. Runs one read-only SELECT and keeps all its rows, at most 100000. The user may have to approve it. Returns what read_studio returns, plus the name the query got and a sample of its rows. Charts pick it by that name in propose_studio_view.",
+            &["connection", "name", "sql"],
+            false,
+        ),
+        tool(
+            "cross_dashboard_queries",
+            "Add a query to the active dashboard that joins or combines the results of its other queries, even from different connections. The SQL is one SELECT that reads those queries by name, as tables, and runs in Kuery (Polars SQL), not in a database. Give each output column its own name. Returns what add_dashboard_query returns.",
+            &["name", "sql"],
+            false,
         ),
         tool("propose_studio_view", STUDIO_VIEW, &["view"], false),
         tool(
@@ -698,12 +729,15 @@ mod tests {
             ["read_studio".to_string()].into()
         )));
         let no_reading = Handler::new(["read_studio".to_string()].into());
-        assert!(
-            !no_reading
-                .enabled
-                .iter()
-                .any(|tool| ["open_studio", "visualize_query"].contains(&tool.name.as_ref()))
-        );
+        assert!(!no_reading.enabled.iter().any(|tool| {
+            [
+                "open_studio",
+                "visualize_query",
+                "add_dashboard_query",
+                "cross_dashboard_queries",
+            ]
+            .contains(&tool.name.as_ref())
+        }));
         for (disabled, hidden) in [
             ("read_editor", "read_tab"),
             ("read_results", "read_tab"),

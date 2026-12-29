@@ -67,6 +67,7 @@ impl WorkspaceView {
             | ProposeEdit { .. }
             | OpenStudio {}
             | ReadStudio {}
+            | CrossDashboardQueries { .. }
             | ProposeStudioView { .. } => Some(self.active),
             ShowTab { tab } | ReadTab { tab } | WriteTab { tab, .. } | RunTab { tab } => {
                 self.tabs.iter().position(|open| identifier(open) == *tab)

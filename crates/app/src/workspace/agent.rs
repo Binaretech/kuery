@@ -620,6 +620,100 @@ impl WorkspaceView {
                 return self.read_agent_studio(grants, need, cx);
             }
             ReadStudio {} => return self.read_agent_studio(grants, need, cx),
+            AddDashboardQuery {
+                connection,
+                name,
+                sql,
+            } => {
+                let db = resolve(&connection)?;
+                // The answer also describes what the tab already shows.
+                let studio = match self.tabs.get(self.active) {
+                    Some(Tab::Studio(_)) => Some(self.agent_studio(grants, need, cx)?.0),
+                    _ => None,
+                };
+                let note = format!(
+                    "This reads data, adds it to a dashboard as “{name}” and shares up to \
+                     {MAX_ROWS} rows with the agent."
+                );
+                let kept = Kept {
+                    empty: true,
+                    ..Default::default()
+                };
+                let rows = Some(kept.clone());
+                let job = self.agent_read(
+                    agent,
+                    need,
+                    db.clone(),
+                    &sql,
+                    &note,
+                    rows,
+                    grants,
+                    sessions,
+                    window,
+                    cx,
+                )?;
+                let studio = studio.map(|studio| studio.downgrade());
+                let grants = grants.clone();
+                return Ok(cx.spawn_in(window, async move |this, cx| {
+                    if let Err(message) = job.await {
+                        if message != DECLINED_QUERY {
+                            let outcome = format!("MCP · {message}");
+                            let entry = HistoryEntry::now(&connection, &sql, outcome, true);
+                            this.update(cx, |view, cx| view.record_agent(entry, cx))
+                                .ok();
+                        }
+                        return Err(message);
+                    }
+                    this.update_in(cx, |view, window, cx| {
+                        let current = view.explorer.read(cx).db_by_name(&connection);
+                        if !current.is_some_and(|current| current.same_session(&db)) {
+                            return Err("The connection changed. Run the query again.".to_owned());
+                        }
+                        grants.check(&db, need)?;
+                        let studio = match studio {
+                            Some(studio) => studio
+                                .upgrade()
+                                .filter(|studio| {
+                                    view.tabs.iter().any(|tab| tab.id() == studio.entity_id())
+                                })
+                                .ok_or("The user closed the dashboard.")?,
+                            None => {
+                                view.agent_opens(window, cx, |view, window, cx| {
+                                    view.new_dashboard(&crate::commands::NewDashboard, window, cx)
+                                });
+                                let Some(Tab::Studio(studio)) = view.tabs.get(view.active) else {
+                                    unreachable!("it was just opened")
+                                };
+                                studio.clone()
+                            }
+                        };
+                        let added = studio.update(cx, |studio, cx| {
+                            studio.add_agent_query(&db, &name, sql, kept.take(), window, cx)
+                        })?;
+                        view.read_dashboard(&studio, Some(added), &grants, need, cx)
+                    })
+                    .map_err(|_| "Project closed.")??
+                    .await
+                }));
+            }
+            CrossDashboardQueries { name, sql } => {
+                check_size(&sql)?;
+                let (studio, _) = self.agent_studio(grants, need, cx)?;
+                let job = studio.update(cx, |studio, cx| {
+                    studio.cross_agent_queries(name, sql, window, cx)
+                })?;
+                let studio = studio.downgrade();
+                let grants = grants.clone();
+                return Ok(cx.spawn(async move |this, cx| {
+                    let added = job.await?;
+                    this.update(cx, |view, cx| {
+                        let studio = studio.upgrade().ok_or("The user closed the dashboard.")?;
+                        view.read_dashboard(&studio, Some(added), &grants, need, cx)
+                    })
+                    .map_err(|_| "Project closed.")??
+                    .await
+                }));
+            }
             ProposeStudioView { view } => {
                 let (studio, dbs) = self.agent_studio(grants, need, cx)?;
                 let proposal = studio.read(cx).check_agent_view(&view)?;
@@ -659,10 +753,15 @@ impl WorkspaceView {
         let tab = self.tabs.get(self.active);
         match (operation, tab) {
             (
-                ReadStudio {} | ProposeStudioView { .. } | OpenStudio {},
+                ReadStudio {}
+                | ProposeStudioView { .. }
+                | CrossDashboardQueries { .. }
+                | OpenStudio {},
                 Some(Tab::Studio(studio)),
             ) => self.studio_dbs(studio, cx).unwrap_or_default(),
-            (ReadStudio {} | ProposeStudioView { .. }, _) => Vec::new(),
+            (ReadStudio {} | ProposeStudioView { .. } | CrossDashboardQueries { .. }, _) => {
+                Vec::new()
+            }
             (_, tab) => tab.and_then(|tab| tab.db(cx)).into_iter().collect(),
         }
     }
@@ -697,7 +796,9 @@ impl WorkspaceView {
                     .iter()
                     .try_for_each(|db| check_active(db, grants, need))
             }
-            ReadStudio {} | ProposeStudioView { .. } if forwarding => {
+            ReadStudio {} | ProposeStudioView { .. } | CrossDashboardQueries { .. }
+                if forwarding =>
+            {
                 self.agent_studio(grants, need, cx).map(drop)
             }
             _ => Ok(()),
@@ -811,13 +912,15 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<Task<Answer>, String> {
         let (studio, _) = self.agent_studio(grants, need, cx)?;
-        self.read_dashboard(&studio, grants, need, cx)
+        self.read_dashboard(&studio, None, grants, need, cx)
     }
 
-    /// What the agent reads about `studio`.
+    /// What the agent reads about `studio`, and a sample of the query it just
+    /// added, if any.
     fn read_dashboard(
         &self,
         studio: &Entity<Studio>,
+        added: Option<(String, ResultSet)>,
         grants: &Grants,
         need: (&'static str, Need),
         cx: &mut Context<Self>,
@@ -825,7 +928,14 @@ impl WorkspaceView {
         let dbs = self.check_studio(studio, grants, need, cx)?;
         let (set, mut state) = studio.read(cx).agent_state();
         let job = cx.background_spawn(async move {
-            state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
+            if let Some((name, set)) = added {
+                state["added"] = json!({
+                    "name": name,
+                    "sample": sample(&set).unwrap_or(serde_json::Value::Null),
+                });
+            } else {
+                state["sample"] = sample(&set).unwrap_or(serde_json::Value::Null);
+            }
             Ok(state)
         });
         Ok(share(job, grants, dbs, need, cx))

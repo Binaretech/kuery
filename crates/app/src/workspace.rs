@@ -3137,6 +3137,8 @@ mod tests {
     use crate::agent_levels::{Grants, Level};
     use crate::project::Project;
 
+    mod dashboards;
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "kuery-workspace-{name}-{}",
@@ -4328,7 +4330,7 @@ input()
                 let (name, need) = operation.need();
                 // These need a result or a Visualize tab: see the tests after
                 // this one.
-                if name.contains("studio") {
+                if name.contains("studio") || name == "cross_dashboard_queries" {
                     continue;
                 }
                 // Each tab tool gets a tab of the agent's own.

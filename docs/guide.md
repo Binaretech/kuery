@@ -1683,6 +1683,13 @@ count, a sample of up to 100 rows and the current chart or dashboard in the
 saved-view format. Type `@studio` to attach the same snapshot to a message
 yourself.
 
+For a dashboard with several queries, ask for them: “Build a dashboard with the
+orders of the shop connection and the customers of the CRM, and cross them by
+customer.” The agent adds each query with `add_dashboard_query`, under the same
+levels and approval as `visualize_query`, and joins their results with
+`cross_dashboard_queries`, which runs in Kuery and reaches nothing but the rows
+already in the dashboard. Use `secondary-s` to keep the dashboard in the project.
+
 The agent answers with `propose_studio_view`. Kuery checks the view against
 the tab's fields before asking you, then lists each chart's measures, group
 and split, and each filter. Choose **Show View** to replace the current chart
@@ -1758,6 +1765,8 @@ describe the orders table and open a query to count orders by month.”
 | `visualize_query` | Run a single SELECT or WITH query under the same checks and approval as `query_sql`, and open all its rows in a query tab and in Visualize. Requires `read_studio`. |
 | `open_studio` | Open Visualize on the completed result or data file in the active tab. Requires `read_studio`. |
 | `read_studio` | The active Visualize tab: fields and kinds, row count, a sample of rows and the current chart or dashboard as a saved view. |
+| `add_dashboard_query` | Run a query as `visualize_query` does and add its rows to the dashboard in the active Visualize tab, or to a new one. Requires `read_studio`. |
+| `cross_dashboard_queries` | Add a query that joins or combines the results of the active dashboard's other queries. It runs in Kuery, not in a database. Requires `read_studio`. |
 | `propose_studio_view` | Offer a chart or dashboard for the active Visualize tab. Requires `read_studio`. You choose **Show View** or **Cancel**, and nothing is saved. |
 | `open_query`, `open_diagram` | Open a new SQL tab without executing it or show a schema diagram. |
 | `open_table` | Show you a table's rows in a tab, after your approval at **Ask before each read**. The agent receives none of them. |
