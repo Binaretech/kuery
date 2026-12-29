@@ -1,5 +1,4 @@
-//! The editor of one query of a dashboard: SQL on a connection, or SQL that
-//! crosses the results of the other queries. The query is only added, or
+//! The editor of one query of a dashboard. The query is only added, or
 //! changed, once it ran.
 use super::queries::{Loaded, Origin, read_saved, relations};
 use super::*;
@@ -8,7 +7,7 @@ use crate::file_query_tab::{Source, catalog_tables};
 use gpui_kit::component::input::{Editor, EditorState};
 use kuery_files::JoinKind;
 
-/// The two queries a combined one crosses, and the fields they meet on.
+/// The two queries a combined one joins, and the fields they meet on.
 struct Cross {
     left: u64,
     right: u64,
@@ -272,7 +271,7 @@ impl Studio {
         self.cross(left, right, JoinKind::Left, window, cx);
     }
 
-    /// Crosses `left` with `right` by the first field that has the same name
+    /// Joins `left` with `right` by the first field that has the same name
     /// in both, else by the first of each.
     fn cross(
         &mut self,

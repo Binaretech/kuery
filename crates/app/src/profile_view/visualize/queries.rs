@@ -1,11 +1,5 @@
-//! The queries behind a dashboard. Each keeps its own result, and a chart
-//! names the one it draws from: one opened on a tab's result starts with
-//! that one, and others are added next to it, from any connection of the
-//! project.
-//!
-//! A combined query reads the results of the others instead of a database, so
-//! it can cross rows that come from different servers. It runs in Kuery, and
-//! again whenever one it reads has new rows.
+//! The queries behind a dashboard. A combined one reads the results of the
+//! others in Kuery, and runs again whenever one of them has new rows.
 use super::*;
 use crate::connection::{Db, SessionKey};
 use crate::explorer::Explorer;
@@ -746,9 +740,6 @@ impl Studio {
         Ok((query.name.clone(), query.set.clone()))
     }
 
-    // Views ----------------------------------------------------------------
-
-    /// Opens or closes the list of queries.
     pub(super) fn queries_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         toggle(
             "studio-queries",
@@ -993,7 +984,6 @@ impl Studio {
             )
     }
 
-    /// The queries of the dashboard, at its side.
     pub(super) fn query_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let runs = self
             .queries

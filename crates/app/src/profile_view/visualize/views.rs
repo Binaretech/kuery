@@ -1,8 +1,5 @@
-//! Versioned recipes. A result is never serialized. Portable views hold no SQL
-//! or connection either, and those that do are refused when they come from any
-//! file or the clipboard: only a dashboard of the project, which names its
-//! queries, runs them ([`Board`]).
-//! Filter literals are part of the recipe, including NULL versus empty text.
+//! Versioned recipes: filter literals, never results. Only a dashboard of the
+//! project ([`Board`]) may hold SQL; any other view that does is refused.
 use super::filters::conditions;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -130,7 +127,7 @@ fn parse_period(name: &str) -> Result<Granularity, &'static str> {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct SavedChart {
     pub chart: Shape,
-    /// The query it draws from, in a dashboard with several.
+    /// Set in a dashboard with several queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     query: Option<String>,
     pub group: FieldRef,

@@ -1,10 +1,7 @@
 //! Visualize: one tab for a result's columns, charts and dashboard.
 //!
-//! Columns is the column profile ([`ProfilePanel`]); Chart drags fields from
-//! the result into a chart; Dashboard lays several charts, of one query or
-//! several ([`queries`]), over one set of filters. A
-//! pivot cell and its mark always refer to the same rows, even with duplicate
-//! result column names.
+//! A pivot cell and its mark always refer to the same rows, even with
+//! duplicate result column names.
 mod dashboard;
 mod export;
 mod filters;
@@ -386,7 +383,6 @@ impl Studio {
         studio
     }
 
-    /// Without a query yet.
     fn blank(
         id: gpui_kit::EntityId,
         title: &str,
@@ -776,9 +772,8 @@ impl Studio {
         cx.notify();
     }
 
-    /// Takes in the columns the queries have now. Charts and filters keep to
-    /// their fields by name where the columns changed; a result on its own
-    /// starts over instead.
+    /// Takes in the columns the queries have now. Charts and filters follow
+    /// their fields by name; a result on its own starts over instead.
     fn settle(&mut self) {
         let mixed = self.mixed();
         for q in 0..self.queries.len() {

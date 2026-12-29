@@ -942,8 +942,7 @@ impl WorkspaceView {
     }
 
     /// The connections the rows of a Visualize tab came from. It fails unless
-    /// every one of them is known and still open: the tab its result is from,
-    /// and the connection each query of a dashboard last ran on.
+    /// every one of them is known and still open.
     fn studio_dbs(&self, studio: &Entity<Studio>, cx: &App) -> Result<Vec<Db>, String> {
         let mut dbs: Vec<Db> = Vec::new();
         for source in studio.read(cx).data_sources() {
@@ -990,9 +989,8 @@ impl WorkspaceView {
         Ok((studio.clone(), dbs))
     }
 
-    /// The connections behind `studio`, if the agent may read its data: every
-    /// one must be shared, and it must not join results from other tabs,
-    /// which may come from any connection.
+    /// The connections behind `studio`, if every one is shared. Results joined
+    /// from other tabs are refused: they may come from any connection.
     fn check_studio(
         &self,
         studio: &Entity<Studio>,

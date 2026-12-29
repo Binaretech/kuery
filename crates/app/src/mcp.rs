@@ -206,9 +206,8 @@ impl Handler {
     }
 }
 
-/// The tool of Kuery's that `title` names in an agent's report of a call, if
-/// it names one. Each agent has its own way: `mcp__kuery__query_sql`,
-/// `kuery: query_sql`, `query_sql (kuery MCP Server)`…
+/// The tool of Kuery's that an agent's report names. Each writes it its way:
+/// `mcp__kuery__query_sql`, `kuery: query_sql`, `query_sql (kuery MCP Server)`…
 pub fn reported_tool(title: &str) -> Option<String> {
     let title = title.trim();
     let tool = tools().into_iter().find(|tool| {

@@ -1,6 +1,5 @@
-//! The project's tabs as an agent sees and uses them. It may look at any tab
-//! whose connection the chat shares, and only change, run or close the ones
-//! it opened itself, until the user makes them their own.
+//! The project's tabs, for an agent. It may look at those of connections the
+//! chat shares, and change only the ones it opened, until the user does.
 
 use super::*;
 use crate::mcp::TableArgs;
@@ -315,9 +314,8 @@ impl WorkspaceView {
         Ok(share(job, grants, db, need, cx))
     }
 
-    /// A query tab the agent opened, while it may still change it: it holds
-    /// the SQL the agent left, does not run, is not saved to a file and is not
-    /// in write mode.
+    /// A query tab the agent may still change: it opened it, and the tab holds
+    /// the SQL it left, does not run, has no file and is not in write mode.
     fn own_query(&self, index: usize, cx: &App) -> Result<Entity<QueryTab>, String> {
         let tab = &self.tabs[index];
         let left = self.agent_tabs.get(&tab.id()).ok_or(NOT_YOURS)?;

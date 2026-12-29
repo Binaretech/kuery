@@ -6,7 +6,6 @@ pub(super) const MAX_CHARTS: usize = 12;
 
 #[derive(Clone)]
 pub(super) struct Chart {
-    /// The query it draws from.
     pub query: u64,
     /// Set while its fields are not in the query's columns, because the query
     /// has not run yet or returns others now. The fields below say nothing then.
@@ -152,7 +151,6 @@ impl Chart {
 
 #[derive(Clone, Copy)]
 pub(super) struct Plot {
-    /// The query of the chart.
     pub query: u64,
     pub spec: Spec,
     pub shape: Shape,

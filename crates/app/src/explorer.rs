@@ -2146,8 +2146,6 @@ fn select_sql(dialect: &Dialect, table: &TableRef) -> String {
     dialect.first_rows(&dialect.quote_qualified(&table.schema, &table.name), 100)
 }
 
-/// The sidebar's title row: what it shows, then its actions.
-/// The project's dashboards, by title.
 fn dashboards(project: &Project) -> Vec<(SharedString, PathBuf)> {
     let files = project.dashboards().into_iter();
     files
@@ -2155,6 +2153,7 @@ fn dashboards(project: &Project) -> Vec<(SharedString, PathBuf)> {
         .collect()
 }
 
+/// The sidebar's title row: what it shows, then its actions.
 fn section_header(title: &'static str) -> gpui_kit::Div {
     h_flex()
         .h(px(38.))

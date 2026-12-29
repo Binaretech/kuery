@@ -118,7 +118,6 @@ struct Turn {
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
-    /// How many calls arrived at Kuery.
     calls: u64,
     plan: Option<agent_client_protocol::schema::v1::Plan>,
     note: Option<&'static str>,
@@ -348,7 +347,6 @@ impl AgentPanel {
         self.draft.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// Whether the agent is answering a message.
     pub(crate) fn is_working(&self) -> bool {
         matches!(self.pending, Some(Pending::Waiting { .. }))
     }

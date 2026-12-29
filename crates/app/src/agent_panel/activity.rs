@@ -41,7 +41,6 @@ fn pretty(value: &Value) -> String {
 }
 
 impl Activity {
-    /// What the row says.
     pub fn label(&self) -> &str {
         match &self.wording {
             Some(wording) if self.status == "Done" => &wording.done,
@@ -136,9 +135,8 @@ impl Turn {
         }
     }
 
-    /// Lists a call that arrived at Kuery, in the row of the agent's own
-    /// report of it if there is one, and gives its number. `tab` is the title
-    /// of the tab it names.
+    /// Lists a call that arrived at Kuery and gives its number. It takes the
+    /// row of the agent's own report of it, if there is one.
     pub fn start_call(
         &mut self,
         tool: String,
