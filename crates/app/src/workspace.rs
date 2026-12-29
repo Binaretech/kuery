@@ -924,13 +924,16 @@ impl WorkspaceView {
         Tab::Query(tab)
     }
 
-    fn open_new_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let db = self
-            .tabs
+    /// The connection a new query opens on: the active tab's, or the sidebar's.
+    fn new_query_db(&self, cx: &App) -> Option<Db> {
+        self.tabs
             .get(self.active)
             .and_then(|tab| tab.db(cx))
-            .or_else(|| self.explorer.read(cx).current_db());
-        if let Some(db) = db {
+            .or_else(|| self.explorer.read(cx).current_db())
+    }
+
+    fn open_new_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(db) = self.new_query_db(cx) {
             self.open_query(db, None, None, None, window, cx);
         }
     }
@@ -2861,17 +2864,46 @@ impl WorkspaceView {
                     }),
             );
         }
+        let workspace = cx.weak_entity();
         strip.child(
-            div()
-                .id("new-tab")
-                .h_full()
-                .px_3()
-                .flex()
-                .items_center()
-                .text_color(color(theme::TEXT_SECONDARY))
-                .hover(|s| s.text_color(color(theme::TEXT)))
-                .child("+")
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_query(window, cx))),
+            h_flex().h_full().px_1().flex_shrink_0().child(
+                Button::new("new-tab")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .debug_selector(|| "new-tab".into())
+                    .tooltip("New tab")
+                    .dropdown_menu(move |menu, _, cx| {
+                        // Read when the menu opens: a query needs a connection.
+                        let connected = workspace
+                            .upgrade()
+                            .is_some_and(|view| view.read(cx).new_query_db(cx).is_some());
+                        let (query, dashboard) = (workspace.clone(), workspace.clone());
+                        menu.item(
+                            PopupMenuItem::new("New Query")
+                                .icon(AppIcon::Code)
+                                .action(Box::new(NewQuery))
+                                .disabled(!connected)
+                                .on_click(move |_, window, cx| {
+                                    query
+                                        .update(cx, |this, cx| this.open_new_query(window, cx))
+                                        .ok();
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("New Dashboard")
+                                .icon(AppIcon::Chart)
+                                .action(Box::new(NewDashboard))
+                                .on_click(move |_, window, cx| {
+                                    dashboard
+                                        .update(cx, |this, cx| {
+                                            this.new_dashboard(&NewDashboard, window, cx)
+                                        })
+                                        .ok();
+                                }),
+                        )
+                    }),
+            ),
         )
     }
 

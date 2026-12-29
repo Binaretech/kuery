@@ -397,3 +397,33 @@ async fn the_dashboard_of_a_result_is_kept_with_its_query(cx: &mut TestAppContex
     let refused = ProposeStudioView { view: text };
     assert!(shop.run(cx, refused).await.is_err());
 }
+
+#[gpui::test]
+async fn the_plus_of_the_tabs_offers_a_query_or_a_dashboard(cx: &mut TestAppContext) {
+    let shop = Shop::open(cx, "new-tab-menu").await;
+    let choose = |cx: &mut TestAppContext, keys: &str| {
+        let mut visual = gpui::VisualTestContext::from_window(shop.window, cx);
+        visual.run_until_parked();
+        let plus = visual.debug_bounds("new-tab").unwrap().center();
+        visual.simulate_click(plus, Default::default());
+        visual.run_until_parked();
+        visual.simulate_keystrokes(keys);
+        visual.run_until_parked();
+    };
+    let count = shop.update(cx, |view, _, _| view.tabs.len());
+
+    choose(cx, "escape");
+    assert_eq!(shop.update(cx, |view, _, _| view.tabs.len()), count);
+
+    choose(cx, "down enter");
+    shop.update(cx, |view, _, _| {
+        assert_eq!(view.tabs.len(), count + 1);
+        assert!(matches!(view.tabs[view.active], Tab::Query(_)));
+    });
+
+    choose(cx, "down down enter");
+    shop.update(cx, |view, _, _| {
+        assert_eq!(view.tabs.len(), count + 2);
+        assert!(matches!(view.tabs[view.active], Tab::Studio(_)));
+    });
+}

@@ -1229,8 +1229,9 @@ and keeps the current data, relationships and shared filters.
 #### Dashboards with several queries
 
 In a project, a dashboard can draw from up to 16 queries, on the same
-connection or on different ones. Choose **New Dashboard** in the **File** menu
-or the **+** next to **Dashboards** in the sidebar's Queries view. To add
+connection or on different ones. Choose **New Dashboard** in the **+** at the
+end of the tabs, in the **File** menu, or with the **+** next to **Dashboards**
+in the sidebar's Queries view. To add
 queries to the dashboard of a result, choose **Queries** over its charts.
 
 **Add query** offers:
