@@ -99,6 +99,7 @@ export const groups = [
           take('Review SQL edits'),
           take('Charts from the agent'),
           take('Kuery tools (MCP)'),
+          take('Agent Queries'),
         ],
         'agent-chat.png',
       ),
