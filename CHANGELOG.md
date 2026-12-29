@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/Binaretech/kuery/compare/v0.11.0...v0.12.0) - 2026-12-29
+
+### Added
+
+- *(app)* choose between a query and a dashboard when opening a new tab
+- *(app)* let agents add queries to a dashboard and cross their results
+- *(app)* build dashboards from several queries, joined across connections
+- *(app)* let agents work in their own tabs, and mark the tab they are in
+- *(app)* say in plain words what the agent does, once per action
+- *(app)* let agents open Visualize and build a dashboard from a chat request
+
+### Changed
+
+- *(app)* cut comments that repeat the code
+
+### Fixed
+
+- *(app)* say plainly what dashboard queries, filters and empty details are
+- *(app)* make text on blue buttons and in the list of queries easier to read
+- *(app)* reach every button, tab and list with the keyboard and show where the focus is
+- *(app)* keep the colors and names of a donut's legend in narrow charts
+- *(app)* stop cutting off the bottom of letters in dashboard titles
+
 ## [0.11.0](https://github.com/Binaretech/kuery/compare/v0.10.1...v0.11.0) - 2026-12-28
 
 ### Added
