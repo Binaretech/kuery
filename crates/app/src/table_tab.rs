@@ -986,7 +986,7 @@ impl TableTab {
                                     .h(px(16.))
                                     .px(px(4.))
                                     .rounded(px(8.))
-                                    .bg(color(theme::ACCENT))
+                                    .bg(color(theme::ACCENT_FILL))
                                     .text_color(color(0xffffff))
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::SEMIBOLD)

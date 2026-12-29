@@ -954,7 +954,7 @@ impl Studio {
                         div()
                             .truncate()
                             .text_size(px(11.))
-                            .text_color(color(theme::TEXT_TERTIARY))
+                            .text_color(color(theme::TEXT_SECONDARY))
                             .child(format!("{source} · {status}")),
                     ),
             )

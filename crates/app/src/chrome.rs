@@ -111,18 +111,13 @@ pub fn primary_button(
         .pl(px(10.))
         .pr(px(12.))
         .rounded(px(7.))
-        .bg(color(theme::ACCENT))
+        .bg(color(theme::ACCENT_FILL))
         .text_color(color(0xffffff))
         .font_weight(FontWeight::MEDIUM)
-        .hover(|s| s.bg(color(0x4796ff)))
+        .hover(|s| s.bg(color(theme::ACCENT_FILL_HOVER)))
         .child(icon.into().size(px(12.)))
         .child(label)
-        .children(hint.map(|hint| {
-            div()
-                .text_size(px(11.))
-                .text_color(color(0xffffff).opacity(0.7))
-                .child(hint)
-        }))
+        .children(hint.map(|hint| div().text_size(px(11.)).child(hint)))
 }
 
 /// A small text button for clusters like the transaction pill. `strong`
