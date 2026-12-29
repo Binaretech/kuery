@@ -239,6 +239,7 @@ impl Studio {
                     .child(
                         div()
                             .id(("edit-filter", n))
+                            .pressable(label.clone())
                             .px_2()
                             .py_1()
                             .max_w(px(230.))
@@ -257,6 +258,7 @@ impl Studio {
                     )
                     .child(
                         chrome::pill_button(("remove-filter", n), "×", false)
+                            .aria_label("Remove filter")
                             .tooltip(|window, cx| Tooltip::new("Remove filter").build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_picker(window, cx);
@@ -384,6 +386,7 @@ impl Studio {
                                 let value = value.clone();
                                 div()
                                     .id(("filter-choice", n))
+                                    .pressable(label.clone())
                                     .px_2()
                                     .py_1()
                                     .rounded_md()

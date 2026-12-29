@@ -32,7 +32,7 @@ use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
 use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{AgentQueries, State};
-use crate::chrome;
+use crate::chrome::{self, Pressable as _};
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
 use crate::settings;
@@ -849,6 +849,7 @@ impl AgentPanel {
                     (_, None) => status.child("Responding…").into_any_element(),
                     (_, Some(title)) => status
                         .id("agent-tab")
+                        .pressable(title.clone())
                         .truncate()
                         .cursor_pointer()
                         .hover(|line| line.text_color(color(theme::TEXT)))
@@ -1132,6 +1133,7 @@ impl AgentPanel {
                 .unwrap_or_else(|| format!("Session {}", i + 1));
             v_flex()
                 .id(("resume-session", i))
+                .pressable(title.clone())
                 .gap_1()
                 .p_2()
                 .flex_shrink_0()

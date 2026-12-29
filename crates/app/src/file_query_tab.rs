@@ -1,4 +1,5 @@
 //! SQL over a named set of local files, using the shared SQL editor and grid.
+use crate::chrome::Pane as _;
 use crate::{
     assets::AppIcon,
     chrome,
@@ -531,7 +532,7 @@ impl Render for FileQueryTab {
         v_flex()
             .size_full()
             .key_context("FileQueryTab")
-            .track_focus(&self.focus)
+            .pane(&self.focus)
             .on_action(cx.listener(Self::run))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::format))

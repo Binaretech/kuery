@@ -1,6 +1,7 @@
 //! Activity belongs to a single turn. Never render tool data as executable markup.
 use super::*;
 use crate::agent_queries::AgentQuery;
+use crate::chrome::Pressable as _;
 use agent_client_protocol::schema::v1::{
     ContentBlock, PlanEntryStatus, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
@@ -294,6 +295,7 @@ impl Turn {
             };
             let header = h_flex()
                 .id(("call", i))
+                .pressable(call.label().to_owned())
                 .gap_2()
                 .p_2()
                 .cursor_pointer()

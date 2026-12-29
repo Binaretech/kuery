@@ -82,7 +82,7 @@ use kuery_core::session::{Access, QueryError, RunOptions};
 
 use crate::assets::AppIcon;
 use crate::audit::{self, AuditAction, AuditRecord};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::collection_tab::{open_export, plural_documents, write_batch};
 use crate::completion::{DocumentCompletions, SharedNames, WantFields};
 use crate::connection::{DocDb, Environment};
@@ -2338,6 +2338,7 @@ impl DocumentConsole {
         let button = |id: &'static str, label: String| {
             div()
                 .id(id)
+                .pressable(label.clone())
                 .h(px(20.))
                 .px(px(7.))
                 .flex()
@@ -2435,6 +2436,7 @@ impl DocumentConsole {
             let active = self.panel == panel;
             div()
                 .id(id)
+                .pressable(label)
                 .px(px(10.))
                 .h(px(24.))
                 .flex()
@@ -3270,7 +3272,7 @@ impl Render for DocumentConsole {
             // Its own context: the query tab's shortcuts that mean nothing
             // here (save, format, explain, commit) stay unbound.
             .key_context("DocumentConsole")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::cancel))

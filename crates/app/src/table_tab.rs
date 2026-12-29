@@ -35,7 +35,7 @@ actions!(kuery, [ReloadTable, SaveTableChanges]);
 
 use crate::assets::AppIcon;
 use crate::audit::{self, AuditAction, AuditRecord};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::connection::{Db, ReconnectConnection};
 use crate::context_menus::{Cell, item};
 use crate::definition;
@@ -969,6 +969,7 @@ impl TableTab {
                 row.child(
                     h_flex()
                         .id("filters")
+                        .pressable("Filter")
                         .h(px(30.))
                         .gap(px(6.))
                         .px(px(10.))
@@ -1022,6 +1023,7 @@ impl TableTab {
                             row.child(
                                 div()
                                     .id("clear-sort")
+                                    .pressable("Clear sort")
                                     .size(px(18.))
                                     .flex()
                                     .items_center()
@@ -1061,6 +1063,7 @@ impl TableTab {
                         .text_color(color(if writable { 0xc7c7cc } else { 0x4a4a50 }))
                         .when(writable, |b| {
                             b.hover(|s| s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT)))
+                                .pressable("Add row")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.view = TableView::Data;
                                     this.open_insert(window, cx);
@@ -1550,7 +1553,7 @@ impl Render for TableTab {
         v_flex()
             .size_full()
             .key_context("TableTab")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(|this, _: &SaveTableChanges, _, cx| this.apply_pending(cx)))
             .on_action(cx.listener(|this, _: &ReloadTable, _, cx| {
                 if !this.has_pending() {

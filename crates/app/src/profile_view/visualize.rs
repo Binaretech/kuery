@@ -18,6 +18,7 @@ mod views;
 pub(crate) use views::{Board, DataSource, board_title};
 
 use super::*;
+use crate::chrome::Pane as _;
 use crate::query_tab::{RunQuery, SaveQuery};
 use crate::results::ResultsDelegate;
 use crate::results_pane::ResultsPane;
@@ -155,7 +156,7 @@ impl Render for Studio {
         let root = v_flex()
             .size_full()
             .key_context("Studio")
-            .track_focus(&self.focus)
+            .pane(&self.focus)
             .on_action(cx.listener(|this, _: &SaveQuery, window, cx| {
                 if this.board.is_some() || (this.project.is_some() && this.dashboard.showing()) {
                     this.save_board(window, cx);
@@ -197,6 +198,7 @@ impl Render for Studio {
                         .child(
                             h_flex()
                                 .id("studio-back")
+                                .pressable(back)
                                 .h(px(26.))
                                 .pl(px(4.))
                                 .pr(px(8.))
@@ -234,7 +236,7 @@ impl Render for Studio {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_dashboard(cx))
+                .child(self.render_dashboard(window, cx))
                 .into_any_element()
         } else {
             let width = f32::from(window.viewport_size().width);
@@ -936,6 +938,7 @@ impl Studio {
                                         let used = self.in_use(i);
                                         h_flex()
                                             .id(("visual-field", i))
+                                            .pressable(name.clone())
                                             .h(px(28.))
                                             .gap(px(8.))
                                             .px(px(6.))

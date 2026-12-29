@@ -38,7 +38,7 @@ use kuery_core::session::Session;
 
 use crate::assets::AppIcon;
 use crate::audit::{self, AuditAction, AuditRecord};
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::completion::{SharedCatalog, SqlCompletions};
 use crate::connection::{Db, ReconnectConnection, WriteKind};
 use crate::history::HistoryEntry;
@@ -1994,6 +1994,7 @@ impl QueryTab {
             let active = self.panel_tab == tab && !self.panel_collapsed;
             h_flex()
                 .id(id)
+                .pressable(label)
                 .h(px(26.))
                 .gap(px(6.))
                 .px(px(10.))
@@ -2274,7 +2275,7 @@ impl Render for QueryTab {
         v_flex()
             .size_full()
             .key_context("QueryTab")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::agent_explain))
             .on_action(cx.listener(Self::agent_optimize))
             .on_action(cx.listener(Self::agent_fix))

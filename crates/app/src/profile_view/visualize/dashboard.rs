@@ -465,6 +465,7 @@ impl Studio {
                             "kpi-value",
                             tile.map_or(0, |i| i + 1) * pivot::MAX_SERIES + i,
                         ))
+                        .pressable(name.clone())
                         .flex_grow_1()
                         .min_w(px(125.))
                         .p_2()
@@ -545,12 +546,25 @@ impl Studio {
             .child(content)
     }
 
-    pub(super) fn render_dashboard(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_dashboard(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let count = self.dashboard.charts.len();
         // The title sits where a document's would: large, on the page.
+        let editing = self.board_title.focus_handle(cx).is_focused(window);
         let title = div()
             .ml(px(-8.))
             .max_w(px(760.))
+            .h(px(32.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .when(editing, |title| {
+                title.shadow(chrome::focus_ring(theme::ACCENT))
+            })
             .font_weight(FontWeight::SEMIBOLD)
             .child(
                 Input::new(&self.board_title)

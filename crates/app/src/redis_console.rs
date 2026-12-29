@@ -29,7 +29,7 @@ use gpui_kit::{
 use kuery_core::redis::{Class, classify, command_lines, split_command};
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::completion::RedisCompletions;
 use crate::connection::{Environment, RedisDb};
 use crate::context_menus::item;
@@ -477,6 +477,7 @@ impl ConsoleTab {
             let active = self.panel == panel;
             div()
                 .id(id)
+                .pressable(label)
                 .px(px(10.))
                 .h(px(24.))
                 .flex()
@@ -632,7 +633,7 @@ impl Render for ConsoleTab {
             .size_full()
             // Shares the query tab's run shortcuts (and its editor keys).
             .key_context("QueryTab RedisConsole")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::run_query))
             .on_action(cx.listener(Self::run_all))
             .child(self.render_toolbar(cx))

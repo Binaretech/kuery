@@ -113,6 +113,7 @@ impl Studio {
                         let label = name.clone();
                         div()
                             .id((side, index))
+                            .pressable(name.clone())
                             .px_2()
                             .py_1()
                             .truncate()

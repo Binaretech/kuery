@@ -36,7 +36,7 @@ use crate::agent_queries::AgentQueries;
 use crate::agent_queries_tab::{AgentQueriesEvent, AgentQueriesTab};
 use crate::assets::AppIcon;
 use crate::audit::OpenAuditLog;
-use crate::chrome;
+use crate::chrome::{self, Pane as _, Pressable as _};
 use crate::collection_tab::CollectionTab;
 use crate::commands::{
     ClearRecentProjects, CloseTab, FindInSidebar, NewConnection, NewDashboard, NewQuery,
@@ -2160,6 +2160,7 @@ impl WorkspaceView {
                 .child(
                     h_flex()
                         .id("open-palette")
+                        .pressable("Search tables, queries and commands")
                         .w(px(420.))
                         .h(px(28.))
                         .flex_shrink_0()
@@ -2224,6 +2225,7 @@ impl WorkspaceView {
                             // Labelled, so the agent is easy to find, unlike the plain panel toggles.
                             h_flex()
                                 .id("title-toggle-agent")
+                                .pressable("Toggle Agent Chat")
                                 .h(px(26.))
                                 .px_2()
                                 .gap(px(6.))
@@ -2276,6 +2278,7 @@ impl WorkspaceView {
             let active = visible && current == mode;
             div()
                 .id(id)
+                .pressable(tooltip)
                 .size(px(36.))
                 .flex()
                 .items_center()
@@ -2310,6 +2313,7 @@ impl WorkspaceView {
                       action: fn() -> Box<dyn gpui_kit::Action>| {
             div()
                 .id(id)
+                .pressable(tooltip)
                 .size(px(36.))
                 .flex()
                 .items_center()
@@ -2508,6 +2512,7 @@ impl WorkspaceView {
                     left = left.child(
                         div()
                             .id("stop-allowing-redis-writes")
+                            .pressable("Stop allowing writes")
                             .text_color(color(0xc7c7cc))
                             .hover(|s| s.text_color(color(theme::TEXT)))
                             .child("Stop allowing writes")
@@ -2546,6 +2551,7 @@ impl WorkspaceView {
                     left = left.child(
                         div()
                             .id("stop-allowing-writes")
+                            .pressable("Stop allowing writes")
                             .text_color(color(0xc7c7cc))
                             .hover(|s| s.text_color(color(theme::TEXT)))
                             .child("Stop allowing writes")
@@ -2582,6 +2588,7 @@ impl WorkspaceView {
                     left = left.child(
                         div()
                             .id("stop-allowing-document-writes")
+                            .pressable("Stop allowing writes")
                             .text_color(color(0xc7c7cc))
                             .hover(|s| s.text_color(color(theme::TEXT)))
                             .child("Stop allowing writes")
@@ -2667,6 +2674,7 @@ impl WorkspaceView {
         Some(
             h_flex()
                 .id("agent-queries-running")
+                .pressable(label.clone())
                 .flex_shrink_0()
                 .gap(px(5.))
                 .text_color(color(theme::TEXT))
@@ -2736,6 +2744,7 @@ impl WorkspaceView {
             strip = strip.child(
                 h_flex()
                     .id(("tab", index))
+                    .pressable(title.clone())
                     .group(group.clone())
                     .h(px(30.))
                     .max_w(px(240.))
@@ -3085,7 +3094,7 @@ impl Render for WorkspaceView {
             .relative()
             .size_full()
             .key_context("Workspace")
-            .track_focus(&self.focus_handle)
+            .pane(&self.focus_handle)
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))

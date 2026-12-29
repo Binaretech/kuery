@@ -27,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Div, ElementId, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, Task, Toggled, Window, div, px, relative,
 };
 use kuery_core::compare::{
     self, Aggregate, CompareOptions, Comparison, CorrelationMatrix, MAX_STACKED, Outcome,
@@ -38,7 +38,7 @@ use kuery_core::stats::{
 };
 
 use crate::assets::AppIcon;
-use crate::chrome;
+use crate::chrome::{self, Pressable as _};
 use crate::context_menus::item;
 use crate::profile_charts::{self as charts, CHART_HEIGHT, format_number, message, share};
 use crate::results_pane::Rows;
@@ -55,6 +55,7 @@ pub(crate) use visualize::{
 pub(crate) fn visualize_button() -> Stateful<Div> {
     h_flex()
         .id("visualize")
+        .pressable("Visualize")
         .h(px(26.))
         .gap(px(6.))
         .px(px(10.))
@@ -764,6 +765,7 @@ impl ProfilePanel {
             let (a, b, r) = (*a, *b, *r);
             h_flex()
                 .id(("profile-pair", a * self.columns().len() + b))
+                .pressable(format!("{} and {}", self.columns()[a], self.columns()[b]))
                 .h(px(30.))
                 .px(px(8.))
                 .gap(px(10.))
@@ -869,6 +871,7 @@ impl ProfilePanel {
                                     theme::TEXT_TERTIARY
                                 }))
                                 .cursor_pointer()
+                                .pressable(tip.clone())
                                 .hover(|s| s.border_1().border_color(color(theme::TEXT_TERTIARY)))
                                 .child(signed(r))
                                 .tooltip(move |window, cx| {
@@ -1019,6 +1022,7 @@ impl ProfilePanel {
         let duplicate_rows = (duplicates > 0).then(|| {
             h_flex()
                 .id("profile-duplicates")
+                .pressable("Repeated rows")
                 .gap(px(5.))
                 .px(px(5.))
                 .mx(px(-5.))
@@ -1051,6 +1055,7 @@ impl ProfilePanel {
                 .children(related.into_iter().take(NAMED).map(|(a, b, r)| {
                     h_flex()
                         .id(("profile-related", a * self.columns().len() + b))
+                        .pressable(format!("{} and {}", self.columns()[a], self.columns()[b]))
                         .px(px(5.))
                         .gap(px(5.))
                         .rounded(px(4.))
@@ -1098,6 +1103,7 @@ impl ProfilePanel {
                             let name = self.columns()[index].clone();
                             h_flex()
                                 .id((label, index))
+                                .pressable(name.clone())
                                 .px(px(5.))
                                 .gap(px(5.))
                                 .rounded(px(4.))
@@ -1147,6 +1153,7 @@ impl ProfilePanel {
         let nulls = overview.map(|o| (share(o.nulls, o.rows), o.nulls));
         h_flex()
             .id(("profile-overview-row", index))
+            .pressable(name.clone())
             .group(group.clone())
             .h(px(34.))
             .px(px(8.))
@@ -1263,8 +1270,11 @@ impl ProfilePanel {
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .invisible()
-            .group_hover(group, |s| s.visible())
+            // Not `invisible`, which Tab skips.
+            .opacity(0.)
+            .group_hover(group, |s| s.opacity(1.))
+            .pressable("Hide column")
+            .focus_visible(|s| s.opacity(1.).shadow(chrome::focus_ring(theme::ACCENT)))
             .text_color(color(theme::TEXT_TERTIARY))
             .hover(|s| {
                 s.bg(color(theme::ACTIVE_STRONG))
@@ -1311,6 +1321,7 @@ impl ProfilePanel {
                     .child(
                         h_flex()
                             .id("profile-back")
+                            .pressable("All columns")
                             .h(px(26.))
                             .pl(px(4.))
                             .pr(px(8.))
@@ -1351,6 +1362,7 @@ impl ProfilePanel {
         let name = name.to_string();
         h_flex()
             .id(("profile-row", index))
+            .pressable(name.clone())
             .group(group.clone())
             .h(px(32.))
             .px(px(8.))
@@ -2220,6 +2232,7 @@ fn relation(r: f64) -> String {
 fn text_button(id: &'static str, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
+        .pressable(text)
         .px(px(6.))
         .rounded(px(4.))
         .text_color(color(theme::ACCENT))
@@ -2279,6 +2292,7 @@ fn picker(
 fn action(id: impl Into<ElementId>, icon: AppIcon, text: &'static str) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .pressable(text)
         .h(px(30.))
         .flex_shrink_0()
         .gap(px(7.))
@@ -2343,8 +2357,15 @@ fn stat(label: &'static str, value: String) -> impl IntoElement {
 
 /// A text option of a segmented control.
 fn choice(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+    let text = text.into();
     div()
         .id(id)
+        .pressable(text.clone())
+        .aria_toggled(if active {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .flex()
         .items_center()
         .px(px(10.))
@@ -2358,13 +2379,16 @@ fn choice(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool)
             s.text_color(color(theme::TEXT_TERTIARY))
                 .hover(|s| s.text_color(color(theme::TEXT)))
         })
-        .child(text.into())
+        .child(text)
 }
 
 /// An on/off option, with a check when on.
 fn toggle(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let text = text.into();
     div()
         .id(id)
+        .pressable(text.clone())
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .h(px(30.))
         .flex()
         .items_center()
@@ -2385,5 +2409,5 @@ fn toggle(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> 
                 .hover(|s| s.text_color(color(theme::TEXT)))
         })
         .when(on, |t| t.child(Icon::new(IconName::Check).size(px(12.))))
-        .child(text.into())
+        .child(text)
 }
