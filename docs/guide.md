@@ -1689,7 +1689,7 @@ saved-view format. Type `@studio` to attach the same snapshot to a message
 yourself.
 
 For a dashboard with several queries, ask for them: “Build a dashboard with the
-orders of the shop connection and the customers of the CRM, and cross them by
+orders of the shop connection and the customers of the CRM, and join them by
 customer.” The agent adds each query with `add_dashboard_query`, under the same
 levels and approval as `visualize_query`, and joins their results with
 `cross_dashboard_queries`, which runs in Kuery and reaches nothing but the rows
