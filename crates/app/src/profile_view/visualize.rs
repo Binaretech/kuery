@@ -1180,7 +1180,7 @@ impl Studio {
         div().child(
             picker(
                 "visual-sort",
-                Some((AppIcon::Sort, theme::TEXT_TERTIARY)),
+                Some((AppIcon::Sort.into(), theme::TEXT_TERTIARY)),
                 current.label().into(),
                 current != Sort::Natural,
             )

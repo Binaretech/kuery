@@ -1034,7 +1034,7 @@ impl Studio {
                 row.child(
                     picker(
                         "studio-view",
-                        Some((AppIcon::Save, theme::TEXT_SECONDARY)),
+                        Some((AppIcon::Save.into(), theme::TEXT_SECONDARY)),
                         "View".into(),
                         true,
                     )

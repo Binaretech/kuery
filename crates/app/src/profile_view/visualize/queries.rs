@@ -270,7 +270,7 @@ impl Studio {
         };
         let name = &query.name;
         match &query.state {
-            State::Idle => format!("“{name}” has not run yet. Refresh the dashboard to run it."),
+            State::Idle => format!("“{name}” has not run yet. Choose “Run every query again”."),
             State::Running(_) => format!("Running “{name}”…"),
             State::Waiting => format!("“{name}” waits for the queries it reads."),
             State::Failed(error) => format!("“{name}” failed. {error}"),
@@ -779,7 +779,7 @@ impl Studio {
             .map_or_else(|| "No query".to_owned(), |query| query.name.clone());
         picker(
             "studio-query",
-            Some((AppIcon::Database, theme::TEXT_SECONDARY)),
+            Some((AppIcon::Database.into(), theme::TEXT_SECONDARY)),
             name.into(),
             true,
         )
@@ -813,7 +813,7 @@ impl Studio {
             .any(|query| !query.set.columns().is_empty());
         picker(
             id,
-            Some((AppIcon::Database, theme::TEXT_SECONDARY)),
+            Some((IconName::Plus.into(), theme::TEXT_SECONDARY)),
             "Add query".into(),
             true,
         )
@@ -924,7 +924,7 @@ impl Studio {
             State::Failed(error) => (theme::AMBER, error.clone()),
         };
         let source = match &query.origin {
-            Origin::Tab => "Its tab".to_owned(),
+            Origin::Tab => "Result of a tab".to_owned(),
             Origin::Connection { connection, .. } => connection.clone(),
             Origin::File(path) => format!("Saved · {}", path.with_extension("").display()),
             Origin::Combined(sql) => {
@@ -963,6 +963,8 @@ impl Studio {
                     .ghost()
                     .compact()
                     .icon(IconName::Ellipsis)
+                    .accessibility_label(format!("Options of {}", query.name))
+                    .tooltip("Query options")
                     .dropdown_menu(move |menu, _, _| {
                         menu.item(
                             item("Edit…", &weak, move |this, window, cx| {

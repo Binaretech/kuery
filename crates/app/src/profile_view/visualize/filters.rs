@@ -215,7 +215,7 @@ impl Studio {
             .child(
                 picker(
                     "filter-field",
-                    Some((AppIcon::Filter, theme::TEXT_SECONDARY)),
+                    Some((AppIcon::Filter.into(), theme::TEXT_SECONDARY)),
                     "Add filter".into(),
                     true,
                 )
@@ -292,9 +292,10 @@ impl Studio {
         let weak = cx.entity().downgrade();
         let only = self.filter_only;
         let field = field.clone();
-        let label = only
-            .and_then(|uid| self.query(uid))
-            .map_or_else(|| "Every query with it".to_owned(), |q| q.name.clone());
+        let label = only.and_then(|uid| self.query(uid)).map_or_else(
+            || "Every query with this field".to_owned(),
+            |q| q.name.clone(),
+        );
         Some(
             v_flex()
                 .gap(px(4.))
@@ -302,7 +303,7 @@ impl Studio {
                 .child(
                     picker("filter-reach", None, label.into(), true).dropdown_menu(
                         move |mut menu, _, _| {
-                            let every = (None, "Every query with it".to_owned());
+                            let every = (None, "Every query with this field".to_owned());
                             let each = options.iter().map(|(uid, name)| (Some(*uid), name.clone()));
                             for (reach, name) in std::iter::once(every).chain(each) {
                                 let field = field.clone();

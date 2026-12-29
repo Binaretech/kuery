@@ -346,7 +346,7 @@ impl Turn {
                                     )
                                     .child(div().font_family(crate::assets::MONO_FAMILY).child(
                                         if text.is_empty() {
-                                            "—".to_string()
+                                            "Empty".to_string()
                                         } else {
                                             text
                                         },

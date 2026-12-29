@@ -141,7 +141,7 @@ impl Studio {
         div().child(
             picker(
                 ("visual-calculation", slot),
-                Some((AppIcon::Chart, theme::TEXT_TERTIARY)),
+                Some((AppIcon::Chart.into(), theme::TEXT_TERTIARY)),
                 selected.label().into(),
                 selected != Calculation::Value,
             )

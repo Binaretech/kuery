@@ -173,7 +173,7 @@ impl Studio {
         let weak = cx.entity().downgrade();
         picker(
             "studio-export",
-            Some((AppIcon::Download, theme::TEXT_SECONDARY)),
+            Some((AppIcon::Download.into(), theme::TEXT_SECONDARY)),
             "Export".into(),
             true,
         )

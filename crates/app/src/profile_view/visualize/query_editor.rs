@@ -560,7 +560,7 @@ impl Studio {
             .is_some_and(|draft| *draft.editor.read(cx).text().to_string() != *cross.written);
         option_row()
             .items_center()
-            .child(charts::footnote("Cross"))
+            .child(charts::footnote("Join"))
             .child(left)
             .child(charts::footnote("with"))
             .child(right)
@@ -609,7 +609,7 @@ impl Studio {
                 .unwrap_or_else(|| "Choose a connection".into());
             picker(
                 "draft-connection",
-                Some((AppIcon::Database, theme::TEXT_SECONDARY)),
+                Some((AppIcon::Database.into(), theme::TEXT_SECONDARY)),
                 label.into(),
                 current.is_some(),
             )

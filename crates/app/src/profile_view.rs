@@ -1511,7 +1511,10 @@ impl ProfilePanel {
             .filter(|(_, name)| self.x.as_ref() != Some(*name))
             .map(|(index, name)| (name.clone(), self.kind(index)))
             .collect();
-        let icon = current.as_ref().map(|name| kind_icon(self.kind_of(name)));
+        let icon = current.as_ref().map(|name| {
+            let (icon, tone) = kind_icon(self.kind_of(name));
+            (icon.into(), tone)
+        });
         let text = match &current {
             Some(name) => format!("vs {name}"),
             None => "Compare with".to_string(),
@@ -1558,7 +1561,7 @@ impl ProfilePanel {
             return Some(
                 picker(
                     "profile-analysis",
-                    Some((AppIcon::Chart, theme::TEXT_SECONDARY)),
+                    Some((AppIcon::Chart.into(), theme::TEXT_SECONDARY)),
                     current.label().into(),
                     true,
                 )
@@ -1589,7 +1592,7 @@ impl ProfilePanel {
         Some(
             picker(
                 "profile-analysis",
-                Some((AppIcon::Chart, theme::TEXT_SECONDARY)),
+                Some((AppIcon::Chart.into(), theme::TEXT_SECONDARY)),
                 current.label().into(),
                 true,
             )
@@ -2254,7 +2257,7 @@ fn kind_icon(kind: ColumnKind) -> (AppIcon, u32) {
 /// A dropdown control: icon, text and a chevron.
 fn picker(
     id: impl Into<ElementId>,
-    icon: Option<(AppIcon, u32)>,
+    icon: Option<(Icon, u32)>,
     text: SharedString,
     active: bool,
 ) -> Button {
@@ -2276,9 +2279,7 @@ fn picker(
                 } else {
                     theme::TEXT_TERTIARY
                 }))
-                .children(
-                    icon.map(|(icon, tone)| Icon::new(icon).size(px(13.)).text_color(color(tone))),
-                )
+                .children(icon.map(|(icon, tone)| icon.size(px(13.)).text_color(color(tone))))
                 .child(div().max_w(px(220.)).truncate().child(text))
                 .child(
                     Icon::new(IconName::ChevronDown)
