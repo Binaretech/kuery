@@ -243,21 +243,18 @@ impl AgentPanel {
                         ),
                     );
             }
-            return center
-                .child(heading("New chat".into()))
-                .child(if chat.tools {
-                    "Type @ to add context from your project."
-                } else {
-                    "Attach a query or ask a question about SQL."
-                });
+            return center.child(heading("New chat")).child(if chat.tools {
+                "Type @ to add context from your project."
+            } else {
+                "Attach a query or ask a question about SQL."
+            });
         }
-        let agents = self.available();
-        if agents.is_empty() {
+        if self.available().is_empty() {
             if self.agents.is_none() {
                 return center.child("Looking for agents on this computer…");
             }
             return center
-                .child(heading("No agents found".into()))
+                .child(heading("No agents found"))
                 .child("Kuery uses the agents already on this computer, such as Claude Code, Codex or OpenCode.")
                 .child(
                     h_flex()
@@ -281,50 +278,78 @@ impl AgentPanel {
                         ),
                 );
         }
+        let shared: Vec<_> = self
+            .databases(cx)
+            .iter()
+            .filter(|db| self.permissions.allows(db))
+            .map(|db| (db.name.to_string(), self.permissions.level(db)))
+            .collect();
+        let title = match self.agent_name() {
+            name if name == "The agent" => "Start a chat".to_owned(),
+            name => format!("Chat with {name}"),
+        };
+        let option = |id: &'static str, icon: Icon, title: &'static str, detail: String| {
+            h_flex()
+                .id(id)
+                .pressable(format!("{title}. {detail}"))
+                .items_start()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .cursor_pointer()
+                .hover(|row| row.bg(color(theme::ACTIVE)))
+                .child(icon.size(px(14.)).mt(px(3.)).flex_shrink_0())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(heading(title))
+                        .child(div().text_size(px(12.)).child(detail)),
+                )
+        };
         center
-            .child(heading("Agents on this computer".into()))
-            .child(v_flex().children(agents.into_iter().map(|agent| {
-                let launch = agent.launch().unwrap_or_default();
-                let selected = launch == self.command;
-                h_flex()
-                    .justify_between()
-                    .min_h(px(36.))
-                    .border_b_1()
-                    .border_color(color(theme::HAIRLINE))
+            .child(heading(title))
+            .child(
+                card()
                     .child(
-                        div()
-                            .text_color(color(theme::TEXT))
-                            .truncate()
-                            .child(agent.name.clone()),
+                        option(
+                            "start-with-tools",
+                            Icon::new(AppIcon::Database),
+                            "With Kuery tools",
+                            parts::reach(&shared),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.connect(true, false, window, cx)
+                            }),
+                        ),
                     )
-                    .child(if selected {
-                        div()
-                            .px_2()
-                            .text_size(px(12.))
-                            .text_color(color(theme::GREEN))
-                            .child("Selected")
-                            .into_any_element()
-                    } else {
-                        Button::new(gpui_kit::SharedString::from(format!("pick-{}", agent.name)))
-                            .ghost()
-                            .small()
-                            .label("Use")
-                            .accessibility_label(format!("Use {}", agent.name))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.use_provider(launch.clone(), cx);
-                                this.focus(window, cx);
-                            }))
-                            .into_any_element()
-                    })
-            })))
+                    .child(
+                        option(
+                            "start-chat-only",
+                            Icon::new(IconName::MessageSquareText),
+                            "Chat only",
+                            "Kuery shares only what you attach".into(),
+                        )
+                        .border_t_1()
+                        .border_color(color(theme::HAIRLINE))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.connect(false, false, window, cx)
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("start-permissions")
+                        .ghost()
+                        .small()
+                        .label("Permissions…")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_permissions(cx))),
+                ),
+            )
     }
-}
-
-fn heading(text: String) -> impl IntoElement {
-    div()
-        .text_color(color(theme::TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .child(text)
 }
 
 #[cfg(test)]
@@ -389,6 +414,23 @@ pub(super) fn check_states(
                 command: "opencode acp".into(),
             },
         ]);
+    });
+    draw(&mut |panel, _| panel.error = Some("Could not save the level.".into()));
+    draw(&mut |panel, cx| {
+        assert_eq!(panel.view(), View::Chat);
+        panel.error = None;
+        panel.open_permissions(cx);
+        assert_eq!(panel.view(), View::Permissions);
+    });
+    draw(&mut |panel, cx| {
+        panel.editing_permissions = false;
+        let db = panel.databases(cx).remove(0);
+        panel.mock_tools(&db, async_channel::bounded(1).0);
+        panel.conversation.as_mut().unwrap().history = Some(History {
+            sessions: vec![SessionInfo::new("1", "/tmp")],
+            ..Default::default()
+        });
+        assert_eq!(panel.view(), View::History);
     });
     draw(&mut |panel, cx| {
         let db = panel.databases(cx).remove(0);

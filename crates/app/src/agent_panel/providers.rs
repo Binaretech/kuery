@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::assets::AppIcon;
 use crate::settings::{AgentConfig, CustomAgent};
 use gpui_kit::SharedString;
 
@@ -159,7 +158,7 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.focus(window, cx);
         cx.notify();
@@ -696,55 +695,6 @@ impl AgentPanel {
                     ),
             )
     }
-
-    pub(super) fn settings_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        h_flex()
-            .flex_1()
-            .gap_1()
-            .child(
-                Button::new("close-agent-settings")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::ArrowLeft).size(px(14.)))
-                    .accessibility_label("Back to chat")
-                    .tooltip("Back to chat")
-                    .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Agent settings"),
-            )
-    }
-}
-
-fn card() -> gpui_kit::Div {
-    v_flex()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(color(theme::HAIRLINE))
-        .bg(color(theme::GROUND))
-        .overflow_hidden()
-}
-
-fn section_title(title: &'static str, action: Option<Button>) -> impl IntoElement {
-    h_flex()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color(theme::TEXT_SECONDARY))
-                .child(title.to_uppercase()),
-        )
-        .children(action)
-}
-
-fn note(text: &'static str) -> impl IntoElement {
-    div()
-        .text_size(px(12.))
-        .text_color(color(theme::TEXT_TERTIARY))
-        .child(text)
 }
 
 fn field_label(text: &'static str) -> impl IntoElement {

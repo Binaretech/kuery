@@ -185,7 +185,7 @@ impl AgentPanel {
                     .py_1()
                     .child(text.to_owned())
             };
-            let mut row = v_flex().flex_shrink_0().gap_1();
+            let mut row = v_flex().flex_shrink_0().gap_1().text_size(px(12.));
             if block.before == block.after {
                 return row.child(code(&block.before, theme::TEXT_SECONDARY));
             }
@@ -213,6 +213,7 @@ impl AgentPanel {
             .justify_between()
             .child(
                 Button::new("reject-edit")
+                    .ghost()
                     .small()
                     .label("Reject")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -252,9 +253,9 @@ impl AgentPanel {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
-                    .child(format!("Review SQL · {}", review.target.title)),
+                    .child(review.target.title.clone()),
             )
-            .child("Applies to the editor only. Use Undo to revert.")
+            .child(note("Applies to the editor only. Use Undo to revert."))
             .child(
                 v_flex()
                     .id("agent-diff")
