@@ -193,25 +193,11 @@ impl Render for Studio {
                 .child(
                     bar()
                         .child(
-                            h_flex()
-                                .id("studio-back")
-                                .pressable(back)
-                                .h(px(26.))
-                                .pl(px(4.))
-                                .pr(px(8.))
-                                .gap(px(4.))
-                                .rounded(px(6.))
-                                .text_color(color(theme::TEXT_SECONDARY))
-                                .hover(|s| {
-                                    s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT))
-                                })
-                                .child(Icon::new(IconName::ChevronLeft).size(px(13.)))
-                                .child(back)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.details = None;
-                                    window.focus(&this.focus, cx);
-                                    cx.notify();
-                                })),
+                            back_button(back).on_click(cx.listener(|this, _, window, cx| {
+                                this.details = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
                         )
                         .child(charts::footnote("Underlying rows")),
                 )
@@ -243,7 +229,13 @@ impl Render for Studio {
                 .child(self.render_chart(cx.theme().mono_font_family.clone(), width, cx))
                 .into_any_element()
         };
-        root.child(self.top_bar(cx)).child(page)
+        // A dashboard of the project has its own header, and no pages.
+        let bar = match (&self.board, self.page()) {
+            (Some(_), Page::Dashboard) => None,
+            (Some(_), page) => Some(self.board_bar(page, cx).into_any_element()),
+            (None, _) => Some(self.top_bar(cx).into_any_element()),
+        };
+        root.children(bar).child(page)
     }
 }
 
@@ -256,6 +248,21 @@ fn bar() -> Div {
         .gap(px(10.))
         .border_b_1()
         .border_color(color(theme::HAIRLINE))
+}
+
+fn back_button(text: &'static str) -> Stateful<Div> {
+    h_flex()
+        .id("studio-back")
+        .pressable(text)
+        .h(px(26.))
+        .pl(px(4.))
+        .pr(px(8.))
+        .gap(px(4.))
+        .rounded(px(6.))
+        .text_color(color(theme::TEXT_SECONDARY))
+        .hover(|s| s.bg(color(theme::ACTIVE)).text_color(color(theme::TEXT)))
+        .child(Icon::new(IconName::ChevronLeft).size(px(13.)))
+        .child(text)
 }
 
 /// The pages of Visualize, in the order of the switch.
@@ -475,11 +482,9 @@ impl Studio {
 
     /// The rows the page draws: all of them, or those the filters keep.
     fn scope_text(&self) -> String {
+        // Each query has its own count, in the list.
         if self.page() == Page::Dashboard && self.mixed() {
-            return match self.queries.len() {
-                1 => "1 query".into(),
-                n => format!("{n} queries"),
-            };
+            return String::new();
         }
         let total = self.set().rows();
         let kept = match self.page() {
@@ -525,7 +530,7 @@ impl Studio {
                 Page::Chart,
             ),
         ];
-        if charts > 0 || self.board.is_some() {
+        if charts > 0 {
             pages.push((
                 "studio-page-dashboard",
                 AppIcon::Activity,
@@ -557,9 +562,6 @@ impl Studio {
                     }),
             )
             .child(div().flex_1())
-            .when(page == Page::Dashboard && self.project.is_some(), |row| {
-                row.child(self.queries_toggle(cx))
-            })
             .when(page != Page::Columns && self.formula.is_none(), |row| {
                 row.when(self.current_on_tab(), |row| {
                     row.child(
@@ -576,6 +578,37 @@ impl Studio {
                     )
                 })
                 .child(self.view_actions(cx))
+            })
+    }
+
+    /// The strip over a chart or the columns of a query of a dashboard: what
+    /// it is, its query and the way back.
+    fn board_bar(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = page == Page::Columns;
+        let new = self.dashboard.editing == Some(self.dashboard.charts.len());
+        bar()
+            .when(columns, |row| {
+                row.child(
+                    back_button("Back to dashboard").on_click(
+                        cx.listener(|this, _, _, cx| this.show_page(Page::Dashboard, cx)),
+                    ),
+                )
+            })
+            .when(!columns, |row| {
+                row.child(div().font_weight(FontWeight::SEMIBOLD).child(if new {
+                    "New chart"
+                } else {
+                    "Edit chart"
+                }))
+            })
+            .child(self.query_picker(cx))
+            // The columns page counts its rows itself.
+            .when(!columns, |row| {
+                row.child(charts::footnote(self.scope_text()))
+            })
+            .child(div().flex_1())
+            .when(!columns && self.formula.is_none(), |row| {
+                row.child(self.dashboard_actions(cx))
             })
     }
 
@@ -619,10 +652,7 @@ impl Studio {
 
     pub(crate) fn status(&self) -> String {
         if self.mixed() {
-            return match self.queries.len() {
-                1 => "1 query".into(),
-                n => format!("{n} queries"),
-            };
+            return String::new();
         }
         self.scope()
             .cloned()
@@ -1241,7 +1271,9 @@ impl Studio {
             (Shape::Kpi, AppIcon::Gauge, "KPI"),
         ];
         h_flex()
-            .h(px(46.))
+            .min_h(px(46.))
+            .py(px(8.))
+            .flex_wrap()
             .flex_shrink_0()
             .px(px(16.))
             .gap(px(10.))
@@ -1263,7 +1295,9 @@ impl Studio {
             })
             .child(div().flex_1())
             .when(
-                !self.dashboard.charts.is_empty() && !self.dashboard.showing(),
+                self.board.is_none()
+                    && !self.dashboard.charts.is_empty()
+                    && !self.dashboard.showing(),
                 |row| {
                     row.child(charts::footnote(format!(
                         "Chart for {}",
@@ -1275,7 +1309,7 @@ impl Studio {
                     )))
                 },
             )
-            .when(self.formula.is_none(), |row| {
+            .when(self.board.is_none() && self.formula.is_none(), |row| {
                 row.child(self.dashboard_actions(cx))
             })
     }
@@ -2578,6 +2612,10 @@ fn mark_with(
             thousands(cell.rows as u64)
         )
     });
+    let tip = match view.tile {
+        Some(_) => format!("{tip}\nClick to filter, Shift-click for its rows"),
+        None => tip,
+    };
     // Each caller sets the hover: GPUI takes one hover style per element.
     mark.cursor_pointer()
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

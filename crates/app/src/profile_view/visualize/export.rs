@@ -1,6 +1,8 @@
 //! Export an immutable snapshot of the displayed aggregates. No query,
 //! source handles or underlying rows cross the rendering boundary.
 use super::*;
+use gpui_kit::WeakEntity;
+use gpui_kit::component::menu::PopupMenu;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -177,20 +179,45 @@ impl Studio {
             "Export".into(),
             true,
         )
-        .dropdown_menu(move |mut menu, _, _| {
-            for (name, format) in [
-                ("Offline report (.html)", Format::Html),
-                ("PNG image", Format::Png),
-                ("SVG image", Format::Svg),
-                ("PDF document", Format::Pdf),
-                ("Aggregated data (.csv)", Format::Csv),
-            ] {
-                menu = menu.item(item(name, &weak, move |this, _, cx| {
-                    this.export(format, cx)
-                }));
-            }
-            menu
-        })
+        .dropdown_menu(move |menu, _, _| Self::export_items(menu, &weak))
+    }
+
+    /// What else a dashboard of the project does.
+    pub(super) fn board_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let full = self.dashboard.charts.len() >= dashboard::MAX_CHARTS;
+        Button::new("board-menu")
+            .ghost()
+            .compact()
+            .h(px(30.))
+            .icon(IconName::Ellipsis)
+            .accessibility_label("Dashboard options")
+            .tooltip("Dashboard options")
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu
+                    .item(
+                        item("Import charts…", &weak, |this, _, cx| {
+                            this.import_charts(cx)
+                        })
+                        .disabled(full),
+                    )
+                    .separator()
+                    .label("Export");
+                Self::export_items(menu, &weak)
+            })
+    }
+
+    fn export_items(mut menu: PopupMenu, weak: &WeakEntity<Self>) -> PopupMenu {
+        for (name, format) in [
+            ("Offline report (.html)", Format::Html),
+            ("PNG image", Format::Png),
+            ("SVG image", Format::Svg),
+            ("PDF document", Format::Pdf),
+            ("Aggregated data (.csv)", Format::Csv),
+        ] {
+            menu = menu.item(item(name, weak, move |this, _, cx| this.export(format, cx)));
+        }
+        menu
     }
 
     fn export(&mut self, format: Format, cx: &mut Context<Self>) {

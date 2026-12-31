@@ -999,6 +999,18 @@ impl Studio {
         })
     }
 
+    /// Shown while there are changes to save.
+    pub(super) fn save_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.is_dirty().then(|| {
+            toggle("save-board", "Save", false)
+                .text_color(color(theme::TEXT))
+                .child(chrome::dot(theme::AMBER))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.save_board(window, cx);
+                }))
+        })
+    }
+
     /// Saving, opening and sharing the view; then its export.
     pub(super) fn view_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
@@ -1008,26 +1020,12 @@ impl Studio {
             "Save view to a file…"
         };
         let mixed = self.mixed();
-        let project = self.project.is_some() && self.dashboard.showing();
-        let dirty = self.is_dirty();
-        let saved = !dirty && self.board_path().is_some();
+        let charts = self.dashboard.showing();
+        let project = self.project.is_some() && charts;
         h_flex()
             .gap(px(8.))
-            .when(self.board.is_some(), |row| {
-                row.child(
-                    toggle("save-board", if saved { "Saved" } else { "Save" }, false)
-                        .when(dirty, |button| {
-                            button
-                                .text_color(color(theme::TEXT))
-                                .child(chrome::dot(theme::AMBER))
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_board(window, cx);
-                        })),
-                )
-            })
             // A dashboard with queries of its own only lives in its project.
-            .when(!mixed || self.board.is_none(), |row| {
+            .when(self.board.is_none(), |row| {
                 row.child(
                     picker(
                         "studio-view",
@@ -1055,6 +1053,11 @@ impl Studio {
                             cx.emit(SourceRequest::Open)
                         }))
                         .item(item(save, &weak, |this, _, cx| this.save_view(cx)))
+                        .when(charts, |menu| {
+                            menu.item(item("Import charts…", &weak, |this, _, cx| {
+                                this.import_charts(cx)
+                            }))
+                        })
                         .separator()
                         .item(item("Copy editable view", &weak, |this, _, cx| {
                             this.copy_view(cx)
