@@ -4325,6 +4325,51 @@ input()
     }
 
     #[gpui::test]
+    async fn trying_a_message_again_asks_again_before_each_write(cx: &mut TestAppContext) {
+        use crate::agent_queries::State::*;
+        use kuery_core::session::{RunOptions, collect};
+        let dir = temp_dir("agent-retry-write");
+        let (window, workspace, panel, db, requests) = open_agent_chat(cx, &dir);
+        let create = "create table items (id integer)";
+        collect(
+            db.session
+                .run_autocommit(create.into(), RunOptions::default()),
+        )
+        .await
+        .unwrap();
+        panel.update(cx, |panel, cx| panel.test_level(&db, Level::Write, cx));
+        let write = || crate::mcp::Operation::RequestWrite {
+            connection: "local".into(),
+            sql: "insert into items values (1)".into(),
+        };
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        let first = call(&calls, write());
+        let_it_run(cx);
+        cx.simulate_prompt_answer("Run in Transaction");
+        assert_eq!(first.await.unwrap().unwrap()["affected"], 1);
+        assert_eq!(agent_states(&workspace, cx), [Done]);
+
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_retry(&requests, window, cx))
+            })
+            .unwrap();
+        let_it_run(cx);
+        assert!(!cx.has_pending_prompt(), "nothing runs by itself");
+        let again = call(&calls, write());
+        let_it_run(cx);
+        assert_eq!(agent_states(&workspace, cx), [Done, Approval]);
+        cx.simulate_prompt_answer("Cancel");
+        assert!(again.await.unwrap().is_err());
+        assert_eq!(agent_states(&workspace, cx), [Done, Cancelled]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     async fn every_tool_follows_the_level_of_its_connection(cx: &mut TestAppContext) {
         use crate::agent_levels::{Need, Rule};
         use crate::mcp::Operation;

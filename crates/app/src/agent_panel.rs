@@ -32,6 +32,7 @@ use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
 use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{AgentQueries, State};
+use crate::assets::AppIcon;
 use crate::chrome::{self, Pressable as _};
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
@@ -115,6 +116,8 @@ impl Permissions {
 struct Turn {
     question: String,
     context: Vec<String>,
+    /// What `context` names, to send it again. Only the last turn keeps it.
+    attached: mentions::Attachments,
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
@@ -599,11 +602,7 @@ impl AgentPanel {
         {
             return;
         }
-        let agent: SharedString = match self.agent_name() {
-            name if name == "The agent" => "Agent".into(),
-            name => name.into(),
-        };
-        let Some(chat) = &mut self.conversation else {
+        let Some(chat) = &self.conversation else {
             self.connect(false, false, window, cx);
             if let Some(chat) = &mut self.conversation {
                 chat.first_message = Some(text);
@@ -621,17 +620,90 @@ impl AgentPanel {
                 return;
             }
         };
+        if self.deliver(prompt, window, cx) {
+            let attached = std::mem::take(&mut self.context);
+            self.start_turn(text, attached);
+            self.picker = Default::default();
+            self.draft
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.focus(window, cx);
+        }
+    }
+
+    /// Whether the last message can be sent again to the agent that got it.
+    fn can_retry(&self) -> bool {
+        self.conversation.is_some()
+            && !self.busy()
+            && self
+                .turns
+                .last()
+                .is_some_and(|turn| !turn.question.is_empty() || !turn.context.is_empty())
+    }
+
+    /// Sends the last message again, as a new turn: the agent remembers the
+    /// first attempt, and what that one ran stays in view. The draft stays.
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_retry() {
+            return;
+        }
+        let (Some(chat), Some(turn)) = (&self.conversation, self.turns.last()) else {
+            return;
+        };
+        let Ok(prompt) = turn
+            .attached
+            .prompt(&turn.question, &self.workspace, &chat.grants, cx)
+        else {
+            self.error = Some(
+                "The context of this message changed or is no longer shared. Attach it again in a new message."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        if self.deliver(prompt, window, cx)
+            && let Some(turn) = self.turns.last_mut()
+        {
+            let question = turn.question.clone();
+            let attached = std::mem::take(&mut turn.attached);
+            self.start_turn(question, attached);
+            self.focus(window, cx);
+        }
+    }
+
+    fn start_turn(&mut self, question: String, attached: mentions::Attachments) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.attached = Default::default();
+        }
+        self.turns.push(Turn {
+            question,
+            context: attached.labels(),
+            attached,
+            ..Default::default()
+        });
+        self.scroll.scroll_to_bottom();
+    }
+
+    /// Gives `prompt` to the agent and answers its tool calls, each one under
+    /// the permissions of that moment. Whether it was sent.
+    fn deliver(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let agent: SharedString = match self.agent_name() {
+            name if name == "The agent" => "Agent".into(),
+            name => name.into(),
+        };
+        let Some(chat) = &self.conversation else {
+            return false;
+        };
         let (stop, cancel) = oneshot::channel();
         let (calls, incoming) = async_channel::bounded::<mcp::Call>(4);
-        if chat
+        let sent = chat
             .prompts
             .try_send(Command::Prompt(Prompt {
                 text: prompt,
                 cancel,
                 calls,
             }))
-            .is_err()
-        {
+            .is_ok();
+        if !sent {
             self.error = Some("Could not send the message. Reconnect the agent.".into());
         } else {
             let workspace = self.workspace.clone();
@@ -701,19 +773,9 @@ impl AgentPanel {
             });
             self.pending = Some(Pending::Waiting { stop, _calls: task });
             self.error = None;
-            self.turns.push(Turn {
-                question: text,
-                context: self.context.labels(),
-                ..Default::default()
-            });
-            self.context = Default::default();
-            self.picker = Default::default();
-            self.draft
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.scroll.scroll_to_bottom();
-            self.focus(window, cx);
         }
         cx.notify();
+        sent
     }
 
     fn attach_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,6 +798,7 @@ impl AgentPanel {
     }
 
     fn transcript(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_retry = self.can_retry();
         v_flex()
             .id("agent-transcript")
             .flex_1()
@@ -825,23 +888,42 @@ impl AgentPanel {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child("Agent"),
                             )
-                            .when(!turn.reply.is_empty(), |row| {
-                                row.child(
-                                    Button::new(("copy-reply", index))
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Copy)
-                                        .tooltip("Copy reply")
-                                        .accessibility_label("Copy reply")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(turn) = this.turns.get(index) {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    turn.reply.clone(),
-                                                ));
-                                            }
-                                        })),
-                                )
-                            }),
+                            .child(
+                                h_flex()
+                                    .when(can_retry && index + 1 == self.turns.len(), |row| {
+                                        row.child(
+                                            Button::new("retry-message")
+                                                .ghost()
+                                                .small()
+                                                .icon(Icon::new(AppIcon::Reload))
+                                                .debug_selector(|| "retry-message".into())
+                                                .tooltip("Try again")
+                                                .accessibility_label("Try again")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.retry(window, cx)
+                                                })),
+                                        )
+                                    })
+                                    .when(!turn.reply.is_empty(), |row| {
+                                        row.child(
+                                            Button::new(("copy-reply", index))
+                                                .ghost()
+                                                .small()
+                                                .icon(IconName::Copy)
+                                                .tooltip("Copy reply")
+                                                .accessibility_label("Copy reply")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(turn) = this.turns.get(index) {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                turn.reply.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                    }),
+                            ),
                     )
                     .child(turn.activity(index, &self.queries, cx))
                     .when(!turn.reply.is_empty(), |column| {
@@ -1420,6 +1502,7 @@ pub(crate) fn check_draft(
     .unwrap();
     cx.run_until_parked();
     check_copy_message(panel, window, cx);
+    check_retry(panel, &requests, &prompt.text, window, cx);
 }
 
 #[cfg(test)]
@@ -1440,6 +1523,59 @@ fn check_copy_message(
     visual.simulate_click(copy, Default::default());
     let copied = visual.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(question));
+}
+
+#[cfg(test)]
+fn check_retry(
+    panel: &Entity<AgentPanel>,
+    requests: &async_channel::Receiver<Command>,
+    sent: &str,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel
+                .draft
+                .update(cx, |draft, cx| draft.set_value("Later", window, cx));
+            panel.scroll.set_offset(Default::default());
+            cx.notify();
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    let retry = visual.debug_bounds("retry-message").unwrap().center();
+    visual.simulate_click(retry, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("retry-message").is_none());
+    let Ok(Command::Prompt(again)) = requests.try_recv() else {
+        panic!("the message was not sent again")
+    };
+    assert_eq!(again.text, sent, "with the same context");
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            assert_eq!(panel.turns.len(), 2);
+            assert!(panel.turns[0].reply.starts_with("One row."));
+            assert!(panel.turns[0].attached.is_empty());
+            assert_eq!(panel.turns[1].question, panel.turns[0].question);
+            assert_eq!(panel.turns[1].context, panel.turns[0].context);
+            assert!(panel.turns[1].reply.is_empty());
+            assert_eq!(panel.draft.read(cx).value().as_ref(), "Later");
+
+            // Not while the agent responds.
+            panel.retry(window, cx);
+            assert!(requests.is_empty());
+            panel.receive(Event::Finished(StopReason::Cancelled), window, cx);
+            assert!(panel.can_retry());
+            panel
+                .draft
+                .update(cx, |draft, cx| draft.set_value("", window, cx));
+            cx.notify();
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[cfg(test)]
@@ -1468,6 +1604,22 @@ impl AgentPanel {
 
     pub(crate) fn test_sessions(&self) -> AgentSessions {
         self.conversation.as_ref().unwrap().sessions.clone()
+    }
+
+    /// Ends the turn of [`Self::test_turn`] and sends its message again.
+    pub(crate) fn test_retry(
+        &mut self,
+        requests: &async_channel::Receiver<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<mcp::Call> {
+        self.receive(Event::Finished(StopReason::EndTurn), window, cx);
+        self.retry(window, cx);
+        let Ok(Command::Prompt(prompt)) = requests.try_recv() else {
+            panic!("no prompt was sent")
+        };
+        assert_eq!(prompt.text, "go");
+        prompt.calls
     }
 
     /// Sends a message, for the agent of [`Self::mock_tools`] to answer with
