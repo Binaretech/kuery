@@ -1241,7 +1241,9 @@ impl Studio {
             (Shape::Kpi, AppIcon::Gauge, "KPI"),
         ];
         h_flex()
-            .h(px(46.))
+            .min_h(px(46.))
+            .py(px(8.))
+            .flex_wrap()
             .flex_shrink_0()
             .px(px(16.))
             .gap(px(10.))
