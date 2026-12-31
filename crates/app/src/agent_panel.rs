@@ -4,11 +4,13 @@
 mod activity;
 mod composer;
 mod mentions;
+mod parts;
 mod providers;
 mod review;
 mod status;
 mod wording;
 use activity::Activity;
+use parts::{card, heading, note, quiet_button, section_title};
 pub(crate) use review::Target;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -32,6 +34,7 @@ use crate::acp::{self, Command, Event, Prompt};
 use crate::agent_discovery::{self, Found};
 use crate::agent_levels::{Grants, Level, Need, Rule};
 use crate::agent_queries::{AgentQueries, State};
+use crate::assets::AppIcon;
 use crate::chrome::{self, Pressable as _};
 use crate::connection::{Db, Environment, SessionKey};
 use crate::mcp;
@@ -115,12 +118,26 @@ impl Permissions {
 struct Turn {
     question: String,
     context: Vec<String>,
+    /// What `context` names, to send it again. Only the last turn keeps it.
+    attached: mentions::Attachments,
     reply: String,
     denied: bool,
     tools: Vec<Activity>,
     calls: u64,
     plan: Option<agent_client_protocol::schema::v1::Plan>,
     note: Option<&'static str>,
+    /// The list of its many tool calls is in view after it ended.
+    steps_open: bool,
+}
+
+/// What fills the panel below its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Review,
+    Permissions,
+    Settings,
+    History,
+    Chat,
 }
 
 enum Pending {
@@ -349,6 +366,53 @@ impl AgentPanel {
 
     pub(crate) fn is_working(&self) -> bool {
         matches!(self.pending, Some(Pending::Waiting { .. }))
+    }
+
+    fn view(&self) -> View {
+        if self.review.is_some() {
+            View::Review
+        } else if self.editing_permissions {
+            View::Permissions
+        } else if self.settings.is_some() {
+            View::Settings
+        } else if self
+            .conversation
+            .as_ref()
+            .is_some_and(|chat| chat.history.is_some())
+        {
+            View::History
+        } else {
+            View::Chat
+        }
+    }
+
+    /// Returns to the chat. A review ends with its own buttons.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view() {
+            View::Permissions => {
+                self.editing_permissions = false;
+                self.focus(window, cx);
+                cx.notify();
+            }
+            View::Settings => self.close_settings(window, cx),
+            View::History => self.leave(window, cx),
+            View::Review | View::Chat => {}
+        }
+    }
+
+    fn open_permissions(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.editing_permissions = true;
+        cx.notify();
+    }
+
+    /// Ends the chat and leaves its messages in view.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect();
+        self.error = None;
+        self.failed = None;
+        self.focus(window, cx);
+        cx.notify();
     }
 
     fn busy(&self) -> bool {
@@ -599,11 +663,7 @@ impl AgentPanel {
         {
             return;
         }
-        let agent: SharedString = match self.agent_name() {
-            name if name == "The agent" => "Agent".into(),
-            name => name.into(),
-        };
-        let Some(chat) = &mut self.conversation else {
+        let Some(chat) = &self.conversation else {
             self.connect(false, false, window, cx);
             if let Some(chat) = &mut self.conversation {
                 chat.first_message = Some(text);
@@ -621,17 +681,90 @@ impl AgentPanel {
                 return;
             }
         };
+        if self.deliver(prompt, window, cx) {
+            let attached = std::mem::take(&mut self.context);
+            self.start_turn(text, attached);
+            self.picker = Default::default();
+            self.draft
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.focus(window, cx);
+        }
+    }
+
+    /// Whether the last message can be sent again to the agent that got it.
+    fn can_retry(&self) -> bool {
+        self.conversation.is_some()
+            && !self.busy()
+            && self
+                .turns
+                .last()
+                .is_some_and(|turn| !turn.question.is_empty() || !turn.context.is_empty())
+    }
+
+    /// Sends the last message again, as a new turn: the agent remembers the
+    /// first attempt, and what that one ran stays in view. The draft stays.
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_retry() {
+            return;
+        }
+        let (Some(chat), Some(turn)) = (&self.conversation, self.turns.last()) else {
+            return;
+        };
+        let Ok(prompt) = turn
+            .attached
+            .prompt(&turn.question, &self.workspace, &chat.grants, cx)
+        else {
+            self.error = Some(
+                "The context of this message changed or is no longer shared. Attach it again in a new message."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        if self.deliver(prompt, window, cx)
+            && let Some(turn) = self.turns.last_mut()
+        {
+            let question = turn.question.clone();
+            let attached = std::mem::take(&mut turn.attached);
+            self.start_turn(question, attached);
+            self.focus(window, cx);
+        }
+    }
+
+    fn start_turn(&mut self, question: String, attached: mentions::Attachments) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.attached = Default::default();
+        }
+        self.turns.push(Turn {
+            question,
+            context: attached.labels(),
+            attached,
+            ..Default::default()
+        });
+        self.scroll.scroll_to_bottom();
+    }
+
+    /// Gives `prompt` to the agent and answers its tool calls, each one under
+    /// the permissions of that moment. Whether it was sent.
+    fn deliver(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let agent: SharedString = match self.agent_name() {
+            name if name == "The agent" => "Agent".into(),
+            name => name.into(),
+        };
+        let Some(chat) = &self.conversation else {
+            return false;
+        };
         let (stop, cancel) = oneshot::channel();
         let (calls, incoming) = async_channel::bounded::<mcp::Call>(4);
-        if chat
+        let sent = chat
             .prompts
             .try_send(Command::Prompt(Prompt {
                 text: prompt,
                 cancel,
                 calls,
             }))
-            .is_err()
-        {
+            .is_ok();
+        if !sent {
             self.error = Some("Could not send the message. Reconnect the agent.".into());
         } else {
             let workspace = self.workspace.clone();
@@ -701,19 +834,9 @@ impl AgentPanel {
             });
             self.pending = Some(Pending::Waiting { stop, _calls: task });
             self.error = None;
-            self.turns.push(Turn {
-                question: text,
-                context: self.context.labels(),
-                ..Default::default()
-            });
-            self.context = Default::default();
-            self.picker = Default::default();
-            self.draft
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.scroll.scroll_to_bottom();
-            self.focus(window, cx);
         }
         cx.notify();
+        sent
     }
 
     fn attach_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,73 +866,23 @@ impl AgentPanel {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .p_3()
-            .gap_3()
-            .when(
-                self.turns.is_empty() && self.error.is_none() && self.failed.is_none(),
-                |col| col.child(self.empty_view(cx)),
-            )
+            .gap_5()
+            .when(self.turns.is_empty() && self.failed.is_none(), |col| {
+                col.child(self.empty_view(cx))
+            })
             .children(self.turns.iter().enumerate().map(|(index, turn)| {
+                let last = index + 1 == self.turns.len();
                 v_flex()
                     .flex_shrink_0()
-                    .gap_1()
+                    .gap_2()
                     .when(
                         !turn.question.is_empty() || !turn.context.is_empty(),
-                        |col| {
-                            col.child(
-                                v_flex()
-                                    .gap_1()
-                                    .rounded(px(8.))
-                                    .bg(color(theme::ACTIVE))
-                                    .px_3()
-                                    .py_2()
-                                    .when(!turn.context.is_empty(), |col| {
-                                        col.child(h_flex().gap_1().flex_wrap().children(
-                                            turn.context.iter().map(|label| {
-                                                div()
-                                                    .rounded_md()
-                                                    .bg(color(theme::GROUND))
-                                                    .px_1()
-                                                    .text_size(px(12.))
-                                                    .child(label.clone())
-                                            }),
-                                        ))
-                                    })
-                                    .when(!turn.question.is_empty(), |col| {
-                                        col.child(turn.question.clone())
-                                    }),
-                            )
-                        },
+                        |col| col.child(self.question(index, turn, cx)),
                     )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .mt_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(color(theme::TEXT_SECONDARY))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Agent"),
-                            )
-                            .when(!turn.reply.is_empty(), |row| {
-                                row.child(
-                                    Button::new(("copy-reply", index))
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Copy)
-                                        .tooltip("Copy reply")
-                                        .accessibility_label("Copy reply")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(turn) = this.turns.get(index) {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    turn.reply.clone(),
-                                                ));
-                                            }
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(turn.activity(index, &self.queries, cx))
+                    .when(turn.plan.is_some() || !turn.tools.is_empty(), |col| {
+                        let running = last && self.pending.is_some();
+                        col.child(turn.activity(index, running, &self.queries, cx))
+                    })
                     .when(!turn.reply.is_empty(), |column| {
                         column.child(
                             self.markdown(index, turn.reply.clone(), cx)
@@ -827,49 +900,192 @@ impl AgentPanel {
                     .when(turn.denied, |column| {
                         column.child(
                             div()
+                                .text_size(px(12.))
                                 .text_color(color(theme::AMBER))
                                 .child("Tool permission declined by Kuery."),
                         )
                     })
-                    .children(
-                        turn.note
-                            .map(|note| div().text_color(color(theme::TEXT_SECONDARY)).child(note)),
-                    )
+                    .children(turn.note.map(note))
+                    .children(self.reply_actions(index, turn, cx))
             }))
-            .when_some(self.pending.as_ref(), |column, pending| {
-                let status = div().text_color(color(theme::TEXT_SECONDARY));
-                let tab = self
-                    .workspace
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).agent_works_in(cx));
-                column.child(match (pending, tab) {
-                    (Pending::Stopping, _) => status.child("Stopping…").into_any_element(),
-                    (_, None) => status.child("Responding…").into_any_element(),
-                    (_, Some(title)) => status
-                        .id("agent-tab")
-                        .pressable(title.clone())
-                        .truncate()
-                        .cursor_pointer()
-                        .hover(|line| line.text_color(color(theme::TEXT)))
-                        .child(format!("Working in “{title}”…"))
-                        .on_click(cx.listener(|panel, _, window, cx| {
-                            let _ = panel.workspace.update(cx, |workspace, cx| {
-                                workspace.show_agent_tab(window, cx);
-                            });
-                        }))
-                        .into_any_element(),
-                })
-            })
             .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_color(color(theme::AMBER)).child(error)),
+                self.pending
+                    .as_ref()
+                    .map(|pending| self.working_line(pending, cx)),
             )
             .children(
                 self.failed
                     .as_ref()
                     .map(|failed| self.failure_view(failed, cx)),
             )
+    }
+
+    /// The person's message, the only thing in the chat with a fill.
+    fn question(&self, index: usize, turn: &Turn, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_1()
+            .rounded(px(8.))
+            .bg(color(theme::ACTIVE))
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .when(!turn.context.is_empty(), |col| {
+                col.child(
+                    h_flex()
+                        .gap_1()
+                        .pt_1()
+                        .flex_wrap()
+                        .children(turn.context.iter().map(|label| {
+                            div()
+                                .rounded_md()
+                                .bg(color(theme::GROUND))
+                                .px_1()
+                                .text_size(px(12.))
+                                .text_color(color(theme::TEXT_SECONDARY))
+                                .child(label.clone())
+                        })),
+                )
+            })
+            .when(!turn.question.is_empty(), |col| {
+                col.child(
+                    h_flex()
+                        .items_start()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px(3.))
+                                .child(turn.question.clone()),
+                        )
+                        .child(
+                            quiet_button(("copy-message", index), IconName::Copy, "Copy message")
+                                .debug_selector(move || format!("copy-message-{index}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(turn) = this.turns.get(index) {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            turn.question.clone(),
+                                        ));
+                                    }
+                                })),
+                        ),
+                )
+            })
+    }
+
+    /// What can be done with an answer, below it, once it is complete.
+    fn reply_actions(
+        &self,
+        index: usize,
+        turn: &Turn,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let last = index + 1 == self.turns.len();
+        let copy = !turn.reply.is_empty() && !(last && self.pending.is_some());
+        let retry = last && self.can_retry();
+        (copy || retry).then(|| {
+            h_flex()
+                .gap_1()
+                .when(copy, |row| {
+                    row.child(
+                        quiet_button(("copy-reply", index), IconName::Copy, "Copy reply").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(turn) = this.turns.get(index) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        turn.reply.clone(),
+                                    ));
+                                }
+                            }),
+                        ),
+                    )
+                })
+                .when(retry, |row| {
+                    row.child(
+                        quiet_button("retry-message", AppIcon::Reload, "Try again")
+                            .debug_selector(|| "retry-message".into())
+                            .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx))),
+                    )
+                })
+        })
+    }
+
+    /// That the agent works, and the way to the tab it works in.
+    fn working_line(&self, pending: &Pending, cx: &Context<Self>) -> impl IntoElement {
+        let tab = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).agent_works_in(cx));
+        let status = h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .text_color(color(theme::TEXT_SECONDARY))
+            .child(chrome::dot(theme::ACCENT));
+        match (pending, tab) {
+            (Pending::Stopping, _) => status.child("Stopping…").into_any_element(),
+            (_, None) => status.child("Responding…").into_any_element(),
+            (_, Some(title)) => status
+                .id("agent-tab")
+                .pressable(title.clone())
+                .cursor_pointer()
+                .hover(|line| line.text_color(color(theme::TEXT)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Working in “{title}”…")),
+                )
+                .on_click(cx.listener(|panel, _, window, cx| {
+                    let _ = panel.workspace.update(cx, |workspace, cx| {
+                        workspace.show_agent_tab(window, cx);
+                    });
+                }))
+                .into_any_element(),
+        }
+    }
+
+    /// What went wrong, in view whatever the scroll position.
+    fn error_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let error = self.error.clone()?;
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .items_start()
+                .gap_2()
+                .mx_2()
+                .mt_2()
+                .pl_2()
+                .pr_1()
+                .py_1()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color(theme::CONTROL_BORDER))
+                .bg(color(theme::CONTROL))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(14.))
+                        .mt(px(5.))
+                        .flex_shrink_0()
+                        .text_color(color(theme::AMBER)),
+                )
+                .child(
+                    div()
+                        .id("agent-error")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .py(px(3.))
+                        .child(error),
+                )
+                .child(
+                    quiet_button("dismiss-error", IconName::Close, "Dismiss").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
     }
 
     fn databases(&self, cx: &App) -> Vec<Db> {
@@ -1038,23 +1254,7 @@ impl AgentPanel {
     }
 
     fn permission_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let note = |text: &'static str| {
-            div()
-                .text_size(px(12.))
-                .text_color(color(theme::TEXT_SECONDARY))
-                .child(text)
-        };
         let databases = self.databases(cx);
-        let header = h_flex().justify_between().p_3().child("Permissions").child(
-            Button::new("done-permissions")
-                .small()
-                .label("Done")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.editing_permissions = false;
-                    this.focus(window, cx);
-                    cx.notify();
-                })),
-        );
         let connected = self.conversation.as_ref().filter(|chat| chat.tools);
         let connections = databases.iter().enumerate().map(|(i, db)| {
             let shared = match connected {
@@ -1069,22 +1269,22 @@ impl AgentPanel {
                     move |this, checked: &bool, _, cx| this.set_shared(&db, *checked, cx)
                 }));
             v_flex()
+                .px_3()
+                .py_2()
                 .gap_1()
+                .when(i > 0, |row| {
+                    row.border_t_1().border_color(color(theme::HAIRLINE))
+                })
                 .child(
                     h_flex()
+                        .min_h(px(24.))
                         .gap_2()
                         .justify_between()
                         .child(div().min_w_0().child(share))
                         .when(shared, |row| row.child(self.level_picker(i, db, cx))),
                 )
                 .when(shared, |row| {
-                    row.child(
-                        div()
-                            .pl_6()
-                            .text_size(px(12.))
-                            .text_color(color(theme::TEXT_SECONDARY))
-                            .child(self.level(db).explanation()),
-                    )
+                    row.child(note(self.level(db).explanation()).pl_6())
                 })
         });
         let tools = mcp::tools().into_iter().enumerate().map(|(i, tool)| {
@@ -1104,45 +1304,72 @@ impl AgentPanel {
                     cx.notify();
                 }))
         });
-        let list = v_flex().id("agent-access-list").overflow_y_scroll()
-            .min_h_0().flex_1().px_3().pb_3().gap_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Open SQL connections"))
-            .children(self.error.clone().map(|error| div().text_color(color(theme::AMBER)).child(error)))
-            .child(note(
-                "Levels cover only Kuery's tools. The agent runs with your system permissions and could reach a database by itself. A read-only database user is the strong guarantee."))
-            .when(databases.is_empty(), |list| list.child("No open SQL connections."))
-            .children(connections)
-            .child(note(if connected.is_some() {
-                "Changes apply to this chat at once. Production is shared for this chat only. Reconnect the agent to change tools."
-            } else {
-                "Production is shared for one chat, and so is its level. Other levels are remembered for this project."
-            }))
-            .child(self.inline_switch(cx))
-            .child(note(
-                "After a pause, sends SQL context and schema names to a separate agent session on shared connections, except those at Structure only. Requires read_editor, list_schemas, list_tables and describe_table. May incur usage charges."))
+        v_flex()
+            .id("agent-access-list")
+            .overflow_y_scroll()
+            .min_h_0()
+            .flex_1()
+            .p_3()
+            .gap_5()
             .child(
-                h_flex().child(
-                Button::new("agent-advanced")
-                    .ghost()
-                    .small()
-                    .icon(if self.permissions.advanced {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
+                v_flex()
+                    .gap_2()
+                    .child(section_title("Open SQL connections", None))
+                    .map(|col| {
+                        if databases.is_empty() {
+                            col.child("No open SQL connections.")
+                        } else {
+                            col.child(card().children(connections))
+                        }
                     })
-                    .label("Advanced: individual tools")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.permissions.advanced = !this.permissions.advanced;
-                        cx.notify();
-                    })),
-                ),
+                    .child(note(if connected.is_some() {
+                        "Changes apply to this chat at once. Production is shared for this chat only."
+                    } else {
+                        "Production is shared for one chat, and so is its level. Other levels are remembered for this project."
+                    }))
+                    .child(note(
+                        "Levels cover only Kuery's tools. The agent runs with your system permissions and could reach a database by itself. A read-only database user is the strong guarantee.",
+                    )),
             )
-            .when(self.permissions.advanced, |list| {
-                list.child(note(
-                    "A tool that is off stays off at every level. Editor and result access includes File SQL. Proposing edits requires read_editor."))
-                    .children(tools)
-            });
-        v_flex().min_h_0().flex_1().child(header).child(list)
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(section_title("Completions", None))
+                    .child(self.inline_switch(cx))
+                    .child(note(
+                        "After a pause, sends SQL context and schema names to a separate agent session on shared connections, except those at Structure only. Requires read_editor, list_schemas, list_tables and describe_table. May incur usage charges.",
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex().child(
+                            Button::new("agent-advanced")
+                                .ghost()
+                                .small()
+                                .icon(if self.permissions.advanced {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .label("Advanced: individual tools")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.permissions.advanced = !this.permissions.advanced;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(self.permissions.advanced, |list| {
+                        list.when(connected.is_some(), |list| {
+                            list.child(note("Reconnect the agent to change tools."))
+                        })
+                        .child(note(
+                            "A tool that is off stays off at every level. Editor and result access includes File SQL. Proposing edits requires read_editor.",
+                        ))
+                        .children(tools)
+                    }),
+            )
     }
 
     fn session_list(&self, history: &History, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1163,7 +1390,7 @@ impl AgentPanel {
                 .hover(|row| row.bg(color(theme::HAIRLINE)))
                 .child(div().truncate().child(title))
                 .when_some(session.updated_at.clone(), |row, date| {
-                    row.child(div().text_color(color(theme::TEXT_SECONDARY)).child(date))
+                    row.child(note(parts::session_date(&date)))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let Some(chat) = &mut this.conversation else {
@@ -1194,8 +1421,7 @@ impl AgentPanel {
                 }
             }));
         v_flex().id("agent-history").overflow_y_scroll().min_h_0().flex_1().p_3().gap_2()
-            .child("Project conversations")
-            .child(div().text_color(color(theme::TEXT_SECONDARY)).child(
+            .child(note(
                 "Choose a session stored by the agent. Kuery restores the messages the agent returns."))
             .when(!history.loading && history.sessions.is_empty(), |list| {
                 list.child("No conversations found for this project.")
@@ -1208,7 +1434,7 @@ impl AgentPanel {
 
 impl Render for AgentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+        let column = v_flex()
             .h_full()
             .w(px(380.))
             .max_w(relative(0.45))
@@ -1216,26 +1442,27 @@ impl Render for AgentPanel {
             .border_l_1()
             .border_color(color(theme::HAIRLINE))
             .bg(color(theme::SIDEBAR))
-            .child(self.header(cx))
-            .map(|column| {
-                if let Some(review) = &self.review {
-                    return column.child(self.review_view(review, cx));
-                }
-                if self.editing_permissions {
-                    return column.child(self.permission_list(cx));
-                }
-                if let Some(view) = &self.settings {
-                    return column.child(self.settings_view(view, cx));
-                }
-                if let Some(history) = self
-                    .conversation
-                    .as_ref()
-                    .and_then(|chat| chat.history.as_ref())
-                {
-                    return column.child(self.session_list(history, cx));
-                }
-                column.child(self.transcript(cx)).child(self.composer(cx))
-            })
+            .child(self.header(cx));
+        let view = self.view();
+        if view == View::Chat {
+            return column
+                .child(self.transcript(cx))
+                .children(self.error_notice(cx))
+                .child(self.composer(cx));
+        }
+        let history = self
+            .conversation
+            .as_ref()
+            .and_then(|chat| chat.history.as_ref());
+        let column = column.children(self.error_notice(cx));
+        match (view, &self.review, &self.settings, history) {
+            (View::Review, Some(review), _, _) => column.child(self.review_view(review, cx)),
+            (View::Settings, _, Some(settings), _) => {
+                column.child(self.settings_view(settings, cx))
+            }
+            (View::History, _, _, Some(history)) => column.child(self.session_list(history, cx)),
+            _ => column.child(self.permission_list(cx)),
+        }
     }
 }
 
@@ -1408,6 +1635,82 @@ pub(crate) fn check_draft(
     })
     .unwrap();
     cx.run_until_parked();
+    check_copy_message(panel, window, cx);
+    check_retry(panel, &requests, &prompt.text, window, cx);
+}
+
+#[cfg(test)]
+fn check_copy_message(
+    panel: &Entity<AgentPanel>,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) {
+    let question = panel.update(cx, |panel, cx| {
+        // The message may be above the visible part of the chat.
+        panel.scroll.set_offset(Default::default());
+        cx.notify();
+        panel.turns[0].question.clone()
+    });
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    let copy = visual.debug_bounds("copy-message-0").unwrap().center();
+    visual.simulate_click(copy, Default::default());
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(question));
+}
+
+#[cfg(test)]
+fn check_retry(
+    panel: &Entity<AgentPanel>,
+    requests: &async_channel::Receiver<Command>,
+    sent: &str,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel
+                .draft
+                .update(cx, |draft, cx| draft.set_value("Later", window, cx));
+            // It is below the reply.
+            panel.scroll.scroll_to_bottom();
+            cx.notify();
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    let retry = visual.debug_bounds("retry-message").unwrap().center();
+    visual.simulate_click(retry, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("retry-message").is_none());
+    let Ok(Command::Prompt(again)) = requests.try_recv() else {
+        panic!("the message was not sent again")
+    };
+    assert_eq!(again.text, sent, "with the same context");
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            assert_eq!(panel.turns.len(), 2);
+            assert!(panel.turns[0].reply.starts_with("One row."));
+            assert!(panel.turns[0].attached.is_empty());
+            assert_eq!(panel.turns[1].question, panel.turns[0].question);
+            assert_eq!(panel.turns[1].context, panel.turns[0].context);
+            assert!(panel.turns[1].reply.is_empty());
+            assert_eq!(panel.draft.read(cx).value().as_ref(), "Later");
+
+            // Not while the agent responds.
+            panel.retry(window, cx);
+            assert!(requests.is_empty());
+            panel.receive(Event::Finished(StopReason::Cancelled), window, cx);
+            assert!(panel.can_retry());
+            panel
+                .draft
+                .update(cx, |draft, cx| draft.set_value("", window, cx));
+            cx.notify();
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[cfg(test)]
@@ -1436,6 +1739,22 @@ impl AgentPanel {
 
     pub(crate) fn test_sessions(&self) -> AgentSessions {
         self.conversation.as_ref().unwrap().sessions.clone()
+    }
+
+    /// Ends the turn of [`Self::test_turn`] and sends its message again.
+    pub(crate) fn test_retry(
+        &mut self,
+        requests: &async_channel::Receiver<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<mcp::Call> {
+        self.receive(Event::Finished(StopReason::EndTurn), window, cx);
+        self.retry(window, cx);
+        let Ok(Command::Prompt(prompt)) = requests.try_recv() else {
+            panic!("no prompt was sent")
+        };
+        assert_eq!(prompt.text, "go");
+        prompt.calls
     }
 
     /// Sends a message, for the agent of [`Self::mock_tools`] to answer with

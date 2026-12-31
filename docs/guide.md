@@ -1373,14 +1373,16 @@ Open a project and click **Agent** at the right of the title bar, choose
 and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
 
 1. Install and sign in to a compatible agent you trust.
-   The agent menu below the message
-   field lists [agents Kuery finds](#agent-commands). Kuery preselects the
-   last one you used, or the first available one. Select an agent to
-   start a new **Chat only** session. To add or change agents, choose
-   **Agent settings…** or the gear in the panel header; see
-   [Agent settings](#agent-settings). **Load models** connects the selected
-   provider without sending your draft. To share SQL connections and tools,
-   open **Chat only → Permissions…**, then **Connect with Kuery tools**.
+   The panel's title is the agent you chat with. Click it to choose another
+   of the [agents Kuery finds](#agent-commands). Kuery preselects the
+   last one you used, or the first available one. During a chat, choosing
+   another agent starts a new **Chat only** session with it. To add or change
+   agents, choose **Agent settings…** there; see
+   [Agent settings](#agent-settings).
+   Then choose how to start. **With Kuery tools** shares the SQL connections
+   it names, at the level it shows. Change them first in **Permissions…**.
+   **Chat only** shares only what you attach. Either one connects the agent
+   and loads its models without sending your draft.
 2. Type a question. In a query or File SQL tab, **Attach SQL** adds the
    dialect and the text that **Run** would use to your editable draft.
    Select the exact fragment you want to share first. With no selection,
@@ -1391,7 +1393,7 @@ and keymap use `agent.toggle`. Hiding the panel keeps its session alive.
    the draft while it connects cancels that send. **Stop** asks the agent to
    stop and cancels the query it is running through Kuery on the database.
    **Copy** copies the reply. Review any SQL before running
-   it in the editor. **Disconnect** stops the agent, even if it is waiting
+   it in the editor. **⋯ → Disconnect** stops the agent, even if it is waiting
    for a response, and its query with it. Connecting again starts a fresh
    conversation unless you select **Resume from history**.
 
@@ -1449,8 +1451,8 @@ folder and points it at the program you already have, so your own version
 and sign-in are used. This needs Node.js (22 or later for Claude Code),
 Codex 0.166.0 or later and Claude Code 2.1.327 or later.
 
-Opening the panel only looks for agents. Selecting one from the menu, loading
-models, starting or resuming a chat, or sending a message can start the agent.
+Opening the panel only looks for agents. Starting or resuming a chat, choosing
+another agent during one, or sending a message can start the agent.
 
 If an agent can't start, the panel says why and offers a way to try again or
 to use another agent. Your message stays in the draft. **Technical details**
@@ -1466,7 +1468,7 @@ Support for client-provided MCP servers, which Kuery tools need, varies:
 | [Antigravity CLI](https://antigravity.google/docs/cli/acp/) | Not documented. Check the MCP indicator. |
 | [OpenCode](https://opencode.ai/docs/cli/acp/) | Supports client-provided MCP servers. |
 
-Hover over **Kuery tools** to check the MCP status. Chat can work even if the
+Hover over the level below the message field to check the MCP status. Chat can work even if the
 agent ignores client-provided servers.
 
 Kuery passes the project directory to the agent when connecting. The agent
@@ -1476,8 +1478,8 @@ memory for this window.
 
 ### Agent settings
 
-Click the gear in the Agent panel header, or choose **Agent settings…** in
-the agent menu. **On this computer** lists the agents Kuery found.
+Choose **Agent settings…** in the agent menu or in **⋯**, both in the panel
+header. **On this computer** lists the agents Kuery found.
 
 - **Use** makes an agent the one new chats start with.
 - **Look again** searches for agents installed since the panel opened.
@@ -1514,14 +1516,21 @@ command = "my-agent --acp"
 ### Models and history
 
 Between messages, use the model, mode and reasoning menus below the
-message field. Each menu shows the current value. **Default model** means
-the provider does not offer a model picker for this session.
+message field. Each menu shows the current value. A menu that is missing is
+one the provider does not offer for this session.
 The agent confirms changes. If it declines, the chat stays open.
 
-Replies support Markdown. Use **Copy** on a code block to copy just that
-block. When the agent shares a task plan, Kuery shows the steps and how many
-are complete. Expand a tool call to inspect its input and output. The panel
-shows up to 8 KiB of each. Rows marked **Kuery** show calls handled locally.
+Use **Try again** below the last reply to send your last message
+again, with the same context. The agent answers in a new turn and still
+remembers the first attempt. Kuery does not undo what that attempt
+changed, and asks again before each write.
+
+Each of your messages and each reply has a copy button. Replies support
+Markdown. Use **Copy** on a code block to copy just that block. When the
+agent shares a task plan, Kuery shows the steps and how many are
+complete. Expand a tool call to inspect its input and output. The panel
+shows up to 8 KiB of each. Once the agent finishes, more than three calls fold
+into one line that counts them and says if any failed. Click it to see them.
 
 To continue an earlier chat, select the same provider and click the clock
 in the panel header. Choose **Chat only** or **With Kuery tools**. Choose a conversation for this project folder. **Load more** requests
@@ -1535,8 +1544,8 @@ future calls. The agent may still remember content shared earlier.
 ### Tool permissions
 
 Open your SQL connections first. In **Chat only → Permissions…**, choose the
-connections to share and the level of each one. Click **Done**, then **Chat
-only → Connect with Kuery tools**.
+connections to share and the level of each one. Click the back arrow, then
+**Chat only → Connect with Kuery tools**.
 
 | Level | Structure | Queries | Writes |
 | --- | --- | --- | --- |
@@ -1598,7 +1607,8 @@ tab and **Agent Chat**. In **Permissions**, select the connection and enable
 **AI SQL completions for this project**. Its level can be any but
 **Structure only**. Keep `read_editor`, `list_schemas`,
 `list_tables` and `describe_table` enabled. Choose **Connect with Kuery tools**.
-You can also toggle suggestions in the **Kuery tools** menu while connected.
+You can also toggle suggestions in the level menu below the message field
+while connected.
 
 1. Type `SELECT * ` with a trailing space, then pause at the end of the line.
 2. After 750 ms, Kuery can ask the agent for a single line of SQL. The

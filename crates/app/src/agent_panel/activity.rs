@@ -36,6 +36,33 @@ fn bounded(mut text: String) -> String {
     text
 }
 
+/// How a call or a step of the plan goes, as an icon.
+fn mark(status: &str) -> impl IntoElement {
+    let icon = |name: IconName, tone: u32| {
+        Icon::new(name)
+            .size(px(13.))
+            .text_color(color(tone))
+            .into_any_element()
+    };
+    h_flex()
+        .size(px(14.))
+        .flex_shrink_0()
+        .justify_center()
+        .child(match status {
+            "Done" => icon(IconName::Check, theme::TEXT_TERTIARY),
+            "Failed" | "Timed out" => icon(IconName::CircleX, theme::RED),
+            "Cancelled" | "Stopped" => icon(IconName::Ban, theme::TEXT_TERTIARY),
+            "Waiting for approval" => chrome::dot(theme::AMBER).into_any_element(),
+            "Planned" => div()
+                .size(px(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(color(theme::TEXT_TERTIARY))
+                .into_any_element(),
+            _ => chrome::dot(theme::ACCENT).into_any_element(),
+        })
+}
+
 fn pretty(value: &Value) -> String {
     bounded(serde_json::to_string_pretty(value).unwrap_or_default())
 }
@@ -269,13 +296,42 @@ impl Turn {
         }
     }
 
+    /// `6 steps · 1 failed`.
+    fn steps(&self) -> String {
+        use std::fmt::Write as _;
+        let mut text = format!("{} steps", self.tools.len());
+        for (status, name) in [
+            ("Failed", "failed"),
+            ("Cancelled", "cancelled"),
+            ("Stopped", "stopped"),
+        ] {
+            let count = self.tools.iter().filter(|t| t.status == status).count();
+            if count > 0 {
+                let _ = write!(text, " · {count} {name}");
+            }
+        }
+        text
+    }
+
+    /// Whether its calls are behind one line: many of them, once it ended.
+    fn folds(&self, running: bool) -> bool {
+        !running && self.tools.len() > 3
+    }
+
     pub fn activity(
         &self,
         turn: usize,
+        running: bool,
         queries: &Entity<AgentQueries>,
         cx: &mut Context<AgentPanel>,
     ) -> impl IntoElement {
-        let calls = self.tools.iter().enumerate().map(|(i, call)| {
+        let folds = self.folds(running);
+        let shown = if folds && !self.steps_open {
+            0
+        } else {
+            self.tools.len()
+        };
+        let calls = self.tools.iter().enumerate().take(shown).map(|(i, call)| {
             // A stopped chat shows its calls as stopped at once.
             let live = call
                 .query
@@ -286,19 +342,22 @@ impl Turn {
                 .filter(|query| query.can_cancel())
                 .map(|query| query.id);
             let label = live.map_or(call.status, |query: &AgentQuery| query.state().label());
-            let status = match call.status {
-                "Failed" => theme::RED,
-                "Done" => theme::GREEN,
-                _ => theme::TEXT_SECONDARY,
+            let tone = match label {
+                "Failed" | "Timed out" => theme::RED,
+                "Waiting for approval" => theme::AMBER,
+                _ => theme::TEXT_TERTIARY,
             };
             let header = h_flex()
                 .id(("call", i))
-                .pressable(call.label().to_owned())
+                .pressable(format!("{}, {label}", call.label()))
+                .min_h(px(26.))
                 .gap_2()
-                .p_2()
+                .px_1()
+                .rounded(px(5.))
                 .cursor_pointer()
+                .text_color(color(theme::TEXT_SECONDARY))
                 .hover(|row| row.bg(color(theme::ACTIVE)))
-                .child(if call.expanded { "▾" } else { "▸" })
+                .child(mark(label))
                 .child(
                     div()
                         .flex_1()
@@ -316,7 +375,16 @@ impl Turn {
                                 .update(cx, |queries, cx| queries.cancel(id, cx));
                         }))
                 }))
-                .child(div().flex_shrink_0().text_color(color(status)).child(label))
+                .when(label != "Done", |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .text_color(color(tone))
+                            .child(label),
+                    )
+                })
+                .child(chevron(call.expanded))
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     if let Some(call) = panel.turns.get_mut(turn).and_then(|t| t.tools.get_mut(i)) {
                         call.expanded = !call.expanded;
@@ -325,8 +393,6 @@ impl Turn {
                 }));
             v_flex()
                 .id(("activity", i))
-                .bg(color(theme::GROUND))
-                .rounded_md()
                 .child(header)
                 .when(call.expanded, |column| {
                     column.child(
@@ -334,8 +400,13 @@ impl Turn {
                             .id("call-data")
                             .max_h(px(210.))
                             .overflow_y_scroll()
+                            .mt_1()
+                            .mb_2()
                             .p_2()
-                            .gap_1()
+                            .gap_2()
+                            .rounded(px(8.))
+                            .bg(color(theme::GROUND))
+                            .text_size(px(12.))
                             .children(call.details().into_iter().map(|(name, text)| {
                                 v_flex()
                                     .flex_shrink_0()
@@ -364,25 +435,60 @@ impl Turn {
                     .count();
                 column
                     .child(
-                        div()
-                            .text_color(color(theme::TEXT_SECONDARY))
-                            .child(format!("Plan · {done}/{}", plan.entries.len())),
+                        section_title("Plan", None)
+                            .child(note(format!("{done} of {}", plan.entries.len()))),
                     )
                     .children(plan.entries.iter().map(|entry| {
-                        let (mark, tone) = match entry.status {
-                            PlanEntryStatus::Completed => ("✓", theme::GREEN),
-                            PlanEntryStatus::InProgress => ("●", theme::ACCENT),
-                            _ => ("○", theme::TEXT_SECONDARY),
+                        let (status, tone) = match entry.status {
+                            PlanEntryStatus::Completed => ("Done", theme::TEXT_TERTIARY),
+                            PlanEntryStatus::InProgress => ("Running", theme::TEXT),
+                            _ => ("Planned", theme::TEXT_SECONDARY),
                         };
                         h_flex()
                             .items_start()
                             .gap_2()
-                            .child(div().text_color(color(tone)).child(mark))
+                            .px_1()
+                            .text_color(color(tone))
+                            .child(div().pt(px(3.)).child(mark(status)))
                             .child(div().min_w_0().flex_1().child(entry.content.clone()))
                     }))
             })
+            .when(folds, |column| {
+                let steps = self.steps();
+                column.child(
+                    h_flex()
+                        .id("steps")
+                        .pressable(steps.clone())
+                        .min_h(px(26.))
+                        .gap_2()
+                        .px_1()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_color(color(theme::TEXT_SECONDARY))
+                        .hover(|row| row.bg(color(theme::ACTIVE)))
+                        .child(chevron(self.steps_open))
+                        .child(steps)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            if let Some(turn) = panel.turns.get_mut(turn) {
+                                turn.steps_open = !turn.steps_open;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .children(calls)
     }
+}
+
+fn chevron(open: bool) -> Icon {
+    Icon::new(if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(px(12.))
+    .flex_shrink_0()
+    .text_color(color(theme::TEXT_TERTIARY))
 }
 
 #[cfg(test)]
@@ -407,6 +513,30 @@ mod tests {
         assert!(first.input.contains("index"));
         assert!(first.output.ends_with("… truncated"));
         assert_eq!(turn.tools[1].status, "Stopped");
+    }
+
+    #[test]
+    fn many_steps_fold_when_the_turn_ends_and_say_what_failed() {
+        let mut turn = Turn::default();
+        for id in 0..3 {
+            report(
+                &mut turn,
+                json!({"toolCallId":id.to_string(), "title":"Read", "status":"completed"}),
+            );
+        }
+        assert!(!turn.folds(false), "three fit as they are");
+        report(
+            &mut turn,
+            json!({"toolCallId":"3", "title":"Read", "status":"failed"}),
+        );
+        report(
+            &mut turn,
+            json!({"toolCallId":"4", "title":"Read", "status":"in_progress"}),
+        );
+        assert!(!turn.folds(true), "in view while the agent works");
+        turn.stop_tools();
+        assert!(turn.folds(false));
+        assert_eq!(turn.steps(), "5 steps · 1 failed · 1 stopped");
     }
 
     fn query(sql: &str) -> mcp::Operation {

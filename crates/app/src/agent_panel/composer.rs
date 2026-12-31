@@ -4,16 +4,13 @@ use crate::context_menus::item;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::{Anchor, ElementId};
 
-fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(Icon::new(icon).size(px(14.)))
-        .accessibility_label(label)
-        .tooltip(label)
-}
-
-fn picker(id: impl Into<ElementId>, value: &str, label: &str, width: f32) -> Button {
+fn picker(
+    id: impl Into<ElementId>,
+    icon: Option<Icon>,
+    value: &str,
+    label: &str,
+    width: f32,
+) -> Button {
     Button::new(id)
         .ghost()
         .small()
@@ -26,6 +23,7 @@ fn picker(id: impl Into<ElementId>, value: &str, label: &str, width: f32) -> But
                 .gap_1()
                 .text_size(px(12.))
                 .text_color(color(theme::TEXT_SECONDARY))
+                .children(icon.map(|icon| icon.size(px(12.))))
                 .child(div().max_w(px(width)).truncate().child(value.to_owned()))
                 .child(Icon::new(IconName::ChevronDown).size(px(11.))),
         )
@@ -51,90 +49,94 @@ fn level_items(
 
 impl AgentPanel {
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let panel = cx.weak_entity();
-        let editing = self.settings.is_some() || self.editing_permissions;
-        h_flex()
+        let title = match self.view() {
+            View::Chat => None,
+            View::Review => Some("Review SQL"),
+            View::Permissions => Some("Permissions"),
+            View::Settings => Some("Agent settings"),
+            View::History => Some("Past chats"),
+        };
+        let row = h_flex()
             .h(px(38.))
             .flex_shrink_0()
-            .pl_3()
+            .pl_1()
             .pr_2()
             .gap_1()
             .border_b_1()
-            .border_color(color(theme::HAIRLINE))
-            .map(|row| {
-                if self.settings.is_some() {
-                    row.pl_1().child(self.settings_header(cx))
-                } else {
-                    row.child(
-                        h_flex()
-                            .flex_1()
-                            .gap_2()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(
-                                Icon::new(IconName::Sparkles)
-                                    .size(px(14.))
-                                    .text_color(color(theme::ACCENT)),
-                            )
-                            .child("Agent"),
-                    )
-                }
-            })
-            .when(
-                (self.review.is_some() || self.editing_permissions) && self.pending.is_some(),
-                |row| row.child(self.stop_button(cx)),
-            )
-            .when(!editing, |row| {
-                row.child(
-                    icon_button(
-                        "agent-history-button",
-                        IconName::Clock,
-                        "Resume from history",
-                    )
-                    .disabled(self.busy() || self.command.is_empty())
-                    .dropdown_menu_with_anchor(
-                        Anchor::TopRight,
-                        move |menu, _, _| {
-                            menu.label("Resume from history")
-                                .item(item("Chat only", &panel, |this, window, cx| {
-                                    this.connect(false, true, window, cx)
-                                }))
-                                .item(item("With Kuery tools", &panel, |this, window, cx| {
-                                    this.connect(true, true, window, cx)
-                                }))
-                        },
-                    ),
-                )
+            .border_color(color(theme::HAIRLINE));
+        let Some(title) = title else {
+            return row
+                .child(h_flex().flex_1().min_w_0().child(self.provider_picker(cx)))
+                .child(self.history_button(cx))
                 .child(
-                    icon_button("new-agent-chat", IconName::Plus, "New chat")
-                        .disabled(self.pending.is_some() || self.review.is_some())
+                    quiet_button("new-agent-chat", IconName::Plus, "New chat")
+                        .disabled(self.pending.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.disconnect();
                             this.turns.clear();
-                            this.error = None;
-                            this.failed = None;
-                            this.focus(window, cx);
-                            cx.notify();
+                            this.leave(window, cx);
                         })),
                 )
-                .when(self.conversation.is_some(), |row| {
-                    row.child(
-                        icon_button("disconnect-agent", IconName::Unplug, "Disconnect").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.disconnect();
-                                this.error = None;
-                                this.failed = None;
-                                this.focus(window, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                })
-                .child(
-                    icon_button("agent-settings", IconName::Settings2, "Agent settings").on_click(
-                        cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                    ),
+                .child(self.more_button(cx));
+        };
+        row.map(|row| {
+            if self.review.is_some() {
+                row.pl_3()
+            } else {
+                row.child(
+                    quiet_button("agent-back", IconName::ArrowLeft, "Back to chat")
+                        .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
                 )
-            })
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .when(self.pending.is_some(), |row| {
+            row.child(self.stop_button(cx))
+        })
+    }
+
+    fn history_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        quiet_button(
+            "agent-history-button",
+            AppIcon::History,
+            "Resume from history",
+        )
+        .disabled(self.busy() || self.command.is_empty())
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            menu.label("Resume from history")
+                .item(item("Chat only", &panel, |this, window, cx| {
+                    this.connect(false, true, window, cx)
+                }))
+                .item(item("With Kuery tools", &panel, |this, window, cx| {
+                    this.connect(true, true, window, cx)
+                }))
+        })
+    }
+
+    fn more_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        let connected = self.conversation.is_some();
+        quiet_button("agent-more", IconName::Ellipsis, "More").dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, _| {
+                let menu = menu
+                    .item(item("Permissions…", &panel, |this, _, cx| {
+                        this.open_permissions(cx)
+                    }))
+                    .item(item("Agent settings…", &panel, Self::open_settings));
+                if connected {
+                    menu.separator()
+                        .item(item("Disconnect", &panel, Self::leave))
+                } else {
+                    menu
+                }
+            },
+        )
     }
 
     /// The chosen agent's name, for sentences about it.
@@ -167,20 +169,43 @@ impl AgentPanel {
             .unwrap_or_else(|| "Custom".into())
     }
 
+    /// The agent of the chat, as the panel's title.
     fn provider_picker(&self, cx: &Context<Self>) -> impl IntoElement {
         let panel = cx.weak_entity();
         let current = self.command.clone();
         let searching = self.agents.is_none();
         let available = self.available();
         let connected = self.conversation.is_some();
-        let label = if connected {
-            "Switch agent and start a new chat"
-        } else {
-            "Choose an agent"
+        let busy = self.busy();
+        let name = self.provider_name();
+        let (dot, label) = match &self.conversation {
+            None => (None, "Choose an agent"),
+            Some(chat) if chat.name.is_some() => (
+                Some(theme::GREEN),
+                "Connected. Switch agent and start a new chat",
+            ),
+            Some(_) => (Some(theme::TEXT_TERTIARY), "Connecting…"),
         };
-        picker("agent-provider", &self.provider_name(), label, 116.)
-            .disabled(self.busy())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+        Button::new("agent-provider")
+            .ghost()
+            .small()
+            .compact()
+            .px_2()
+            .accessibility_label(format!("{name}. {label}"))
+            .tooltip(label)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .children(dot.map(chrome::dot))
+                    .child(div().max_w(px(200.)).truncate().child(name))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.))
+                            .text_color(color(theme::TEXT_SECONDARY)),
+                    ),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 menu = menu.label(if connected { "New chat with" } else { "Agent" });
                 if available.is_empty() {
                     let text = if searching {
@@ -197,13 +222,19 @@ impl AgentPanel {
                     let selected = current == launch;
                     menu = menu.item(
                         item(provider.name.clone(), &panel, move |this, window, cx| {
-                            if this.busy() || (selected && this.conversation.is_some()) {
+                            if this.busy() {
                                 return;
                             }
-                            this.command = launch.clone();
-                            this.connect(false, false, window, cx);
+                            if this.conversation.is_none() {
+                                this.use_provider(launch.clone(), cx);
+                                this.focus(window, cx);
+                            } else if !selected {
+                                this.command = launch.clone();
+                                this.connect(false, false, window, cx);
+                            }
                         })
-                        .checked(selected),
+                        .checked(selected)
+                        .disabled(busy),
                     );
                 }
                 menu.separator()
@@ -211,55 +242,80 @@ impl AgentPanel {
             })
     }
 
+    /// What the agent reaches through Kuery, always in view: the levels in
+    /// force, which can change while it responds, and how to start a chat.
     fn access_picker(&self, cx: &Context<Self>) -> impl IntoElement {
         let panel = cx.weak_entity();
-        let tools = self.conversation.as_ref().is_some_and(|chat| chat.tools);
-        let available = !self.command.is_empty();
+        let with_tools = self.conversation.as_ref().filter(|chat| chat.tools);
+        let shared: Vec<_> = with_tools.map_or_else(Vec::new, |chat| {
+            self.databases(cx)
+                .into_iter()
+                .filter_map(|db| Some((chat.grants.level(&db)?, db)))
+                .collect()
+        });
+        let levels: Vec<_> = shared.iter().map(|(level, _)| *level).collect();
+        let tools = with_tools.is_some();
         let connected = self.conversation.is_some();
+        let can_start = !self.command.is_empty() && !self.busy();
         let inline = self.inline_enabled;
         let allow_inline = self.inline_permissions();
-        let label = if tools { "Kuery tools" } else { "Chat only" };
-        let hint = match self.conversation.as_ref() {
-            Some(chat) if chat.tools && chat.mcp_connected => "Kuery tools · MCP connected",
-            Some(chat) if chat.tools => "Kuery tools · MCP pending",
-            _ => "Tools and permissions",
+        let (icon, value) = if tools {
+            let icon = Icon::new(AppIcon::Database);
+            let icon = if levels.contains(&Level::Write) {
+                icon.text_color(color(theme::AMBER))
+            } else {
+                icon
+            };
+            (icon, parts::level_summary(&levels))
+        } else {
+            (Icon::new(IconName::MessageSquareText), "Chat only")
         };
-        picker("agent-access", label, hint, 82.)
-            .disabled(self.busy())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let menu = menu
-                    .label("Start a chat")
-                    .item(
-                        item("Chat only", &panel, |this, window, cx| {
-                            this.connect(false, false, window, cx);
-                        })
-                        .checked(!tools)
-                        .disabled(!available || !tools && connected),
-                    )
-                    .item(
-                        item("Connect with Kuery tools", &panel, |this, window, cx| {
-                            this.connect(true, false, window, cx);
-                        })
-                        .checked(tools)
-                        .disabled(!available || tools),
-                    )
-                    .separator();
-                let menu = if tools {
-                    menu.item(
+        let hint = match with_tools {
+            Some(chat) if chat.mcp_connected => "Kuery tools · MCP connected",
+            Some(_) => "Kuery tools · MCP pending",
+            None => "Tools and permissions",
+        };
+        picker("agent-access", Some(icon), value, hint, 130.).dropdown_menu_with_anchor(
+            Anchor::BottomLeft,
+            move |mut menu, _, _| {
+                menu = menu.max_h(px(320.)).scrollable(true);
+                for (level, db) in &shared {
+                    menu = menu.label(format!("{} · {}", db.name, db.environment.short_label()));
+                    menu = level_items(menu, db, *level, &panel);
+                }
+                if !shared.is_empty() {
+                    menu = menu.separator();
+                }
+                if tools {
+                    menu = menu.item(
                         item("AI SQL completions", &panel, move |this, _, cx| {
                             this.set_inline(!inline, cx);
                         })
                         .checked(inline && allow_inline)
                         .disabled(!allow_inline),
-                    )
-                } else {
-                    menu
-                };
+                    );
+                }
                 menu.item(item("Permissions…", &panel, |this, _, cx| {
-                    this.editing_permissions = true;
-                    cx.notify();
+                    this.open_permissions(cx)
                 }))
-            })
+                .separator()
+                .label("Start a chat")
+                .item(
+                    item("Chat only", &panel, |this, window, cx| {
+                        this.connect(false, false, window, cx);
+                    })
+                    .checked(connected && !tools)
+                    .disabled(!can_start || connected && !tools),
+                )
+                .item(
+                    item("Connect with Kuery tools", &panel, |this, window, cx| {
+                        this.connect(true, false, window, cx);
+                    })
+                    .checked(tools)
+                    .disabled(!can_start || tools),
+                )
+            },
+        )
     }
 
     /// Picks the level of one connection. Works while the agent responds.
@@ -273,46 +329,10 @@ impl AgentPanel {
         let current = self.level(db);
         let db = db.clone();
         let label = format!("Level for {}", db.name);
-        picker(("agent-level", index), current.label(), &label, 140.)
+        picker(("agent-level", index), None, current.label(), &label, 140.)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 level_items(menu, &db, current, &panel)
             })
-    }
-
-    /// The levels in force, always in view while the chat has tools, and the
-    /// way to Permissions while the agent responds.
-    fn levels_picker(&self, chat: &Conversation, cx: &Context<Self>) -> impl IntoElement {
-        let shared: Vec<_> = self
-            .databases(cx)
-            .into_iter()
-            .filter_map(|db| Some((chat.grants.level(&db)?, db)))
-            .collect();
-        let value = match shared.as_slice() {
-            [] => "Nothing shared",
-            [(first, _), rest @ ..] if rest.iter().all(|(level, _)| level == first) => {
-                first.label()
-            }
-            _ => "Mixed levels",
-        };
-        let panel = cx.weak_entity();
-        picker(
-            "agent-levels",
-            value,
-            "What the agent may do on each connection",
-            130.,
-        )
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-            menu = menu.max_h(px(320.)).scrollable(true);
-            for (level, db) in &shared {
-                menu = menu.label(format!("{} · {}", db.name, db.environment.short_label()));
-                menu = level_items(menu, db, *level, &panel);
-            }
-            menu.separator()
-                .item(item("Permissions…", &panel, |this, _, cx| {
-                    this.editing_permissions = true;
-                    cx.notify();
-                }))
-        })
     }
 
     fn session_picker(&self, select: &acp::Selector, cx: &Context<Self>) -> impl IntoElement {
@@ -325,8 +345,8 @@ impl AgentPanel {
             .unwrap_or(&select.current.0);
         let label = select.label;
         let config = select.config.clone();
-        let width = if label == "Model" { 150. } else { 74. };
-        picker(label, current, &format!("{label} · {current}"), width)
+        let width = if label == "Model" { 120. } else { 74. };
+        picker(label, None, current, &format!("{label} · {current}"), width)
             .disabled(self.busy())
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, cx| {
                 let Some(view) = panel.upgrade() else {
@@ -373,7 +393,7 @@ impl AgentPanel {
     }
 
     fn stop_button(&self, cx: &Context<Self>) -> Button {
-        icon_button("stop-agent", IconName::Square, "Stop")
+        quiet_button("stop-agent", IconName::Square, "Stop")
             .disabled(matches!(self.pending, Some(Pending::Stopping)))
             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
     }
@@ -389,11 +409,10 @@ impl AgentPanel {
     pub(super) fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = self.conversation.as_ref();
         let ready = chat.filter(|chat| chat.name.is_some());
-        let model = ready.and_then(|chat| chat.selectors.iter().find(|s| s.label == "Model"));
         let action = if self.pending.is_some() {
-            self.stop_button(cx)
+            self.stop_button(cx).primary()
         } else {
-            icon_button(
+            quiet_button(
                 "send-agent",
                 IconName::ArrowUp,
                 "Send (Enter) · Shift+Enter for a new line",
@@ -419,11 +438,11 @@ impl AgentPanel {
         } else {
             None
         };
-        let controls = h_flex()
-            .flex_wrap()
+        // What goes into the message, and sending it.
+        let actions = h_flex()
             .gap_1()
             .child(
-                icon_button(
+                quiet_button(
                     "attach-sql",
                     IconName::Paperclip,
                     "Attach SQL from the editor",
@@ -432,7 +451,7 @@ impl AgentPanel {
             )
             .when(ready.is_some_and(|chat| chat.tools), |row| {
                 row.child(
-                    icon_button("mention", IconName::AtSign, "Add context")
+                    quiet_button("mention", IconName::AtSign, "Add context")
                         .disabled(self.attachment.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.picker = Default::default();
@@ -445,71 +464,35 @@ impl AgentPanel {
                         })),
                 )
             })
+            .child(div().flex_1())
+            .child(action);
+        // How the whole chat runs.
+        let settings = h_flex()
+            .flex_wrap()
+            .gap_1()
             .child(self.access_picker(cx))
-            .children(
-                chat.filter(|chat| chat.tools)
-                    .map(|chat| self.levels_picker(chat, cx)),
-            )
             .when_some(ready, |row, chat| {
                 let legacy = chat
                     .legacy
                     .iter()
                     .filter(|_| !chat.selectors.iter().any(|s| s.label == "Mode"));
+                let (model, others): (Vec<_>, Vec<_>) = chat
+                    .selectors
+                    .iter()
+                    .chain(legacy)
+                    .partition(|s| s.label == "Model");
                 row.children(
-                    chat.selectors
-                        .iter()
-                        .chain(legacy)
-                        .filter(|s| s.label != "Model")
+                    model
+                        .into_iter()
+                        .chain(others)
                         .map(|s| self.session_picker(s, cx)),
                 )
             });
-        let footer = h_flex()
-            .gap_1()
-            .child(self.provider_picker(cx))
-            .when_some(model, |row, select| {
-                row.child(self.session_picker(select, cx))
-            })
-            .when(chat.is_none() && !self.command.is_empty(), |row| {
-                row.child(
-                    Button::new("load-models")
-                        .ghost()
-                        .small()
-                        .compact()
-                        .tooltip("Connect in chat only mode to load models")
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(color(theme::TEXT_SECONDARY))
-                                .child("Load models"),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.connect(false, false, window, cx)
-                        })),
-                )
-            })
-            .when(ready.is_some() && model.is_none(), |row| {
-                row.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(color(theme::TEXT_TERTIARY))
-                        .child("Default model"),
-                )
-            })
-            .child(div().flex_1())
-            .child(action);
         v_flex()
             .flex_shrink_0()
             .p_2()
             .gap_1()
-            .when_some(status, |col, text| {
-                col.child(
-                    div()
-                        .px_1()
-                        .text_size(px(12.))
-                        .text_color(color(theme::TEXT_SECONDARY))
-                        .child(text),
-                )
-            })
+            .when_some(status, |col, text| col.child(note(text).px_1()))
             .when_some(self.mention_menu(cx), |col, menu| col.child(menu))
             .child(
                 v_flex()
@@ -523,9 +506,9 @@ impl AgentPanel {
                         col.child(self.context_chips(cx))
                     })
                     .child(self.message_input(cx))
-                    .child(controls)
-                    .child(footer),
+                    .child(actions),
             )
+            .child(settings)
             .into_any_element()
     }
 }
