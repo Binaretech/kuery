@@ -1510,10 +1510,12 @@ message field. Each menu shows the current value. **Default model** means
 the provider does not offer a model picker for this session.
 The agent confirms changes. If it declines, the chat stays open.
 
-Replies support Markdown. Use **Copy** on a code block to copy just that
-block. When the agent shares a task plan, Kuery shows the steps and how many
-are complete. Expand a tool call to inspect its input and output. The panel
-shows up to 8 KiB of each. Rows marked **Kuery** show calls handled locally.
+Each of your messages and each reply has a copy button. Replies support
+Markdown. Use **Copy** on a code block to copy just that block. When the
+agent shares a task plan, Kuery shows the steps and how many are
+complete. Expand a tool call to inspect its input and output. The panel
+shows up to 8 KiB of each. Rows marked **Kuery** show calls handled
+locally.
 
 To continue an earlier chat, select the same provider and click the clock
 in the panel header. Choose **Chat only** or **With Kuery tools**. Choose a conversation for this project folder. **Load more** requests
