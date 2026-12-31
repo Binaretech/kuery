@@ -243,6 +243,16 @@ impl Grants {
         grant.map(|(_, level)| *level)
     }
 
+    /// Shares a connection at `level`.
+    pub fn share(&self, db: &Db, level: Level) {
+        self.unshare(db);
+        self.0.borrow_mut().push((db.session_key(), level));
+    }
+
+    pub fn unshare(&self, db: &Db) {
+        self.0.borrow_mut().retain(|(key, _)| !key.matches(db));
+    }
+
     /// Changes the level of a connection already shared.
     pub fn set(&self, db: &Db, level: Level) {
         for grant in self.0.borrow_mut().iter_mut() {

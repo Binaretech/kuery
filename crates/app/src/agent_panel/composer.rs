@@ -244,7 +244,7 @@ impl AgentPanel {
                         .disabled(!available || tools),
                     )
                     .separator();
-                if tools {
+                let menu = if tools {
                     menu.item(
                         item("AI SQL completions", &panel, move |this, _, cx| {
                             this.set_inline(!inline, cx);
@@ -253,11 +253,12 @@ impl AgentPanel {
                         .disabled(!allow_inline),
                     )
                 } else {
-                    menu.item(item("Permissions…", &panel, |this, _, cx| {
-                        this.editing_permissions = true;
-                        cx.notify();
-                    }))
-                }
+                    menu
+                };
+                menu.item(item("Permissions…", &panel, |this, _, cx| {
+                    this.editing_permissions = true;
+                    cx.notify();
+                }))
             })
     }
 
@@ -278,37 +279,40 @@ impl AgentPanel {
             })
     }
 
-    /// The levels in force, always in view while the chat has tools.
-    fn levels_picker(&self, chat: &Conversation, cx: &Context<Self>) -> Option<impl IntoElement> {
+    /// The levels in force, always in view while the chat has tools, and the
+    /// way to Permissions while the agent responds.
+    fn levels_picker(&self, chat: &Conversation, cx: &Context<Self>) -> impl IntoElement {
         let shared: Vec<_> = self
             .databases(cx)
             .into_iter()
             .filter_map(|db| Some((chat.grants.level(&db)?, db)))
             .collect();
-        let (first, _) = shared.first()?;
-        let same = shared.iter().all(|(level, _)| level == first);
-        let value = if same { first.label() } else { "Mixed levels" };
+        let value = match shared.as_slice() {
+            [] => "Nothing shared",
+            [(first, _), rest @ ..] if rest.iter().all(|(level, _)| level == first) => {
+                first.label()
+            }
+            _ => "Mixed levels",
+        };
         let panel = cx.weak_entity();
-        Some(
-            picker(
-                "agent-levels",
-                value,
-                "What the agent may do on each connection",
-                130.,
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                menu = menu.max_h(px(320.)).scrollable(true);
-                for (level, db) in &shared {
-                    menu = menu.label(format!("{} · {}", db.name, db.environment.short_label()));
-                    menu = level_items(menu, db, *level, &panel);
-                }
-                menu.separator()
-                    .item(item("Permissions…", &panel, |this, _, cx| {
-                        this.editing_permissions = true;
-                        cx.notify();
-                    }))
-            }),
+        picker(
+            "agent-levels",
+            value,
+            "What the agent may do on each connection",
+            130.,
         )
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+            menu = menu.max_h(px(320.)).scrollable(true);
+            for (level, db) in &shared {
+                menu = menu.label(format!("{} · {}", db.name, db.environment.short_label()));
+                menu = level_items(menu, db, *level, &panel);
+            }
+            menu.separator()
+                .item(item("Permissions…", &panel, |this, _, cx| {
+                    this.editing_permissions = true;
+                    cx.notify();
+                }))
+        })
     }
 
     fn session_picker(&self, select: &acp::Selector, cx: &Context<Self>) -> impl IntoElement {
@@ -444,7 +448,7 @@ impl AgentPanel {
             .child(self.access_picker(cx))
             .children(
                 chat.filter(|chat| chat.tools)
-                    .and_then(|chat| self.levels_picker(chat, cx)),
+                    .map(|chat| self.levels_picker(chat, cx)),
             )
             .when_some(ready, |row, chat| {
                 let legacy = chat

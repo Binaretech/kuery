@@ -985,10 +985,39 @@ impl AgentPanel {
             self.permissions.once.retain(|(key, _)| !key.matches(db));
             self.permissions.once.push((db.session_key(), level));
         }
-        if let Some(chat) = self.conversation.as_mut().filter(|_| shared) {
+        if let Some(chat) = self.conversation.as_ref().filter(|_| shared) {
             chat.grants.set(db, level);
+            self.grants_changed(db, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shares a connection or stops sharing it: at once with a chat that has
+    /// tools, or with the next one. Production is only ever shared with one.
+    fn set_shared(&mut self, db: &Db, on: bool, cx: &mut Context<Self>) {
+        let databases = self.databases(cx);
+        self.permissions
+            .overrides
+            .retain(|(key, _)| !key.matches(db) && databases.iter().any(|open| key.matches(open)));
+        let level = self.permissions.level(db);
+        match self.conversation.as_ref().filter(|chat| chat.tools) {
+            Some(chat) if on => chat.grants.share(db, level),
+            Some(chat) => {
+                chat.grants.unshare(db);
+                self.permissions.overrides.push((db.session_key(), false));
+                self.grants_changed(db, cx);
+            }
+            None => self.permissions.overrides.push((db.session_key(), on)),
+        }
+        cx.notify();
+    }
+
+    /// Stops what the chat may no longer do on `db`.
+    fn grants_changed(&mut self, db: &Db, cx: &mut Context<Self>) {
+        if let Some(chat) = self.conversation.as_mut() {
             let grants = chat.grants.clone();
-            if level.rule(Need::Shown) == Rule::Refuse {
+            let level = grants.level(db);
+            if level.is_none_or(|level| level.rule(Need::Shown) == Rule::Refuse) {
                 chat.inline = None;
                 let agent = self
                     .review
@@ -1000,8 +1029,12 @@ impl AgentPanel {
             }
             self.queries
                 .update(cx, |queries, cx| queries.enforce(&grants, cx));
+            if level.is_none()
+                && let Some(chat) = &self.conversation
+            {
+                chat.sessions.close_on(db);
+            }
         }
-        cx.notify();
     }
 
     fn permission_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1024,7 +1057,6 @@ impl AgentPanel {
         );
         let connected = self.conversation.as_ref().filter(|chat| chat.tools);
         let connections = databases.iter().enumerate().map(|(i, db)| {
-            let key = db.session_key();
             let shared = match connected {
                 Some(chat) => chat.grants.shares(db),
                 None => self.permissions.allows(db),
@@ -1032,18 +1064,9 @@ impl AgentPanel {
             let share = Checkbox::new(("agent-db", i))
                 .label(format!("{} · {}", db.name, db.environment.short_label()))
                 .checked(shared)
-                // What a chat shares is fixed when it starts.
-                .disabled(connected.is_some())
-                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                    let databases = this.databases(cx);
-                    let grants = &mut this.permissions.overrides;
-                    grants.retain(|(old, _)| {
-                        databases
-                            .iter()
-                            .any(|db| old.matches(db) && !key.matches(db))
-                    });
-                    grants.push((key.clone(), *checked));
-                    cx.notify();
+                .on_click(cx.listener({
+                    let db = db.clone();
+                    move |this, checked: &bool, _, cx| this.set_shared(&db, *checked, cx)
                 }));
             v_flex()
                 .gap_1()
@@ -1090,7 +1113,7 @@ impl AgentPanel {
             .when(databases.is_empty(), |list| list.child("No open SQL connections."))
             .children(connections)
             .child(note(if connected.is_some() {
-                "A level changes at once. Reconnect the agent to share other connections or change tools."
+                "Changes apply to this chat at once. Production is shared for this chat only. Reconnect the agent to change tools."
             } else {
                 "Production is shared for one chat, and so is its level. Other levels are remembered for this project."
             }))
@@ -1454,6 +1477,11 @@ impl AgentPanel {
     /// Shares `db` by hand in Permissions, as production needs.
     pub(crate) fn test_share(&mut self, db: &Db) {
         self.permissions.overrides.push((db.session_key(), true));
+    }
+
+    /// Ticks or clears a connection in Permissions.
+    pub(crate) fn test_set_shared(&mut self, db: &Db, on: bool, cx: &mut Context<Self>) {
+        self.set_shared(db, on, cx);
     }
 
     pub(crate) fn test_grants(&mut self, cx: &App) -> Grants {

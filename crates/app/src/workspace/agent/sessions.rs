@@ -69,10 +69,19 @@ impl AgentSessions {
     /// Closes the sessions of connections no longer in `open`, stopping what
     /// they run.
     pub(crate) fn keep(&self, open: &[Db]) {
+        self.close_where(|key| !open.iter().any(|db| key.matches(db)));
+    }
+
+    /// Closes the session on `db`, stopping what it runs.
+    pub(crate) fn close_on(&self, db: &Db) {
+        self.close_where(|key| key.matches(db));
+    }
+
+    fn close_where(&self, close: impl Fn(&SessionKey) -> bool) {
         let closed: Vec<_> = self
             .0
             .borrow_mut()
-            .extract_if(.., |entry| !open.iter().any(|db| entry.key.matches(db)))
+            .extract_if(.., |entry| close(&entry.key))
             .collect();
         closed.into_iter().for_each(Entry::close);
     }

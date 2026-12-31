@@ -55,6 +55,15 @@ enum Source {
     Result(EntityId, u64),
 }
 
+impl Source {
+    fn need(&self) -> Need {
+        match self {
+            Self::Tool(operation) => operation.need().1,
+            Self::Console(_) | Self::Result(..) => Need::Shown,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Mention {
     group: Group,
@@ -74,21 +83,26 @@ impl Mention {
 }
 
 impl WorkspaceView {
-    /// The connections whose SQL, plans or rows `source` carries.
+    /// The shared connections `source` takes its data from.
     fn mention_origin(&self, source: &Source, grants: &Grants, cx: &App) -> Vec<SessionKey> {
         let dbs = match source {
             Source::Tool(Operation::AttachHistory) => self.agent_databases(cx),
             Source::Tool(operation) if operation.need().1 == Need::Shown => {
                 self.shown_dbs(operation, cx)
             }
-            Source::Tool(_) => Vec::new(),
+            Source::Tool(operation) => {
+                let names = operation.connections();
+                let mut dbs = self.agent_databases(cx);
+                dbs.retain(|db| names.contains(&db.name.as_str()));
+                dbs
+            }
             Source::Console(id) | Source::Result(id, _) => {
                 self.tab_db(*id, cx).into_iter().collect()
             }
         };
         let dbs = dbs.iter().filter(|db| {
             let level = grants.level(db);
-            level.is_some_and(|level| level.rule(Need::Shown) != Rule::Refuse)
+            level.is_some_and(|level| level.rule(source.need()) != Rule::Refuse)
         });
         dbs.map(Db::session_key).collect()
     }
