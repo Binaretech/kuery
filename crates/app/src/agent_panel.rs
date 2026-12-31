@@ -775,7 +775,41 @@ impl AgentPanel {
                                         ))
                                     })
                                     .when(!turn.question.is_empty(), |col| {
-                                        col.child(turn.question.clone())
+                                        col.child(
+                                            h_flex()
+                                                .items_start()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(turn.question.clone()),
+                                                )
+                                                .child(
+                                                    Button::new(("copy-message", index))
+                                                        .ghost()
+                                                        .small()
+                                                        .icon(IconName::Copy)
+                                                        .debug_selector(move || {
+                                                            format!("copy-message-{index}")
+                                                        })
+                                                        .tooltip("Copy message")
+                                                        .accessibility_label("Copy message")
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(turn) =
+                                                                    this.turns.get(index)
+                                                                {
+                                                                    cx.write_to_clipboard(
+                                                                        ClipboardItem::new_string(
+                                                                            turn.question.clone(),
+                                                                        ),
+                                                                    );
+                                                                }
+                                                            },
+                                                        )),
+                                                ),
+                                        )
                                     }),
                             )
                         },
@@ -1408,6 +1442,27 @@ pub(crate) fn check_draft(
     })
     .unwrap();
     cx.run_until_parked();
+    check_copy_message(panel, window, cx);
+}
+
+#[cfg(test)]
+fn check_copy_message(
+    panel: &Entity<AgentPanel>,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) {
+    let question = panel.update(cx, |panel, cx| {
+        // The message may be above the visible part of the chat.
+        panel.scroll.set_offset(Default::default());
+        cx.notify();
+        panel.turns[0].question.clone()
+    });
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    let copy = visual.debug_bounds("copy-message-0").unwrap().center();
+    visual.simulate_click(copy, Default::default());
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(question));
 }
 
 #[cfg(test)]
