@@ -1510,6 +1510,11 @@ message field. Each menu shows the current value. **Default model** means
 the provider does not offer a model picker for this session.
 The agent confirms changes. If it declines, the chat stays open.
 
+Use **Try again** next to the last reply to send your last message
+again, with the same context. The agent answers in a new turn and still
+remembers the first attempt. Kuery does not undo what that attempt
+changed, and asks again before each write.
+
 Each of your messages and each reply has a copy button. Replies support
 Markdown. Use **Copy** on a code block to copy just that block. When the
 agent shares a task plan, Kuery shows the steps and how many are
