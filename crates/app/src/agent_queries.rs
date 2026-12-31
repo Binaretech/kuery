@@ -144,7 +144,7 @@ pub struct Execution(Arc<Shared>);
 #[derive(Clone)]
 enum Reason {
     Cancelled,
-    /// Its connection's level no longer allows it.
+    /// Its connection's level no longer allows it, or it is not shared now.
     Level(String),
 }
 
@@ -491,7 +491,7 @@ impl AgentQueries {
             // It ended before the database could stop it, but what it read
             // is no longer the agent's to have.
             Ok(_) if let Some(Reason::Level(refusal)) = reason => {
-                let detail = "It ended as you changed the level. The agent did not get it.";
+                let detail = "It ended as you changed the permissions. The agent did not get it.";
                 (State::Done, Some(detail.into()), Err(refusal))
             }
             Ok(value) => {
@@ -542,12 +542,18 @@ impl AgentQueries {
         cx.notify();
     }
 
-    /// Stops what the levels in `grants` do not allow now: what runs, what
-    /// waits its turn and what waits for a yes. A write that started stays.
+    /// Stops what `grants` does not allow now, on connections at a lower level
+    /// or no longer shared: what runs, what waits its turn and what waits for
+    /// a yes. A write that started stays.
     pub fn enforce(&mut self, grants: &Grants, cx: &mut Context<Self>) {
         for query in &self.live {
             let refusal = query.keys.iter().find_map(|(key, name)| {
-                let level = grants.level_of(key)?;
+                let Some(level) = grants.level_of(key) else {
+                    return Some(format!(
+                        "The user stopped sharing {name} with agents. Only the user can share \
+                         it again, in Permissions in Kuery."
+                    ));
+                };
                 let allowed = match level.rule(query.need) {
                     Rule::Allow => true,
                     Rule::Ask => query.approved || matches!(query.phase, Phase::Approval),

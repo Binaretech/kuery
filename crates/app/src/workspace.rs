@@ -4868,6 +4868,103 @@ input()
     }
 
     #[gpui::test]
+    async fn connections_are_shared_and_unshared_during_a_chat(cx: &mut TestAppContext) {
+        use crate::agent_queries::State::*;
+        use crate::mcp::Operation;
+        let dir = temp_dir("agent-share-change");
+        let (window, workspace, panel, dev, requests) = open_agent_chat(cx, &dir);
+        let mut db = dev.clone();
+        db.environment = Environment::Production;
+        workspace.update(cx, |view, cx| {
+            view.explorer
+                .update(cx, |tree, cx| tree.replace_test_database(db.clone(), cx))
+        });
+        let share = |on: bool, cx: &mut TestAppContext| {
+            panel.update(cx, |panel, cx| panel.test_set_shared(&db, on, cx));
+        };
+        share(false, cx);
+        let calls = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.test_turn(&requests, window, cx))
+            })
+            .unwrap();
+        let last = |cx: &mut TestAppContext| *agent_states(&workspace, cx).last().unwrap();
+        let list = async |calls: &async_channel::Sender<crate::mcp::Call>| {
+            let answer = call(calls, Operation::ListConnections {}).await.unwrap();
+            answer.unwrap()["connections"].as_array().unwrap().clone()
+        };
+        let started = Instant::now();
+
+        // Production is not there until the user shares it, mid-answer too.
+        assert!(list(&calls).await.is_empty());
+        let refused = call(&calls, query_local("select 1")).await.unwrap();
+        assert!(refused.unwrap_err().contains("list_connections"));
+        share(true, cx);
+        let shared = list(&calls).await;
+        assert_eq!(shared[0]["environment"], "production");
+        assert_eq!(shared[0]["level"], "read_only");
+        assert!(call(&calls, query_local("select 1")).await.unwrap().is_ok());
+
+        // Mid-query: it stops, and its session closes.
+        let slow = call(&calls, query_local(ENDLESS));
+        let_it_run(cx);
+        assert_eq!(last(cx), Running);
+        share(false, cx);
+        let stopped = slow.await.unwrap().unwrap_err();
+        assert!(stopped.contains("stopped sharing"), "{stopped}");
+        assert_eq!(last(cx), Cancelled);
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.test_sessions().len()),
+            0
+        );
+        assert!(list(&calls).await.is_empty());
+
+        // Mid-approval: a late yes runs nothing, even if shared again.
+        share(true, cx);
+        panel.update(cx, |panel, cx| panel.test_level(&db, Level::Ask, cx));
+        let waiting = call(&calls, query_local("select 1"));
+        let_it_run(cx);
+        assert_eq!(last(cx), Approval);
+        share(false, cx);
+        share(true, cx);
+        assert!(waiting.await.unwrap().is_err());
+        cx.simulate_prompt_answer("Run Query");
+        let_it_run(cx);
+        assert_eq!(last(cx), Cancelled);
+        assert!(started.elapsed() < SOON);
+        // Back at the default level, not at the one it had.
+        assert_eq!(list(&calls).await[0]["level"], "read_only");
+
+        // What was attached is not sent once its connection is not shared.
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.test_stop(window, cx);
+                panel.test_mention_editor(window, cx);
+            })
+        })
+        .unwrap();
+        let_it_run(cx);
+        share(false, cx);
+        let error = cx
+            .update_window(window, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    assert_eq!(panel.context_count(), 1);
+                    panel.test_send_error(window, cx)
+                })
+            })
+            .unwrap();
+        assert!(error.contains("no longer share"), "{error}");
+
+        // The next chat starts without production, shared in this one or not.
+        share(true, cx);
+        panel.update(cx, |panel, cx| {
+            panel.test_disconnect();
+            assert_eq!(panel.test_grants(cx).level(&db), None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     async fn levels_are_remembered_except_on_production(cx: &mut TestAppContext) {
         let dir = temp_dir("agent-level-memory");
         let (window, workspace, panel, dev, _) = open_agent_chat(cx, &dir);

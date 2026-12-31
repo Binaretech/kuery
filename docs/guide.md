@@ -1552,8 +1552,10 @@ only → Connect with Kuery tools**.
 
 The level in force is always visible below the message field. Change it there
 or in **Permissions…**, even while the agent responds; it applies at once,
-without reconnecting. Lowering it cancels the agent's queries that the new
-level doesn't allow and discards their pending approvals. A write you already
+without reconnecting. In **Permissions…** you can also share another open
+connection with the chat you are in, production included, or stop sharing one.
+Lowering a level or stopping sharing cancels the agent's queries that are no
+longer allowed and discards their pending approvals. A write you already
 approved and that started goes on in its **Agent write** tab. What the agent
 already read stays in its conversation.
 
@@ -1568,8 +1570,8 @@ credentials it finds in a file. For a strong guarantee, connect with a database
 user that can only read.
 
 - A new or reconnected database is outside the current chat's permissions,
-  even if its name matches a previously shared connection. Disconnect and
-  reconnect the agent to share it.
+  even if its name matches a previously shared connection. Share it in
+  **Permissions…** to use it in the same chat.
 - **Advanced: individual tools** turns off single tools for every connection.
   These choices stay in this window. Disabled tools are hidden from the agent
   and Kuery rejects direct calls to them, whatever the level.

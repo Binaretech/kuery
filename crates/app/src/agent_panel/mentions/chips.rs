@@ -58,10 +58,16 @@ impl Attachments {
         use std::fmt::Write as _;
         let mut prompt = message.to_owned();
         for chip in &self.chips {
-            // Attached before the level changed.
+            // Attached before the permissions changed.
+            if chip.from.iter().any(|key| grants.level_of(key).is_none()) {
+                return Err(format!(
+                    "{} has data from a connection you no longer share. Remove the chip or share the connection.",
+                    chip.item.label()
+                ));
+            }
             let refused = |key| {
                 let level = grants.level_of(key);
-                level.is_some_and(|level| level.rule(Need::Shown) == Rule::Refuse)
+                level.is_some_and(|level| level.rule(chip.item.source.need()) == Rule::Refuse)
             };
             if chip.from.iter().any(refused) {
                 return Err(format!(
