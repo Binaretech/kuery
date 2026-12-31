@@ -171,7 +171,7 @@ pub(super) struct Dashboard {
     pub charts: Vec<Chart>,
     pub results: Vec<Result<Pivot, &'static str>>,
     // An index at the end means the user is composing a new chart.
-    editing: Option<usize>,
+    pub editing: Option<usize>,
     /// Stays a dashboard with no charts, as those of a project do.
     pub kept: bool,
 }
@@ -293,6 +293,9 @@ impl Studio {
     }
 
     fn remove_tile(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.dashboard.charts.len() {
+            return;
+        }
         let removed = self.dashboard.charts.remove(i);
         if let Some(first) = self.dashboard.charts.first().cloned() {
             self.use_chart(&first);
@@ -346,11 +349,11 @@ impl Studio {
     }
 
     pub(super) fn dashboard_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match self.dashboard.editing {
-            None if self.dashboard.charts.is_empty() => "Start a dashboard",
-            None => "Add to dashboard",
-            Some(i) if i == self.dashboard.charts.len() => "Add chart",
-            _ => "Update chart",
+        let (label, icon) = match self.dashboard.editing {
+            None if self.dashboard.charts.is_empty() => ("Start a dashboard", IconName::Plus),
+            None => ("Add to dashboard", IconName::Plus),
+            Some(i) if i == self.dashboard.charts.len() => ("Add chart", IconName::Plus),
+            _ => ("Update chart", IconName::Check),
         };
         h_flex()
             .gap(px(8.))
@@ -360,10 +363,12 @@ impl Studio {
                         .on_click(cx.listener(|this, _, _, cx| this.finish_tile(false, cx))),
                 )
             })
-            .child(
-                chrome::primary_button("dashboard-add", IconName::Plus, label, None)
-                    .on_click(cx.listener(|this, _, _, cx| this.finish_tile(true, cx))),
-            )
+            .when(!self.columns().is_empty(), |row| {
+                row.child(
+                    chrome::primary_button("dashboard-add", icon, label, None)
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_tile(true, cx))),
+                )
+            })
     }
 
     pub(super) fn plot_panel(
@@ -381,7 +386,9 @@ impl Studio {
             .then(|| self.query(query).map(|query| query.name.clone()))
             .flatten();
         let unfiltered = self.unfiltered(query);
-        let single = self.dashboard.charts.len() == 1;
+        let rows = !self.set_of(query).columns().is_empty();
+        let weak = cx.entity().downgrade();
+        let options = format!("Options of {title}");
         let drag = DragChart(i, title.clone());
         let heading = h_flex()
             .gap_1()
@@ -410,33 +417,36 @@ impl Studio {
                     .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(i, cx))),
             )
             .child(
-                chrome::icon_button(
-                    ("wide-chart", i),
-                    if wide {
-                        IconName::Minimize
-                    } else {
-                        IconName::Maximize
-                    },
-                    if wide { "Half width" } else { "Full width" },
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dashboard.charts[i].wide = !wide;
-                    cx.notify();
-                })),
-            )
-            .child(
-                chrome::icon_button(
-                    ("remove-chart", i),
-                    IconName::Close,
-                    if single {
-                        "Return to single chart"
-                    } else {
-                        "Remove chart"
-                    },
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_tile(i, cx))),
+                Button::new(("chart-menu", i))
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(options)
+                    .tooltip("Chart options")
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(item(
+                            if wide { "Half width" } else { "Full width" },
+                            &weak,
+                            move |this, _, cx| {
+                                if let Some(chart) = this.dashboard.charts.get_mut(i) {
+                                    chart.wide = !wide;
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .item(
+                            item("View rows", &weak, move |this, window, cx| {
+                                this.show_rows(query, Vec::new(), window, cx)
+                            })
+                            .disabled(!rows),
+                        )
+                        .separator()
+                        .item(item(
+                            "Remove chart",
+                            &weak,
+                            move |this, _, cx| this.remove_tile(i, cx),
+                        ))
+                    }),
             );
         let about: Vec<String> = source.into_iter().chain(unfiltered).collect();
         charts::panel()
@@ -544,19 +554,22 @@ impl Studio {
             .child(content)
     }
 
-    pub(super) fn render_dashboard(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn add_chart_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let next = self.dashboard.charts.len();
+        chrome::primary_button("new-chart", IconName::Plus, "Add chart", None)
+            .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(next, cx)))
+    }
+
+    /// The title of the dashboard and what there is to do with it now.
+    fn dashboard_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.dashboard.charts.len();
-        // The title sits where a document's would: large, on the page.
+        let board = self.board.is_some();
         let editing = self.board_title.focus_handle(cx).is_focused(window);
         let title = div()
             .ml(px(-8.))
-            .max_w(px(760.))
+            .flex_1()
+            .min_w_0()
             .h(px(32.))
-            .flex_shrink_0()
             .flex()
             .items_center()
             .rounded(px(6.))
@@ -567,55 +580,82 @@ impl Studio {
             .child(
                 Input::new(&self.board_title)
                     .appearance(false)
-                    .with_size(gpui_kit::component::Size::Size(px(23.)))
+                    .with_size(gpui_kit::component::Size::Size(px(18.)))
                     // Its own height cuts the tails off letters this large.
                     .h(px(32.))
-                    .line_height(px(28.)),
+                    .line_height(px(24.)),
             );
-        let header = h_flex()
+        h_flex()
+            .h(px(52.))
+            .flex_shrink_0()
+            .px(px(16.))
             .gap(px(8.))
-            .child(charts::footnote("Filters"))
-            .child(div().flex_1().min_w_0().child(self.filter_bar(cx)))
-            .when(!self.mixed(), |row| {
-                row.child(toggle("dashboard-rows", "View rows", false).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.show_rows(this.current, Vec::new(), window, cx)
-                    }),
-                ))
+            .border_b_1()
+            .border_color(color(theme::HAIRLINE))
+            .child(title)
+            .children(self.save_button(cx))
+            .children(self.reload_button(cx))
+            .when(self.project.is_some() && !self.queries.is_empty(), |row| {
+                row.child(self.queries_toggle(cx))
             })
-            .when(count < MAX_CHARTS && self.queries.iter().any(|q| !q.set.columns().is_empty()), |row| {
-                row.child(toggle("dashboard-import", "Import charts", false)
-                    .tooltip(|window, cx| Tooltip::new("Use charts from another view with this dashboard’s data and filters").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.import_charts(cx))))
-                .child(
-                    chrome::primary_button("new-chart", IconName::Plus, "Chart", None)
-                        .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(count, cx))),
+            .when(board && count > 0, |row| row.child(self.board_menu(cx)))
+            .when(count > 0 && count < MAX_CHARTS && self.has_data(), |row| {
+                row.child(self.add_chart_button(cx))
+            })
+    }
+
+    pub(super) fn render_dashboard(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let empty = self.dashboard.charts.is_empty();
+        let body = v_flex()
+            .p(px(16.))
+            .gap(px(12.))
+            .when(empty, |v| v.size_full())
+            .when(!empty || !self.filters.is_empty(), |v| {
+                v.child(self.filter_bar(cx))
+            })
+            .when(self.model.joined(), |v| v.child(self.join_summary(cx)))
+            .when_some(self.view_notice.clone(), |v, text| {
+                v.child(charts::footnote(text))
+            })
+            .when(empty, |v| {
+                v.child(div().flex_1().min_h_0().child(self.empty_board(cx)))
+            })
+            .when(!empty, |v| {
+                let tiles = self.dashboard.charts.iter().enumerate();
+                v.child(
+                    h_flex().flex_wrap().items_start().mx(px(-4.)).children(
+                        tiles
+                            .map(|(i, chart)| self.render_tile(i, chart, cx).into_any_element())
+                            .collect::<Vec<_>>(),
+                    ),
                 )
             });
-        let body = v_flex().p(px(16.)).gap(px(10.)).child(title).child(header)
-            .when(self.model.joined(), |v| v.child(self.join_summary(cx)))
-            .when_some(self.view_notice.clone(), |v, text| v.child(charts::footnote(text)))
-            .when(count > 0, |v| v.child(charts::footnote("Click a mark to filter every chart; click it again to clear. Shift-click shows its rows. Drag a title to move a chart.")))
-            .when(count == 0, |v| v.child(self.empty_board(cx)))
-            .child(h_flex().flex_wrap().items_start().mx(px(-4.)).children(self.dashboard.charts.iter().enumerate()
-                .map(|(i, chart)| self.render_tile(i, chart, cx).into_any_element())));
-        h_flex()
+        let choosing = self.filter_field.is_some();
+        let queries = self.queries_open && !self.queries.is_empty() && !choosing;
+        v_flex()
             .size_full()
-            .items_start()
-            .when(self.filter_field.is_some(), |row| {
-                row.child(self.field_list(cx))
-            })
-            .when(self.queries_open && self.filter_field.is_none(), |row| {
-                row.child(self.query_list(cx))
-            })
+            .child(self.dashboard_header(window, cx))
             .child(
-                div()
-                    .id("dashboard-body")
+                h_flex()
                     .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .when(choosing, |row| row.child(self.field_list(cx)))
+                    .when(queries, |row| row.child(self.query_list(cx)))
+                    .child(
+                        div()
+                            .id("dashboard-body")
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    ),
             )
     }
 }

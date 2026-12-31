@@ -1194,23 +1194,23 @@ more memory than the preview.
 
 #### Build an interactive dashboard
 
-Choose **Start a dashboard** (later **Add to dashboard**) on a chart. Use **+ Chart** to configure another
+Choose **Start a dashboard** (later **Add to dashboard**) on a chart. Use **Add chart** to configure another
 visualization, then choose **Add chart**. Each chart has its own grouping,
 measures and chart type. **KPI** calculates each measure across all filtered
 rows, including distinct counts and averages.
 
 A dashboard can hold up to 12 charts. Drag a title onto another chart to move
-it. Choose **Full width** or **Half width** to arrange charts in rows.
-**Edit** opens a chart in Visualize. **Update chart** applies your changes.
-Use **×** to remove a chart. Removing the last one takes you back to the
-single chart editor.
+it. The pencil opens a chart in the editor, and **Update chart** applies your
+changes. The **…** of a chart has **Full width** and **Half width**, to arrange
+charts in rows, **View rows** and **Remove chart**. Removing the last chart of
+a result takes you back to the single chart editor.
 
 ![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
 
 The charts of a result share its rows, joins and filters. Click a bar, point or
 pivot cell to filter the entire dashboard by its group and split. Click
 the same mark again to remove that selection. **Shift-click** opens the
-underlying rows without changing filters. Click a KPI or **View rows** to
+underlying rows without changing filters. Click a KPI, or choose **View rows** in the **…** of a chart, to
 inspect all rows that match the current filters.
 
 To try it, open `site/public/examples/orders.csv`, choose **Visualize →
@@ -1223,7 +1223,7 @@ six orders.
 
 **Save dashboard** stores the charts, order, widths, relationships and
 shared filters in one file. **Open view** restores the dashboard.
-**Import charts** adds charts from another compatible view or dashboard
+**View → Import charts…** adds charts from another compatible view or dashboard
 and keeps the current data, relationships and shared filters.
 
 #### Dashboards with several queries
@@ -1233,6 +1233,13 @@ connection or on different ones. Choose **New Dashboard** in the **+** at the
 end of the tabs, in the **File** menu, or with the **+** next to **Dashboards**
 in the sidebar's Queries view. To add queries to the dashboard of a result,
 choose **Queries** over its charts.
+
+A new dashboard starts with **Add query**, and shows **Add chart** once a query
+has results. Its other controls appear when there is something for them to act
+on: filters with the first chart, **Save** with changes to save. **Queries**
+lists the queries; the **…** of each one edits it, runs it, or shows its rows
+or its columns. The **…** next to **Add chart** imports charts and exports the
+dashboard.
 
 ![A dashboard with three queries: monthly orders, sales by customer segment and country, and customers by segment](screenshots/dashboard-queries.png)
 
@@ -1268,7 +1275,7 @@ fails instead of charting part of the rows: aggregate or filter it in SQL.
 after its title, with the SQL of its queries, the names of their connections
 and the filter values, and none of the rows. Commit it to share it with your
 team. Open it from **Dashboards** in the sidebar: it opens the connections it
-needs and runs its queries. The reload button runs them again. After a restart
+needs and runs its queries. The reload button in its header runs them again. After a restart
 to update, an open dashboard waits for you to reload it.
 
 Dashboards with several queries only open from their project: **Open view** and
@@ -1303,7 +1310,8 @@ in Visualize. Closing Visualize discards unsaved changes.
 
 #### Export and share a chart or dashboard
 
-Open **Export** in Visualize after the charts finish updating. The export uses
+Open **Export** in Visualize, or the **…** of a dashboard of the project, after
+the charts finish updating. The export uses
 the current filters, chart order and widths. Preview limits still apply.
 The dashboard's title, typed over its charts, heads every export and names
 the file; a single chart uses its own title. A small "Made with Kuery" line

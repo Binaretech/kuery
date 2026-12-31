@@ -875,25 +875,65 @@ impl Studio {
 
     /// What a dashboard with no charts says.
     pub(super) fn empty_board(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = self
-            .queries
-            .iter()
-            .any(|query| !query.set.columns().is_empty());
+        let ready = self.has_data();
         let text = if self.queries.is_empty() {
-            "Add the queries this dashboard draws from: saved ones, new ones or those of open tabs."
+            "Add a query to chart its results.".to_owned()
         } else if ready {
-            "Add a chart. Each one picks the query it draws from."
+            "No charts yet.".to_owned()
         } else {
-            "Charts can be added once a query has results."
+            let failed = |query: &&Query| matches!(query.state, State::Failed(_));
+            let query = self.queries.iter().find(failed);
+            let query = query.or(self.queries.first());
+            self.unavailable(query.map_or(0, |query| query.uid))
         };
         v_flex()
-            .py(px(48.))
-            .gap(px(12.))
+            .size_full()
+            .p(px(24.))
+            .gap(px(14.))
             .items_center()
-            .child(charts::footnote(text))
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_center()
+                    .text_color(color(theme::TEXT_SECONDARY))
+                    .child(text),
+            )
             .when(self.queries.is_empty(), |v| {
                 v.child(self.add_query_menu("empty-add-query", cx))
             })
+            .when(ready, |v| v.child(self.add_chart_button(cx)))
+    }
+
+    pub(super) fn has_data(&self) -> bool {
+        self.queries
+            .iter()
+            .any(|query| !query.set.columns().is_empty())
+    }
+
+    /// Runs the queries again, when any is the dashboard's own.
+    pub(super) fn reload_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.queries
+            .iter()
+            .any(|query| !matches!(query.origin, Origin::Tab))
+            .then(|| {
+                chrome::icon_button(
+                    "run-queries",
+                    AppIcon::Reload,
+                    "Run every query again",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.run_all(cx)))
+            })
+    }
+
+    fn view_columns(&mut self, uid: u64, cx: &mut Context<Self>) {
+        if self.current != uid {
+            self.reset_editor(uid);
+        }
+        self.close_values();
+        self.columns_page = true;
+        self.build_chart(cx);
     }
 
     fn query_row(&self, query: &Query, cx: &mut Context<Self>) -> impl IntoElement {
@@ -973,6 +1013,12 @@ impl Studio {
                             })
                             .disabled(!rows),
                         )
+                        .item(
+                            item("View columns", &weak, move |this, _, cx| {
+                                this.view_columns(uid, cx)
+                            })
+                            .disabled(!rows),
+                        )
                         .separator()
                         .item(
                             item("Remove", &weak, move |this, _, cx| {
@@ -985,10 +1031,6 @@ impl Studio {
     }
 
     pub(super) fn query_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let runs = self
-            .queries
-            .iter()
-            .any(|query| !matches!(query.origin, Origin::Tab));
         v_flex()
             .w(px(LIST_WIDTH))
             .flex_shrink_0()
@@ -997,23 +1039,12 @@ impl Studio {
             .border_color(color(theme::HAIRLINE))
             .bg(color(theme::SIDEBAR))
             .child(
-                h_flex()
+                div()
                     .px(px(12.))
                     .pt(px(12.))
                     .pb(px(6.))
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Queries"))
-                    .child(
-                        chrome::icon_button(
-                            "run-queries",
-                            AppIcon::Reload,
-                            "Run every query again",
-                            runs,
-                        )
-                        .when(runs, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.run_all(cx)))
-                        }),
-                    ),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Queries"),
             )
             .child(
                 div()
@@ -1206,6 +1237,30 @@ mod tests {
             studio.remove_query(targets_uid, cx);
             assert_eq!(studio.queries.len(), 1);
         });
+    }
+
+    #[gpui::test]
+    fn the_columns_of_a_query_lead_back_to_its_dashboard(cx: &mut TestAppContext) {
+        let (window, studio, _source) = super::super::tests::open_studio(cx);
+        cx.run_until_parked();
+        let uid = update(cx, window, &studio, |studio, window, cx| {
+            studio.finish_tile(true, cx);
+            studio
+                .add_query(sql("crm"), "targets", Some(targets()), window, cx)
+                .unwrap()
+        });
+        let before = studio.read_with(cx, |studio, _| studio.test_totals());
+        update(cx, window, &studio, |studio, _, cx| {
+            studio.view_columns(uid, cx);
+            assert!(studio.page() == Page::Columns && studio.current == uid);
+        });
+        update(cx, window, &studio, |studio, _, cx| {
+            studio.show_page(Page::Dashboard, cx);
+            assert!(studio.page() == Page::Dashboard);
+        });
+        let after = studio.read_with(cx, |studio, _| studio.test_totals());
+        assert_eq!(after, before);
+        assert_eq!(after.len(), 1);
     }
 
     #[gpui::test]
