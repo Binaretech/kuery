@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/Binaretech/kuery/compare/v0.12.0...v0.13.0) - 2026-12-31
+
+### Added
+
+- *(app)* start agent chats with or without your databases, and read them with less clutter
+- *(app)* try the last message to the agent again
+- *(app)* copy the messages you send to the agent
+- *(app)* share connections with the agent, or stop, during a chat
+- *(app)* give dashboards one header with only the controls that apply
+
+### Fixed
+
+- *(app)* wrap the chart toolbar in narrow windows
+
+### Other
+
+- Merge branch 'feat/copy-own-messages' into feat/agent-panel-redesign
+- Merge remote-tracking branch 'origin/feat/copy-own-messages' into feat/agent-panel-redesign
+
 ## [0.12.0](https://github.com/Binaretech/kuery/compare/v0.11.0...v0.12.0) - 2026-12-29
 
 ### Added
