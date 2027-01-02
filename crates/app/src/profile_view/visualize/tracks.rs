@@ -140,7 +140,6 @@ impl Studio {
         &self,
         view: Plot,
         pivot: &Pivot,
-        columns: &[String],
         mono: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -159,7 +158,6 @@ impl Studio {
         const NOTES: f32 = 64.;
         let mut rows = Vec::with_capacity(pivot.groups.len());
         for (r, track) in tracks.rows.iter().enumerate() {
-            let tip = track_tip(pivot, columns, r);
             let mut line = div().relative().flex_1().min_w_0().h_full();
             for (at, _) in &tracks.ticks {
                 line = line.child(
@@ -186,7 +184,7 @@ impl Studio {
             if let Some((from, to)) = track.span {
                 line = if bullet {
                     line.child(
-                        mark_with(view, pivot, r, first, Some(tip.clone()), cx)
+                        mark(view, pivot, r, first, cx)
                             .absolute()
                             .left(relative(from as f32))
                             .w(relative((to - from) as f32))
@@ -210,7 +208,7 @@ impl Studio {
             }
             if let Some((from, to)) = track.inner {
                 line = line.child(
-                    mark_with(view, pivot, r, first, Some(tip.clone()), cx)
+                    mark(view, pivot, r, first, cx)
                         .absolute()
                         .left(relative(from as f32))
                         .w(relative((to - from) as f32))
@@ -241,7 +239,7 @@ impl Studio {
                 } else {
                     let tone = COLORS[c];
                     line.child(
-                        mark_with(view, pivot, r, c, Some(tip.clone()), cx)
+                        mark(view, pivot, r, c, cx)
                             .absolute()
                             .left(relative(*at as f32))
                             .top(relative(0.5))

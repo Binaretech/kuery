@@ -20,6 +20,11 @@ pub(super) struct Flow {
 
 const MAX_ENDS: usize = 40;
 
+/// The height of an edge of a band at `t` of its way, from 0 to 1.
+fn between(from: f32, to: f32, t: f32) -> f32 {
+    from + (to - from) * t * t * (3. - 2. * t)
+}
+
 impl Flow {
     pub fn new(pivot: &Pivot) -> Result<Self, &'static str> {
         if pivot.series.is_empty() {
@@ -109,13 +114,19 @@ impl Studio {
             Err(error) => return message(error).into_any_element(),
         };
         let m = pivot.measures.len();
+        let pointed = self.pointed(view);
         let shapes: Vec<_> = flow
             .bands
             .iter()
             .map(|band| {
                 let places = [band.left.0, band.left.1, band.right.0, band.right.1];
                 let quiet = view.focus.quiet(band.r, band.c);
-                let strength = if quiet { QUIET } else { 1. };
+                let strength = match pointed {
+                    Some(place) if place == (band.r, Some(band.c * m)) => 1.8,
+                    Some(_) => QUIET,
+                    None if quiet => QUIET,
+                    None => 1.,
+                };
                 (
                     places.map(|v| v as f32),
                     COLORS[band.r % COLORS.len()],
@@ -123,6 +134,23 @@ impl Studio {
                 )
             })
             .collect();
+        let places: Vec<_> = flow
+            .bands
+            .iter()
+            .zip(&shapes)
+            .map(|(band, (ends, ..))| ((band.r, Some(band.c * m)), *ends))
+            .collect();
+        let tracker = self.tracker(
+            view,
+            move |x, y, _| {
+                // The last one drawn is on top.
+                let band = places.iter().rev().find(|(_, [a0, a1, b0, b1])| {
+                    (between(*a0, *b0, x)..=between(*a1, *b1, x)).contains(&y)
+                });
+                band.map(|(place, _)| *place)
+            },
+            cx,
+        );
         let ribbons = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -130,10 +158,9 @@ impl Studio {
                 for ([a0, a1, b0, b1], tone, strength) in &shapes {
                     let at = |i: usize, from: f32, to: f32| {
                         let t = i as f32 / STEPS as f32;
-                        let ease = t * t * (3. - 2. * t);
                         point(
                             bounds.origin.x + bounds.size.width * t,
-                            bounds.origin.y + bounds.size.height * (from + (to - from) * ease),
+                            bounds.origin.y + bounds.size.height * between(from, to, t),
                         )
                     };
                     let mut path = PathBuilder::fill();
@@ -171,7 +198,7 @@ impl Studio {
                     .h(relative((place.1 - place.0) as f32))
                     .min_h(px(1.))
                     .child(
-                        mark_with(view, pivot, r, c, None, cx)
+                        mark(view, pivot, r, c, cx)
                             .size_full()
                             .bg(color(tone))
                             .hover(|s| s.bg(color(theme::TEXT))),
@@ -224,7 +251,15 @@ impl Studio {
                     .min_w_0()
                     .h_full()
                     .child(left)
-                    .child(div().flex_1().min_w_0().h_full().child(ribbons))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(ribbons)
+                            .child(tracker),
+                    )
                     .child(right),
             )
             .child(names(&flow.right, splits, false))

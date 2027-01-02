@@ -114,7 +114,6 @@ impl Studio {
         for (r, value) in values.iter().enumerate() {
             let width = (value / largest) as f32;
             let share = kept(&values, r);
-            let tip = format!("{}\n{share} of the first", describe(pivot, r, 0));
             rows.push(
                 h_flex()
                     .h(px(if fill { 38. } else { 30. }))
@@ -130,7 +129,7 @@ impl Studio {
                     )
                     .child(
                         div().relative().flex_1().min_w_0().h_full().child(
-                            mark_with(view, pivot, r, 0, Some(tip), cx)
+                            mark(view, pivot, r, 0, cx)
                                 .absolute()
                                 .left(relative((1. - width) / 2.))
                                 .w(relative(width))
@@ -197,10 +196,9 @@ impl Studio {
             .text_size(px(11.5));
         for (r, [x, y, w, h]) in squarify(&values, width, height) {
             let share = format!("{:.1}%", values[r] / total * 100.);
-            let tip = format!("{}\n{share} of the total", describe(pivot, r, 0));
             let shade = strength(values[r], largest) as f32;
             map = map.child(
-                mark_with(view, pivot, r, 0, Some(tip), cx)
+                mark(view, pivot, r, 0, cx)
                     .absolute()
                     .left(relative((x / width) as f32))
                     .top(relative((y / height) as f32))

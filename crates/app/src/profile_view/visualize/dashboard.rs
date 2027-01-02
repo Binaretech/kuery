@@ -422,6 +422,7 @@ impl Studio {
         fields: &[(usize, Match)],
         cx: &mut Context<Self>,
     ) {
+        self.pointed = None;
         let applied = self.applied(query);
         let toggle_off = fields.iter().all(|field| applied.contains(field));
         let columns = self.set_of(query).columns().to_vec();

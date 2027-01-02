@@ -29,22 +29,7 @@ impl Trending {
         let change = match before {
             None => when,
             Some((i, before)) => {
-                let percent = pivot.calculations[0].is_percent();
-                let moved = value - before;
-                let size = if percent {
-                    format!("{} points", number((moved.abs() * 100.).round() / 100.))
-                } else if before != 0. {
-                    format!("{:.1}%", (moved / before).abs() * 100.)
-                } else {
-                    compact(moved.abs())
-                };
-                let arrow = if moved > 0. {
-                    format!("▲ {size}")
-                } else if moved < 0. {
-                    format!("▼ {size}")
-                } else {
-                    "No change".into()
-                };
+                let arrow = hover::moved(pivot, 0, before, value);
                 format!("{when} · {arrow} from {}", caption(&pivot.groups[i]))
             }
         };
@@ -92,6 +77,16 @@ impl Trending {
         lines
     }
 
+    /// The value nearest to a place from 0 to 1 across.
+    fn nearest(&self, x: f32) -> Option<usize> {
+        let at = x * (self.values.len() - 1) as f32;
+        let values = self.values.iter().enumerate();
+        values
+            .filter(|(_, value)| value.is_some())
+            .map(|(i, _)| i)
+            .min_by(|a, b| (*a as f32 - at).abs().total_cmp(&(*b as f32 - at).abs()))
+    }
+
     pub fn last(&self) -> (f64, f64) {
         self.place(self.r, self.value)
     }
@@ -104,7 +99,13 @@ impl Studio {
             return message("All values are NULL. Choose another field.").into_any_element();
         };
         let lines = trend.lines();
-        let (x, y) = trend.last();
+        let (last, value, change) = (trend.r, trend.value, trend.change.clone());
+        let pointed = self.pointed(view).and_then(|(r, _)| {
+            let value = (*trend.values.get(r)?)?;
+            Some(trend.place(r, value))
+        });
+        let (x, y) = pointed.unwrap_or_else(|| trend.last());
+        let tracker = self.tracker(view, move |x, _, _| Some((trend.nearest(x)?, None)), cx);
         let spark = div()
             .relative()
             .w_full()
@@ -136,6 +137,16 @@ impl Studio {
                 .absolute()
                 .size_full(),
             )
+            .when(pointed.is_some(), |spark| {
+                spark.child(
+                    div()
+                        .absolute()
+                        .left(relative(x as f32))
+                        .h_full()
+                        .w(px(1.))
+                        .bg(color(theme::CONTROL_BORDER)),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -146,7 +157,8 @@ impl Studio {
                     .size(px(8.))
                     .rounded_full()
                     .bg(color(COLORS[0])),
-            );
+            )
+            .child(tracker);
         v_flex()
             .w_full()
             .gap(px(12.))
@@ -154,7 +166,7 @@ impl Studio {
             .when(fill, |v| v.flex_1().min_h(px(200.)).max_h(px(360.)))
             .when(!fill, |v| v.h(px(view.height + AXIS_LABELS)))
             .child(
-                mark_with(view, pivot, trend.r, 0, None, cx)
+                mark(view, pivot, last, 0, cx)
                     .mx(px(-8.))
                     .p(px(8.))
                     .rounded(px(6.))
@@ -163,9 +175,9 @@ impl Studio {
                         div()
                             .text_size(px(if fill { 40. } else { 30. }))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(display_value(pivot, 0, trend.value)),
+                            .child(display_value(pivot, 0, value)),
                     )
-                    .child(charts::footnote(trend.change.clone())),
+                    .child(charts::footnote(change)),
             )
             .child(div().flex_1().min_h_0().px(px(5.)).flex().child(spark))
             .into_any_element()
@@ -188,6 +200,11 @@ mod tests {
         // The gap breaks the line, and one value alone draws none.
         assert_eq!(trend.lines().len(), 1);
         assert_eq!(trend.last(), (1., 0.));
+        // The third month has no value to point at.
+        assert_eq!(
+            [0.1, 0.6, 0.9].map(|x| trend.nearest(x)),
+            [0, 1, 3].map(Some)
+        );
         assert!(Trending::new(&grid(&[&[1.]])).unwrap().lines().is_empty());
     }
 }

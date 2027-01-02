@@ -7,6 +7,7 @@ mod export;
 mod figures;
 mod filters;
 mod flow;
+mod hover;
 mod marks;
 mod measures;
 mod notes;
@@ -39,6 +40,17 @@ struct Metric {
     calculation: Calculation,
     /// What the user calls it; the field and its aggregate when empty.
     label: String,
+}
+
+impl Metric {
+    /// Sums and counts add up across groups; averages, ranks and shares do not.
+    fn adds(&self) -> bool {
+        self.calculation == Calculation::Value
+            && matches!(
+                self.base,
+                Measure::Rows | Measure::Column(_, Aggregate::Sum | Aggregate::Count)
+            )
+    }
 }
 
 impl From<Measure> for Metric {
@@ -362,6 +374,8 @@ pub(crate) struct Studio {
     note_open: bool,
     /// The target or annotation being typed.
     form: Option<notes::Form>,
+    /// What the cursor is over, in the charts that follow it.
+    pointed: Option<hover::Pointed>,
     output: Option<Result<Pivot, &'static str>>,
     filters: Vec<Filter>,
     /// The field whose values are listed, and a query that has it.
@@ -739,6 +753,7 @@ impl Studio {
             notes: Notes::default(),
             note_input,
             pending_note: None,
+            pointed: None,
             note_open: false,
             form: None,
             output: None,
@@ -1533,6 +1548,7 @@ impl Studio {
                 .spec
                 .is_some_and(|spec| !self.kind(spec.dimension).is_temporal());
         self.shape = shape;
+        self.pointed = None;
         if rank {
             self.sort = Sort::Descending;
         }
@@ -1843,12 +1859,13 @@ impl Studio {
             Shape::Funnel => panel.child(self.funnel(view, pivot, mono, cx)),
             Shape::Treemap => panel.child(self.treemap(view, pivot, cx)),
             Shape::Dumbbell | Shape::Bullet | Shape::BoxPlot => {
-                panel.child(self.tracks(view, pivot, &columns, mono, cx))
+                panel.child(self.tracks(view, pivot, mono, cx))
             }
             Shape::Flow => panel.child(self.flow(view, pivot, mono, cx)),
             Shape::Trend => panel.child(self.trend(view, pivot, cx)),
             _ => panel.child(self.axes(view, pivot, mono, cx)),
         };
+        panel = panel.children(self.hover_card(view, pivot));
         let hint = match view.shape {
             Shape::Stacked | Shape::StackedPercent
                 if spec.series.is_none() && pivot.measures.len() == 1 =>
@@ -1904,17 +1921,7 @@ impl Studio {
             Some(i) => &self.dashboard.charts[i].measures,
             None => &self.measures,
         };
-        // Sums and counts add up across groups; averages, ranks and shares do not.
-        let additive: Vec<bool> = measures
-            .iter()
-            .map(|m| {
-                m.calculation == Calculation::Value
-                    && matches!(
-                        m.base,
-                        Measure::Rows | Measure::Column(_, Aggregate::Sum | Aggregate::Count)
-                    )
-            })
-            .collect();
+        let additive: Vec<bool> = measures.iter().map(Metric::adds).collect();
         let m = pivot.measures.len();
         let totals = additive.len() == m && additive.iter().any(|a| *a);
         let row_totals = totals && spec.series.is_some();
@@ -2117,6 +2124,26 @@ impl Studio {
                 .bg(color(theme::CONTROL_BORDER)),
         );
         let dots = n <= 60;
+        let pointed = self.pointed(view);
+        if let Some((r, _)) = pointed.filter(|(r, _)| *r < n) {
+            let width = 1. / n as f32;
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .h_full()
+                    .map(|guide| {
+                        if lines {
+                            guide.left(relative((r as f32 + 0.5) * width)).w(px(1.))
+                        } else {
+                            guide.left(relative(r as f32 * width)).w(relative(width))
+                        }
+                    })
+                    .bg(color(theme::CONTROL_BORDER).opacity(if lines { 1. } else { 0.3 })),
+            );
+        }
+        // The place of every mark of a group: its column, then left, right,
+        // top and bottom.
+        let mut places: Vec<Vec<(usize, [f32; 4])>> = vec![Vec::new(); n];
         for (c, tone) in COLORS.iter().copied().enumerate().take(series) {
             // The line of a split that is not in the highlight steps back.
             let strength = if view.focus.quiet_split(c / pivot.measures.len()) {
@@ -2154,19 +2181,15 @@ impl Studio {
                 // Where its value goes: left, width, top and how far from it.
                 let mut label = None;
                 let mark = if r == pivot.groups.len() {
-                    let tip = format!("Total\n{}", display_value(pivot, c, span.1));
-                    div()
-                        .id(("visual-total", view.id()))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    div().id(("visual-total", view.id()))
                 } else {
-                    let tip = (view.shape == Shape::StackedPercent).then(|| {
-                        let share = formatted((span.1 - span.0).abs(), true);
-                        format!("{}\n{share} of the group", describe(pivot, r, c))
-                    });
-                    mark_with(view, pivot, r, c, tip, cx)
+                    mark(view, pivot, r, c, cx)
                 }
                 .absolute();
+                let near = pointed == Some((r, Some(c)));
                 if lines {
+                    places[r].push((c, [x, x, pos, pos]));
+                    let shown = dots || pointed.is_some_and(|(at, _)| at == r);
                     plot = plot.child(
                         mark.left(relative(x))
                             .top(relative(pos))
@@ -2175,8 +2198,8 @@ impl Studio {
                             .size(px(10.))
                             .rounded_full()
                             .border_2()
-                            .border_color(color(theme::SIDEBAR))
-                            .when(dots, |dot| dot.bg(color(tone)))
+                            .border_color(color(if near { theme::TEXT } else { theme::SIDEBAR }))
+                            .when(shown, |dot| dot.bg(color(tone)))
                             .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
                     );
                     if values && slot >= 30. {
@@ -2195,6 +2218,14 @@ impl Studio {
                     let offset = if stacked { 0. } else { c as f32 * width };
                     let left = (r as f32 + (1. - band) / 2. + offset) / n as f32;
                     let rising = pos <= start;
+                    // Any height of a column counts as it, unless others
+                    // stand on it.
+                    let (from, to) = if stacked {
+                        (pos.min(start), pos.max(start))
+                    } else {
+                        (0., 1.)
+                    };
+                    places[r].push((c, [left, left + width / n as f32, from, to]));
                     plot = plot.child(
                         mark.left(relative(left))
                             .top(relative(pos.min(start)))
@@ -2203,7 +2234,7 @@ impl Studio {
                             .min_h(px(1.))
                             .when(!stacked && rising, |bar| bar.rounded_t(px(3.)))
                             .when(!stacked && !rising, |bar| bar.rounded_b(px(3.)))
-                            .bg(color(tone).opacity(0.86))
+                            .bg(color(tone).opacity(if near { 1. } else { 0.86 }))
                             .hover(move |s| s.bg(color(tone))),
                     );
                     let wide = width * slot >= 24.;
@@ -2311,6 +2342,22 @@ impl Studio {
                 );
             }
         }
+        plot = plot.child(self.tracker(
+            view,
+            move |x, y, size| {
+                let r = ((x * n as f32) as usize).min(n - 1);
+                let (w, h) = (f32::from(size.width), f32::from(size.height));
+                let away = |v: f32, from: f32, to: f32| (from - v).max(v - to).max(0.);
+                let far = |[left, right, top, bottom]: [f32; 4]| {
+                    away(x, left, right) * w + away(y, top, bottom) * h
+                };
+                let nearest = places[r]
+                    .iter()
+                    .min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+                Some((r, nearest.map(|(c, _)| *c)))
+            },
+            cx,
+        ));
         if let Some((from, to)) = trend {
             let inset = 0.5 / n as f32;
             plot = plot.child(dashed(
@@ -2349,6 +2396,8 @@ impl Studio {
             let tip = text.to_owned();
             let words = div()
                 .id(("annotation", view.id() * 100 + i))
+                // Its words show in full, and not the card of the chart.
+                .block_mouse_except_scroll()
                 .absolute()
                 // Close ones would cover each other on one line.
                 .top(px((i % 3) as f32 * 20.))
@@ -2582,27 +2631,10 @@ impl Studio {
         for (r, k, x, y, size) in &points {
             let (r, k) = (*r, *k);
             let tone = COLORS[k];
-            let mut heading = caption(&pivot.groups[r]);
-            if let Some(split) = pivot.series.get(k) {
-                heading = format!("{heading} · {}", caption(split));
-            }
-            let tip = format!(
-                "{heading}\n{}: {}\n{}: {}",
-                readable(&pivot.measures[0]),
-                display_value(pivot, 0, *x),
-                readable(&pivot.measures[1]),
-                display_value(pivot, 1, *y),
-            ) + &size.map_or_else(String::new, |v| {
-                format!(
-                    "\n{}: {}",
-                    readable(&pivot.measures[2]),
-                    display_value(pivot, 2, v)
-                )
-            });
             let radius = radius(*size);
             let (px_, py_) = (fx(*x), fy(*y));
             plot = plot.child(
-                mark_with(view, pivot, r, k * m, Some(tip), cx)
+                mark(view, pivot, r, k * m, cx)
                     .absolute()
                     .left(relative(px_))
                     .top(relative(py_))
@@ -2844,11 +2876,7 @@ impl Studio {
         if total <= 0. {
             return message("Every value is zero or NULL.").into_any_element();
         }
-        let shown = if values.len() > DONUT_SLICES {
-            DONUT_SLICES - 1
-        } else {
-            values.len()
-        };
+        let shown = hover::slices(values.len());
         let rest: f64 = values[shown..].iter().sum();
         let strength = |quiet: bool| if quiet { QUIET } else { 1. };
         let mut slices: Vec<(f64, u32, f32)> = values[..shown]
@@ -2859,6 +2887,14 @@ impl Studio {
         if shown < values.len() {
             slices.push((rest, OTHER, strength(view.focus.on())));
         }
+        let pointed = self.pointed(view).map(|(part, _)| part);
+        if let Some(part) = pointed {
+            for (k, slice) in slices.iter_mut().enumerate() {
+                slice.2 = if k == part { 1. } else { slice.2 * 0.5 };
+            }
+        }
+        let parts = slices.iter().map(|slice| slice.0).collect();
+        let tracker = self.tracker(view, hover::ring(parts), cx);
         let size = if fill {
             260.
         } else {
@@ -2871,7 +2907,7 @@ impl Studio {
                 let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let (cx0, cy0) = (left + w / 2., top + h / 2.);
                 let outer = w.min(h) / 2.;
-                let inner = outer * 0.62;
+                let inner = outer * DONUT_HOLE as f32;
                 let at = |radius: f32, angle: f64| {
                     point(
                         px(cx0 + radius * angle.cos() as f32),
@@ -2937,6 +2973,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .rounded(px(6.))
+                    .when(pointed == Some(k), |row| row.bg(color(theme::ACTIVE)))
                     .hover(|s| s.bg(color(theme::ACTIVE)))
                     .child(
                         div()
@@ -3013,7 +3050,8 @@ impl Studio {
                     .size(px(size))
                     .flex_shrink_0()
                     .child(ring)
-                    .child(center),
+                    .child(center)
+                    .child(tracker),
             )
             .child(
                 div()
@@ -3369,6 +3407,8 @@ const TICKS_WIDTH: f32 = 54.;
 const AXIS_LABELS: f32 = 24.;
 /// Slices a donut draws before folding the rest into one.
 const DONUT_SLICES: usize = 10;
+/// The radius of the hole of a donut, over that of the ring.
+const DONUT_HOLE: f64 = 0.62;
 /// The colour of a donut's folded slices.
 const OTHER: u32 = 0x5a5a63;
 
@@ -3467,36 +3507,8 @@ fn number(value: f64) -> String {
     }
 }
 
+/// A clickable mark, with its detail on hover.
 fn mark(view: Plot, pivot: &Pivot, r: usize, c: usize, cx: &mut Context<Studio>) -> Stateful<Div> {
-    mark_with(view, pivot, r, c, None, cx)
-}
-
-/// A value in words: its group and split, what it measures and its rows.
-fn describe(pivot: &Pivot, r: usize, c: usize) -> String {
-    let m = pivot.measures.len();
-    let mut heading = caption(&pivot.groups[r]);
-    if let Some(split) = pivot.series.get(c / m) {
-        heading = format!("{heading} · {}", caption(split));
-    }
-    let cell = pivot.cells[r][c].as_ref();
-    format!(
-        "{heading}\n{}: {}\n{} rows",
-        readable(&pivot.measures[c % m]),
-        cell.and_then(|cell| cell.value)
-            .map_or_else(|| "NULL".into(), |v| display_value(pivot, c, v)),
-        thousands(cell.map_or(0, |cell| cell.rows) as u64)
-    )
-}
-
-/// A clickable mark; `tip` replaces the tooltip of one value.
-fn mark_with(
-    view: Plot,
-    pivot: &Pivot,
-    r: usize,
-    c: usize,
-    tip: Option<String>,
-    cx: &mut Context<Studio>,
-) -> Stateful<Div> {
     let spec = view.spec;
     let mark = div().id((
         "visual-mark",
@@ -3514,14 +3526,13 @@ fn mark_with(
     {
         fields.push((i, split.clone()));
     }
-    let tip = tip.unwrap_or_else(|| describe(pivot, r, c));
-    let tip = match view.tile {
-        Some(_) => format!("{tip}\nClick to filter, Shift-click for its rows"),
-        None => tip,
-    };
     // Each caller sets the hover: GPUI takes one hover style per element.
     mark.cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        // With axes, the whole chart follows the cursor and shows the card.
+        .when(!view.shape.annotates(), |mark| {
+            mark.tooltip_show_delay(hover::DELAY)
+                .tooltip(hover::tooltip(view, r, c, cx))
+        })
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if view.tile.is_some() && !event.modifiers().shift {
                 this.cross_filter(view.query, &fields, cx);
