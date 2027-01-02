@@ -134,6 +134,70 @@ fn exports_single_view_and_escapes_untrusted_labels(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn every_chart_type_prints(cx: &mut gpui::TestAppContext) {
+    let (_, panel, _source) = super::super::tests::open_studio(cx);
+    cx.run_until_parked();
+    let mut report = cx.update(|cx| panel.read(cx).snapshot().unwrap());
+    let tile = &mut report.tiles[0];
+    let cell = |v: f64| {
+        Some(pivot::Cell {
+            rows: 1,
+            value: Some(v),
+        })
+    };
+    tile.data = Pivot {
+        groups: ["visits", "carts", "orders"]
+            .map(|g| Match::Value(g.into()))
+            .to_vec(),
+        rows: 6,
+        measures: vec!["a".into(), "b".into()],
+        calculations: vec![Calculation::Value; 2],
+        series: Vec::new(),
+        cells: [[200., 2.], [50., 6.], [20., 4.]]
+            .map(|row| row.map(cell).to_vec())
+            .to_vec(),
+    };
+    tile.columns = vec!["a".into(), "b".into()];
+    let mut print = |shape: Shape| {
+        report.tiles[0].shape = shape;
+        report.scene().svg()
+    };
+    // Rectangles besides the page and the panel.
+    let marks = |svg: &str| svg.matches("<rect ").count() - 2;
+    let share = print(Shape::StackedPercent);
+    assert_eq!(marks(&share), 6);
+    assert!(share.contains(">100%</text>") && share.contains("200 (99.01%)"));
+    let combo = print(Shape::Combo);
+    assert_eq!(marks(&combo), 3);
+    assert_eq!(combo.matches(r#"stroke-width="2.5""#).count(), 1);
+    assert!(combo.contains("b (right axis)"));
+    let waterfall = print(Shape::Waterfall);
+    assert_eq!(marks(&waterfall), 4);
+    assert!(waterfall.contains(">Total</text>") && waterfall.contains("· 270</title>"));
+    let funnel = print(Shape::Funnel);
+    assert_eq!(marks(&funnel), 3);
+    assert!(funnel.contains("25.0% of the first"));
+    let treemap = print(Shape::Treemap);
+    assert_eq!(marks(&treemap), 3);
+    assert!(treemap.contains("74.1% of the total"));
+
+    let tile = &mut report.tiles[0];
+    tile.data.cells[1][0] = cell(-1.);
+    assert!(report.scene().svg().contains("zero or more"));
+    let tile = &mut report.tiles[0];
+    tile.shape = Shape::Bars;
+    tile.average = true;
+    tile.data.measures.truncate(1);
+    tile.data.calculations.truncate(1);
+    tile.columns.truncate(1);
+    for row in &mut tile.data.cells {
+        row.truncate(1);
+    }
+    let bars = report.scene().svg();
+    assert!(bars.contains("stroke-dasharray") && bars.contains(">Average 73</text>"));
+}
+
+#[gpui::test]
 fn area_series_break_at_missing_dates_and_keep_zero(cx: &mut gpui::TestAppContext) {
     let (_, panel, _source) = super::super::tests::open_studio(cx);
     cx.run_until_parked();

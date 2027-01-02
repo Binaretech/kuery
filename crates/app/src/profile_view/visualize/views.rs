@@ -149,6 +149,8 @@ pub(super) struct SavedChart {
     /// dashboard's `title`. Older releases ignore it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     chart_title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    average: bool,
 }
 
 impl SavedChart {
@@ -162,6 +164,7 @@ impl SavedChart {
             sort: chart.sort,
             limit: chart.limit,
             chart_title: chart.title.clone(),
+            average: chart.average,
             ..Self::capture(
                 columns,
                 chart.spec,
@@ -187,6 +190,7 @@ impl SavedChart {
             sort: Sort::Natural,
             limit: None,
             chart_title: String::new(),
+            average: false,
             group: field(spec.dimension),
             period: spec.period.map(|p| p.label().to_owned()),
             split: spec.series.map(field),
@@ -264,6 +268,7 @@ impl SavedChart {
             measures,
             wide: self.wide,
             title,
+            average: self.average,
         })
     }
 }
@@ -532,6 +537,7 @@ impl Studio {
                 chart.sort = self.sort;
                 chart.limit = self.limit;
                 chart.chart_title.clone_from(&self.chart_title);
+                chart.average = self.average;
                 let query = self.query(self.current).map(|query| query.name.clone());
                 chart.query = query.filter(|_| self.mixed());
             }

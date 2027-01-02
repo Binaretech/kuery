@@ -5,6 +5,7 @@
 mod dashboard;
 mod export;
 mod filters;
+mod marks;
 mod measures;
 mod queries;
 mod query_editor;
@@ -64,14 +65,108 @@ enum Shape {
     /// Bars that run left to right.
     Horizontal,
     Donut,
-    /// One point per group: the first value across, the second up.
+    /// One point per group: the first value across, the second up, and its
+    /// size by the third.
     Scatter,
+    /// Stacked, with every group as tall: each split's share.
+    StackedPercent,
+    /// The first value as columns, the others as lines on an axis of their own.
+    Combo,
+    /// Each group adds to, or takes from, the ones before it.
+    Waterfall,
+    Funnel,
+    Treemap,
 }
+
+/// The chart types, in the groups their menu lists them in.
+const SHAPES: [(&str, &[Shape]); 4] = [
+    (
+        "Compare",
+        &[
+            Shape::Bars,
+            Shape::Horizontal,
+            Shape::Combo,
+            Shape::Scatter,
+            Shape::Pivot,
+        ],
+    ),
+    ("Over time", &[Shape::Lines, Shape::Area, Shape::Waterfall]),
+    (
+        "Parts of a whole",
+        &[
+            Shape::Stacked,
+            Shape::StackedPercent,
+            Shape::Donut,
+            Shape::Treemap,
+            Shape::Funnel,
+        ],
+    ),
+    ("Totals", &[Shape::Kpi]),
+];
 
 impl Shape {
     /// Whether it draws a series for each value of the split field.
     fn splits(self) -> bool {
-        !matches!(self, Shape::Donut | Shape::Kpi)
+        !matches!(self, Shape::Combo | Shape::Kpi) && !self.single()
+    }
+
+    /// Whether it draws the first value only.
+    fn single(self) -> bool {
+        matches!(
+            self,
+            Shape::Donut | Shape::Waterfall | Shape::Funnel | Shape::Treemap
+        )
+    }
+
+    /// Whether a line can mark the average of its values.
+    fn averages(self) -> bool {
+        matches!(self, Shape::Bars | Shape::Lines | Shape::Area)
+    }
+
+    fn stack(self) -> Stack {
+        match self {
+            Shape::Stacked => Stack::Total,
+            Shape::StackedPercent => Stack::Share,
+            _ => Stack::None,
+        }
+    }
+
+    fn icon(self) -> AppIcon {
+        match self {
+            Shape::Bars => AppIcon::Chart,
+            Shape::Stacked => AppIcon::ChartStacked,
+            Shape::Lines => AppIcon::ChartLine,
+            Shape::Area => AppIcon::ChartArea,
+            Shape::Pivot => AppIcon::Pivot,
+            Shape::Kpi => AppIcon::Gauge,
+            Shape::Horizontal => AppIcon::ChartBar,
+            Shape::Donut => AppIcon::ChartPie,
+            Shape::Scatter => AppIcon::ChartScatter,
+            Shape::StackedPercent => AppIcon::Percent,
+            Shape::Combo => AppIcon::ChartCombo,
+            Shape::Waterfall => AppIcon::ChartWaterfall,
+            Shape::Funnel => AppIcon::Filter,
+            Shape::Treemap => AppIcon::ChartTreemap,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Shape::Bars => "Columns",
+            Shape::Stacked => "Stacked columns",
+            Shape::Lines => "Lines",
+            Shape::Area => "Area",
+            Shape::Pivot => "Table",
+            Shape::Kpi => "KPI",
+            Shape::Horizontal => "Bars",
+            Shape::Donut => "Donut",
+            Shape::Scatter => "Scatter",
+            Shape::StackedPercent => "100% stacked columns",
+            Shape::Combo => "Columns and lines",
+            Shape::Waterfall => "Waterfall",
+            Shape::Funnel => "Funnel",
+            Shape::Treemap => "Treemap",
+        }
     }
 }
 
@@ -151,6 +246,8 @@ pub(crate) struct Studio {
     sort: Sort,
     /// Keep only the first groups: a Top (or Bottom) N.
     limit: Option<usize>,
+    /// Mark the average of the values with a line.
+    average: bool,
     output: Option<Result<Pivot, &'static str>>,
     filters: Vec<Filter>,
     /// The field whose values are listed, and a query that has it.
@@ -327,10 +424,11 @@ enum Shelf {
 fn plot_labels(
     pivot: &Pivot,
     spec: Spec,
+    shape: Shape,
     dimension: &str,
     limit: Option<(usize, Sort)>,
 ) -> (String, Vec<String>) {
-    let metric = if pivot.measures.len() == 1 {
+    let metric = if pivot.measures.len() == 1 || shape.single() {
         readable(&pivot.measures[0])
     } else {
         format!("{} measures", pivot.measures.len())
@@ -503,6 +601,7 @@ impl Studio {
             shape: Shape::default(),
             sort: Sort::default(),
             limit: None,
+            average: false,
             output: None,
             filters: Vec::new(),
             filter_field: None,
@@ -931,7 +1030,10 @@ impl Studio {
                 // categories as bars.
                 if temporal {
                     self.sort = Sort::Natural;
-                    if matches!(self.shape, Shape::Horizontal | Shape::Donut) {
+                    if matches!(
+                        self.shape,
+                        Shape::Horizontal | Shape::Donut | Shape::Funnel | Shape::Treemap
+                    ) {
                         self.shape = Shape::Lines;
                     }
                 } else if matches!(self.shape, Shape::Lines | Shape::Area) {
@@ -1214,6 +1316,10 @@ impl Studio {
         let (group, split) = match self.shape {
             Shape::Pivot => ("Rows", "Columns"),
             Shape::Donut => ("Slices", ""),
+            Shape::Treemap => ("Areas", ""),
+            Shape::Funnel => ("Stages", ""),
+            Shape::Waterfall => ("Steps", ""),
+            Shape::Combo => ("Group by", ""),
             Shape::Scatter => ("Points", "Color"),
             _ => ("Group by", "Color"),
         };
@@ -1250,7 +1356,7 @@ impl Studio {
         let compute = (self.shape == Shape::Kpi) != (shape == Shape::Kpi)
             || (self.shape.splits() != shape.splits()
                 && self.spec.is_some_and(|spec| spec.series.is_some()));
-        let rank = matches!(shape, Shape::Horizontal | Shape::Donut)
+        let rank = matches!(shape, Shape::Horizontal | Shape::Donut | Shape::Funnel)
             && self.sort == Sort::Natural
             && self
                 .spec
@@ -1259,8 +1365,8 @@ impl Studio {
         if rank {
             self.sort = Sort::Descending;
         }
-        // A scatter needs two values: bring in the next measure the data has.
-        let pair = shape == Shape::Scatter && self.measures.len() < 2;
+        // These need two values: bring in the next measure the data has.
+        let pair = matches!(shape, Shape::Scatter | Shape::Combo) && self.measures.len() < 2;
         if pair {
             let used = |i: usize| {
                 self.measures
@@ -1339,19 +1445,41 @@ impl Studio {
         )
     }
 
-    /// The mark types, the order and what to do with the chart.
+    fn shape_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let current = self.shape;
+        div().child(
+            picker(
+                "visual-shape",
+                Some((current.icon().into(), theme::ACCENT)),
+                current.name().into(),
+                true,
+            )
+            .tooltip("Chart type")
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, (group, shapes)) in SHAPES.iter().enumerate() {
+                    if i > 0 {
+                        menu = menu.separator();
+                    }
+                    menu = menu.label(*group);
+                    for shape in shapes.iter().copied() {
+                        menu = menu.item(
+                            item(shape.name(), &weak, move |this, _, cx| {
+                                this.set_shape(shape, cx)
+                            })
+                            .icon(shape.icon())
+                            .checked(shape == current),
+                        );
+                    }
+                }
+                menu
+            }),
+        )
+    }
+
+    /// The chart type, the order and what to do with the chart.
     fn chart_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shapes = [
-            (Shape::Bars, AppIcon::Chart, "Columns"),
-            (Shape::Horizontal, AppIcon::ChartBar, "Bars"),
-            (Shape::Stacked, AppIcon::ChartStacked, "Stacked"),
-            (Shape::Lines, AppIcon::ChartLine, "Lines"),
-            (Shape::Area, AppIcon::ChartArea, "Area"),
-            (Shape::Donut, AppIcon::ChartPie, "Donut"),
-            (Shape::Pivot, AppIcon::Pivot, "Table"),
-            (Shape::Scatter, AppIcon::ChartScatter, "Scatter"),
-            (Shape::Kpi, AppIcon::Gauge, "KPI"),
-        ];
+        let one = self.measures.len() == 1 && self.spec.is_some_and(|spec| spec.series.is_none());
         h_flex()
             .min_h(px(46.))
             .py(px(8.))
@@ -1361,19 +1489,19 @@ impl Studio {
             .gap(px(10.))
             .border_b_1()
             .border_color(color(theme::HAIRLINE))
-            .child(
-                chrome::segmented().children(shapes.into_iter().map(|(shape, icon, text)| {
-                    chrome::segment(
-                        SharedString::from(format!("visual-{text}")),
-                        icon,
-                        text,
-                        self.shape == shape,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_shape(shape, cx)))
-                })),
-            )
+            .child(self.shape_picker(cx))
             .when(!matches!(self.shape, Shape::Kpi), |row| {
                 row.child(self.sort_picker(cx)).child(self.limit_picker(cx))
+            })
+            .when(self.shape.averages() && one, |row| {
+                row.child(
+                    toggle("visual-average", "Average line", self.average).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.average = !this.average;
+                            cx.notify();
+                        },
+                    )),
+                )
             })
             .child(div().flex_1())
             .when(
@@ -1418,6 +1546,7 @@ impl Studio {
                     shape: self.shape,
                     height: 0.,
                     width: (width - FIELDS_WIDTH - 140.).max(320.),
+                    average: self.average,
                     tile: None,
                 },
                 pivot,
@@ -1468,13 +1597,15 @@ impl Studio {
         let (title, columns) = plot_labels(
             pivot,
             spec,
+            view.shape,
             &self.set_of(view.query).columns()[spec.dimension],
             ranked,
         );
         let mut panel = self
             .plot_panel(view.tile, title, cx)
             .when(fill, |p| p.flex_1().min_h_0());
-        let legend = !matches!(view.shape, Shape::Donut | Shape::Pivot | Shape::Scatter)
+        let legend = !matches!(view.shape, Shape::Pivot | Shape::Scatter)
+            && !view.shape.single()
             && (spec.series.is_some() || columns.len() > 1);
         if legend {
             panel = panel.child(
@@ -1488,7 +1619,11 @@ impl Studio {
                         h_flex()
                             .gap(px(6.))
                             .child(div().size(px(8.)).rounded(px(2.)).bg(color(COLORS[i])))
-                            .child(readable(name))
+                            .child(if view.shape == Shape::Combo && i > 0 {
+                                format!("{} (right axis)", readable(name))
+                            } else {
+                                readable(name)
+                            })
                     })),
             );
         }
@@ -1503,14 +1638,24 @@ impl Studio {
             Shape::Horizontal => panel.child(self.horizontal(view, pivot, mono, cx)),
             Shape::Donut => panel.child(self.donut(view, pivot, &columns, mono, cx)),
             Shape::Scatter => panel.child(self.scatter(view, pivot, mono, cx)),
+            Shape::Funnel => panel.child(self.funnel(view, pivot, mono, cx)),
+            Shape::Treemap => panel.child(self.treemap(view, pivot, cx)),
             _ => panel.child(self.axes(view, pivot, mono, cx)),
         };
-        let hint =
-            if view.shape == Shape::Stacked && spec.series.is_none() && pivot.measures.len() == 1 {
+        let hint = match view.shape {
+            Shape::Stacked | Shape::StackedPercent
+                if spec.series.is_none() && pivot.measures.len() == 1 =>
+            {
                 "Choose a field in Color to stack its values."
-            } else {
-                "Click a mark or cell to see its rows."
-            };
+            }
+            Shape::Scatter if pivot.measures.len() == 2 => {
+                "Add a third value to size the points by it. Click a point to see its rows."
+            }
+            shape if shape.single() && pivot.measures.len() > 1 => {
+                "This chart draws the first value only. Click a mark to see its rows."
+            }
+            _ => "Click a mark or cell to see its rows.",
+        };
         panel
             .when(fill, |p| p.child(charts::footnote(hint)))
             .into_any_element()
@@ -1687,18 +1832,20 @@ impl Studio {
         let fill = view.tile.is_none();
         let area = view.shape == Shape::Area;
         let lines = view.shape == Shape::Lines || area;
-        let stacked = view.shape == Shape::Stacked;
-        let series = pivot.cells[0].len();
-        let n = pivot.groups.len();
-        let axes = match Axes::new(pivot, stacked) {
-            Ok(axes) => axes,
+        let combo = view.shape == Shape::Combo;
+        let waterfall = view.shape == Shape::Waterfall;
+        let stacked = view.shape.stack() != Stack::None;
+        let frame = match Frame::new(pivot, view.shape) {
+            Ok(frame) => frame,
             Err(error) => return message(error).into_any_element(),
         };
-        let spans = &axes.spans;
-        let y = |v| axes.y(v) as f32;
-        let zero = y(0.);
+        let series = frame.series;
+        let n = frame.names.len();
+        let axes = &frame.left;
         let min_width = if lines {
             36.
+        } else if combo {
+            40.
         } else {
             (series as f32 * 12.).max(40.)
         };
@@ -1708,7 +1855,7 @@ impl Studio {
         let mut plot = div().relative().size_full();
         let mut ticks = div().relative().size_full();
         for value in axes.ticks() {
-            let t = y(value);
+            let t = axes.y(value) as f32;
             ticks = ticks.child(
                 div()
                     .absolute()
@@ -1716,7 +1863,7 @@ impl Studio {
                     .top(relative(t))
                     .mt(px(-7.))
                     .whitespace_nowrap()
-                    .child(axis_label(pivot, value)),
+                    .child(axes.label(value)),
             );
             plot = plot.child(
                 div()
@@ -1732,11 +1879,16 @@ impl Studio {
                 .absolute()
                 .w_full()
                 .h(px(1.))
-                .top(relative(zero))
+                .top(relative(axes.y(0.) as f32))
                 .bg(color(theme::CONTROL_BORDER)),
         );
         let dots = n <= 60;
         for (c, tone) in COLORS.iter().copied().enumerate().take(series) {
+            let axes = frame.axis(c);
+            let spans = &axes.spans;
+            let y = |v| axes.y(v) as f32;
+            let zero = y(0.);
+            let lines = lines || (combo && c > 0);
             let points: Vec<_> = spans
                 .iter()
                 .map(|row| row[c].map(|(_, end)| y(end)))
@@ -1744,7 +1896,21 @@ impl Studio {
             for (r, pos) in points.iter().enumerate() {
                 let Some(pos) = *pos else { continue };
                 let x = (r as f32 + 0.5) / n as f32;
-                let mark = mark(view, pivot, r, c, cx).absolute();
+                let span = spans[r][c].unwrap_or_default();
+                let tone = frame.tone(r, span).unwrap_or(tone);
+                let mark = if r == pivot.groups.len() {
+                    let tip = format!("Total\n{}", display_value(pivot, c, span.1));
+                    div()
+                        .id(("visual-total", view.id()))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                } else {
+                    let tip = (view.shape == Shape::StackedPercent).then(|| {
+                        let share = formatted((span.1 - span.0).abs(), true);
+                        format!("{}\n{share} of the group", describe(pivot, r, c))
+                    });
+                    mark_with(view, pivot, r, c, tip, cx)
+                }
+                .absolute();
                 if lines {
                     plot = plot.child(
                         mark.left(relative(x))
@@ -1759,9 +1925,9 @@ impl Studio {
                             .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
                     );
                 } else {
-                    let start = y(spans[r][c].unwrap().0);
+                    let start = y(span.0);
                     // Few groups get bars of a readable width, not slabs.
-                    let lanes = if stacked { 1. } else { series as f32 };
+                    let lanes = if stacked || combo { 1. } else { series as f32 };
                     let band = 0.72_f32.min(72. * lanes / slot);
                     let width = band / lanes;
                     let offset = if stacked { 0. } else { c as f32 * width };
@@ -1778,8 +1944,11 @@ impl Studio {
                             .bg(color(tone).opacity(0.86))
                             .hover(move |s| s.bg(color(tone))),
                     );
-                    if labels && let Some(value) = pivot.cells[r][c].as_ref().and_then(|v| v.value)
-                    {
+                    let value = match pivot.cells.get(r) {
+                        Some(row) => row[c].as_ref().and_then(|cell| cell.value),
+                        None => Some(span.1),
+                    };
+                    if labels && let Some(value) = value {
                         plot = plot.child(
                             div()
                                 .absolute()
@@ -1846,11 +2015,34 @@ impl Studio {
                 );
             }
         }
+        if view.average
+            && let Some(value) = average(view.shape, pivot)
+        {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .top(relative(axes.y(value) as f32))
+                    .border_t_1()
+                    .border_dashed()
+                    .border_color(color(theme::AMBER))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(4.))
+                            .top(px(-17.))
+                            .whitespace_nowrap()
+                            .text_size(px(10.5))
+                            .text_color(color(theme::AMBER))
+                            .child(format!("Average {}", short_value(pivot, 0, value))),
+                    ),
+            );
+        }
         // Label every group that fits; thin out the rest evenly.
-        let chars = pivot
-            .groups
+        let chars = frame
+            .names
             .iter()
-            .map(|g| caption(g).chars().count().min(18))
+            .map(|name| name.chars().count().min(18))
             .max()
             .unwrap_or(1) as f32;
         let stride = ((chars * 6.4 + 10.) / slot).ceil().max(1.) as usize;
@@ -1867,18 +2059,33 @@ impl Studio {
                     .px_1()
                     .text_center()
                     .truncate()
-                    .child(caption(&pivot.groups[r])),
+                    .child(frame.names[r].clone()),
             );
         }
-        let ticks = v_flex()
-            .w(px(TICKS_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .font_family(mono)
-            .text_size(px(10.5))
-            .text_color(color(theme::TEXT_TERTIARY))
-            .child(div().flex_1().min_h_0().pt(px(top)).child(ticks))
-            .child(div().h(px(AXIS_LABELS)).flex_shrink_0());
+        let scale = |ticks: Div| {
+            v_flex()
+                .w(px(TICKS_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .font_family(mono.clone())
+                .text_size(px(10.5))
+                .text_color(color(theme::TEXT_TERTIARY))
+                .child(div().flex_1().min_h_0().pt(px(top)).child(ticks))
+                .child(div().h(px(AXIS_LABELS)).flex_shrink_0())
+        };
+        let ticks = scale(ticks);
+        let right = frame.right.as_ref().map(|axes| {
+            let ticks = axes.ticks().into_iter().map(|value| {
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .top(relative(axes.y(value) as f32))
+                    .mt(px(-7.))
+                    .whitespace_nowrap()
+                    .child(axes.label(value))
+            });
+            scale(div().relative().size_full().children(ticks))
+        });
         let chart = h_flex()
             .w_full()
             .when(fill, |chart| chart.flex_1().min_h(px(160.)))
@@ -1903,7 +2110,8 @@ impl Studio {
                                     .child(names),
                             ),
                     ),
-            );
+            )
+            .children(right);
         if !fill {
             return chart.into_any_element();
         }
@@ -1911,7 +2119,13 @@ impl Studio {
         if let Some(period) = view.spec.period {
             across = format!("{across} · {}", period.label());
         }
-        let up = (pivot.measures.len() == 1).then(|| readable(&pivot.measures[0]));
+        let up = match view.shape {
+            Shape::StackedPercent => Some("Share of the group".to_owned()),
+            _ if combo || waterfall || pivot.measures.len() == 1 => {
+                Some(readable(&pivot.measures[0]))
+            }
+            _ => None,
+        };
         v_flex()
             .w_full()
             .flex_1()
@@ -1943,7 +2157,8 @@ impl Studio {
             for k in 0..splits {
                 let value = |c: usize| row[c].as_ref().and_then(|cell| cell.value);
                 if let (Some(x), Some(y)) = (value(k * m), value(k * m + 1)) {
-                    points.push((r, k, x, y));
+                    let size = (m > 2).then(|| value(k * m + 2)).flatten();
+                    points.push((r, k, x, y, size));
                 }
             }
         }
@@ -2025,7 +2240,18 @@ impl Studio {
             );
         }
         let named = points.len() <= 30;
-        for (r, k, x, y) in &points {
+        // The area of a point follows its third value. Small ones go on top.
+        let largest = points
+            .iter()
+            .filter_map(|point| point.4)
+            .fold(0_f64, |max, v| max.max(v.abs()));
+        let radius = |size: Option<f64>| match size {
+            _ if m < 3 => 6.,
+            Some(v) if largest > 0. => 4. + 18. * (v.abs() / largest).sqrt() as f32,
+            _ => 4.,
+        };
+        points.sort_by(|a, b| radius(b.4).total_cmp(&radius(a.4)));
+        for (r, k, x, y, size) in &points {
             let (r, k) = (*r, *k);
             let tone = COLORS[k];
             let mut heading = caption(&pivot.groups[r]);
@@ -2038,20 +2264,27 @@ impl Studio {
                 display_value(pivot, 0, *x),
                 readable(&pivot.measures[1]),
                 display_value(pivot, 1, *y),
-            );
+            ) + &size.map_or_else(String::new, |v| {
+                format!(
+                    "\n{}: {}",
+                    readable(&pivot.measures[2]),
+                    display_value(pivot, 2, v)
+                )
+            });
+            let radius = radius(*size);
             let (px_, py_) = (fx(*x), fy(*y));
             plot = plot.child(
                 mark_with(view, pivot, r, k * m, Some(tip), cx)
                     .absolute()
                     .left(relative(px_))
                     .top(relative(py_))
-                    .ml(px(-6.))
-                    .mt(px(-6.))
-                    .size(px(12.))
+                    .ml(px(-radius))
+                    .mt(px(-radius))
+                    .size(px(radius * 2.))
                     .rounded_full()
                     .border_1()
                     .border_color(color(theme::SIDEBAR))
-                    .bg(color(tone).opacity(0.8))
+                    .bg(color(tone).opacity(if m < 3 { 0.8 } else { 0.6 }))
                     .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
             );
             if named {
@@ -2060,7 +2293,7 @@ impl Studio {
                         .absolute()
                         .left(relative(px_))
                         .top(relative(py_))
-                        .ml(px(10.))
+                        .ml(px(radius + 4.))
                         .mt(px(-7.))
                         .max_w(px(140.))
                         .truncate()
@@ -2124,7 +2357,11 @@ impl Studio {
             })
             .child(chart)
             .when(fill, |v| {
-                v.child(axis_title(readable(&pivot.measures[0]), true))
+                let mut across = readable(&pivot.measures[0]);
+                if let Some(size) = pivot.measures.get(2) {
+                    across = format!("{across} · sized by {}", readable(size));
+                }
+                v.child(axis_title(across, true))
             })
             .into_any_element()
     }
@@ -2139,7 +2376,7 @@ impl Studio {
     ) -> AnyElement {
         let fill = view.tile.is_none();
         let series = pivot.cells[0].len();
-        let axes = match Axes::new(pivot, false) {
+        let axes = match Axes::new(pivot, Stack::None, 0..series) {
             Ok(axes) => axes,
             Err(error) => return message(error).into_any_element(),
         };
@@ -2447,19 +2684,48 @@ struct Axes {
     low: f64,
     high: f64,
     step: f64,
+    percent: bool,
 }
+
+/// How the values of a group share its column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stack {
+    None,
+    Total,
+    /// As a share of the group, so that every one is as tall.
+    Share,
+}
+
 impl Axes {
-    fn new(pivot: &Pivot, stacked: bool) -> Result<Self, &'static str> {
-        let spans: Vec<_> = pivot
+    /// The scale of `columns`. The other ones have no spans.
+    fn new(
+        pivot: &Pivot,
+        stack: Stack,
+        columns: std::ops::Range<usize>,
+    ) -> Result<Self, &'static str> {
+        let spans = pivot
             .cells
             .iter()
             .map(|row| {
-                intervals(
-                    row.iter().map(|cell| cell.as_ref().and_then(|c| c.value)),
-                    stacked,
-                )
+                let values = row.iter().enumerate().map(|(c, cell)| {
+                    let cell = cell.as_ref().filter(|_| columns.contains(&c))?;
+                    cell.value
+                });
+                let mut spans = intervals(values, stack != Stack::None);
+                if stack == Stack::Share {
+                    as_shares(&mut spans);
+                }
+                spans
             })
             .collect();
+        let percent = stack == Stack::Share
+            || columns
+                .map(|c| pivot.calculations[c % pivot.measures.len()])
+                .all(|c| c.is_percent());
+        Self::around(spans, percent)
+    }
+
+    fn around(spans: Vec<Vec<Option<(f64, f64)>>>, percent: bool) -> Result<Self, &'static str> {
         let (mut low, mut high) = spans
             .iter()
             .flatten()
@@ -2484,7 +2750,16 @@ impl Axes {
             low,
             high,
             step,
+            percent,
         })
+    }
+
+    fn label(&self, value: f64) -> String {
+        if self.percent {
+            formatted(value, true)
+        } else {
+            compact(value)
+        }
     }
 
     fn y(&self, value: f64) -> f64 {
@@ -2504,6 +2779,118 @@ impl Axes {
             .map(|i| self.high - self.step * i as f64)
             .collect()
     }
+}
+
+/// What a chart with axes draws, on screen and in exports.
+struct Frame {
+    left: Axes,
+    /// The scale of every value but the first, in a combined chart.
+    right: Option<Axes>,
+    /// Under the plot: the groups, and the total of a waterfall.
+    names: Vec<String>,
+    /// How many values or splits each group has.
+    series: usize,
+    waterfall: bool,
+}
+
+impl Frame {
+    fn new(pivot: &Pivot, shape: Shape) -> Result<Self, &'static str> {
+        let series = if shape.single() {
+            1
+        } else {
+            pivot.cells[0].len()
+        };
+        let mut names: Vec<_> = pivot.groups.iter().map(caption).collect();
+        let (left, right) = match shape {
+            Shape::Combo if series < 2 => {
+                return Err("Add a second value: the first draws columns, the rest lines.");
+            }
+            Shape::Combo => (
+                Axes::new(pivot, Stack::None, 0..1)?,
+                Some(Axes::new(pivot, Stack::None, 1..series)?),
+            ),
+            Shape::Waterfall => {
+                names.push("Total".into());
+                let percent = pivot.calculations[0].is_percent();
+                (Axes::around(steps(pivot), percent)?, None)
+            }
+            _ => (Axes::new(pivot, shape.stack(), 0..series)?, None),
+        };
+        Ok(Self {
+            left,
+            right,
+            names,
+            series,
+            waterfall: shape == Shape::Waterfall,
+        })
+    }
+
+    /// The scale of value `c`.
+    fn axis(&self, c: usize) -> &Axes {
+        match &self.right {
+            Some(right) if c > 0 => right,
+            _ => &self.left,
+        }
+    }
+
+    /// The colour of a step of a waterfall: a gain, a loss or the total.
+    fn tone(&self, r: usize, (from, to): (f64, f64)) -> Option<u32> {
+        self.waterfall.then(|| {
+            if r + 1 == self.names.len() {
+                COLORS[0]
+            } else if to < from {
+                COLORS[5]
+            } else {
+                COLORS[1]
+            }
+        })
+    }
+}
+
+/// The first value of each group on top of those before it, then the total.
+fn steps(pivot: &Pivot) -> Vec<Vec<Option<(f64, f64)>>> {
+    let mut sum = 0.;
+    let mut any = false;
+    let mut spans: Vec<_> = pivot
+        .cells
+        .iter()
+        .map(|row| {
+            let span = row[0].as_ref().and_then(|cell| cell.value).map(|v| {
+                let from = sum;
+                sum += v;
+                any = true;
+                (from, sum)
+            });
+            vec![span]
+        })
+        .collect();
+    spans.push(vec![any.then_some((0., sum))]);
+    spans
+}
+
+/// Turns stacked spans into percents of all they hold.
+fn as_shares(spans: &mut [Option<(f64, f64)>]) {
+    let total: f64 = spans.iter().flatten().map(|(a, b)| (b - a).abs()).sum();
+    if total <= 0. {
+        return;
+    }
+    // Without the last digits, the whole stays at 100 and not just over.
+    let percent = |v: f64| (v / total * 1e11).round() / 1e9;
+    for (from, to) in spans.iter_mut().flatten() {
+        (*from, *to) = (percent(*from), percent(*to));
+    }
+}
+
+/// The mean of what the groups show, for a chart with one value per group.
+fn average(shape: Shape, pivot: &Pivot) -> Option<f64> {
+    if !shape.averages() || pivot.cells[0].len() != 1 {
+        return None;
+    }
+    let values = pivot.cells.iter().filter_map(|row| row[0].as_ref()?.value);
+    let (sum, n) = values.fold((0., 0_u32), |(sum, n), v| (sum + v, n + 1));
+    (n > 0)
+        .then(|| sum / f64::from(n))
+        .filter(|mean| mean.is_finite())
 }
 
 /// The round step nearest `raw`: 1, 2, 2.5 or 5 times a power of ten.
@@ -2618,14 +3005,6 @@ fn short_value(pivot: &Pivot, column: usize, value: f64) -> String {
     }
 }
 
-fn axis_label(pivot: &Pivot, value: f64) -> String {
-    if pivot.calculations.iter().all(|c| c.is_percent()) {
-        formatted(value, true)
-    } else {
-        compact(value)
-    }
-}
-
 /// 1.2K, 3.5M, 2B: short labels for axes and marks.
 fn compact(value: f64) -> String {
     let abs = value.abs();
@@ -2658,6 +3037,23 @@ fn mark(view: Plot, pivot: &Pivot, r: usize, c: usize, cx: &mut Context<Studio>)
     mark_with(view, pivot, r, c, None, cx)
 }
 
+/// A value in words: its group and split, what it measures and its rows.
+fn describe(pivot: &Pivot, r: usize, c: usize) -> String {
+    let m = pivot.measures.len();
+    let mut heading = caption(&pivot.groups[r]);
+    if let Some(split) = pivot.series.get(c / m) {
+        heading = format!("{heading} · {}", caption(split));
+    }
+    let cell = pivot.cells[r][c].as_ref();
+    format!(
+        "{heading}\n{}: {}\n{} rows",
+        readable(&pivot.measures[c % m]),
+        cell.and_then(|cell| cell.value)
+            .map_or_else(|| "NULL".into(), |v| display_value(pivot, c, v)),
+        thousands(cell.map_or(0, |cell| cell.rows) as u64)
+    )
+}
+
 /// A clickable mark; `tip` replaces the tooltip of one value.
 fn mark_with(
     view: Plot,
@@ -2673,29 +3069,16 @@ fn mark_with(
         (view.id() * pivot::MAX_GROUPS + r) * pivot::MAX_SERIES + c,
     ));
     let mark = mark.debug_selector(|| format!("studio-mark-{}-{r}-{c}", view.id()));
-    let Some(cell) = &pivot.cells[r][c] else {
+    if pivot.cells[r][c].is_none() {
         return mark;
-    };
+    }
     let mut fields = vec![(spec.dimension, pivot.groups[r].clone())];
     if let Some(i) = spec.series
         && let Some(split) = pivot.series.get(c / pivot.measures.len())
     {
         fields.push((i, split.clone()));
     }
-    let heading = fields
-        .iter()
-        .map(|(_, key)| caption(key))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let tip = tip.unwrap_or_else(|| {
-        format!(
-            "{heading}\n{}: {}\n{} rows",
-            readable(&pivot.measures[c % pivot.measures.len()]),
-            cell.value
-                .map_or_else(|| "NULL".into(), |v| display_value(pivot, c, v)),
-            thousands(cell.rows as u64)
-        )
-    });
+    let tip = tip.unwrap_or_else(|| describe(pivot, r, c));
     let tip = match view.tile {
         Some(_) => format!("{tip}\nClick to filter, Shift-click for its rows"),
         None => tip,
@@ -2777,6 +3160,114 @@ mod tests {
             ]
         );
         assert_eq!(intervals(values.into_iter(), false)[4], Some((0., 1.)));
+    }
+
+    fn grid(rows: &[&[f64]]) -> Pivot {
+        let width = rows[0].len();
+        Pivot {
+            groups: (0..rows.len())
+                .map(|i| Match::Value(format!("g{i}")))
+                .collect(),
+            rows: rows.len(),
+            measures: (0..width).map(|i| format!("m{i}")).collect(),
+            calculations: vec![Calculation::Value; width],
+            series: Vec::new(),
+            cells: rows
+                .iter()
+                .map(|row| {
+                    let cell = |v: &f64| {
+                        Some(pivot::Cell {
+                            rows: 1,
+                            value: Some(*v),
+                        })
+                    };
+                    row.iter().map(cell).collect()
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_menu_lists_every_chart_type_once() {
+        let listed: Vec<_> = SHAPES.iter().flat_map(|(_, shapes)| *shapes).collect();
+        assert_eq!(listed.len(), 14);
+        let names: HashSet<_> = listed.iter().map(|shape| shape.name()).collect();
+        assert_eq!(names.len(), listed.len());
+    }
+
+    #[test]
+    fn shares_fill_every_group_to_exactly_100() {
+        let pivot = grid(&[&[1., 1., 1.], &[10., 20., 70.], &[0., 0., 0.]]);
+        let axes = Axes::new(&pivot, Stack::Share, 0..3).unwrap();
+        assert_eq!((axes.low, axes.high), (0., 100.));
+        assert_eq!(axes.spans[0][2].unwrap().1, 100.);
+        assert_eq!(axes.spans[1][1], Some((10., 30.)));
+        assert_eq!(axes.label(25.), "25%");
+        // Losses go below zero, and count in the whole.
+        let pivot = grid(&[&[3., -1.]]);
+        let axes = Axes::new(&pivot, Stack::Share, 0..2).unwrap();
+        assert_eq!(axes.spans[0], [Some((0., 75.)), Some((0., -25.))]);
+    }
+
+    #[test]
+    fn a_waterfall_carries_each_step_to_the_total() {
+        let mut pivot = grid(&[&[10.], &[-4.], &[7.], &[2.]]);
+        pivot.cells[2][0] = None;
+        let frame = Frame::new(&pivot, Shape::Waterfall).unwrap();
+        let spans: Vec<_> = frame.left.spans.iter().map(|row| row[0]).collect();
+        assert_eq!(
+            spans,
+            [
+                Some((0., 10.)),
+                Some((10., 6.)),
+                None,
+                Some((6., 8.)),
+                Some((0., 8.))
+            ]
+        );
+        assert_eq!(frame.names.last().unwrap(), "Total");
+        assert_ne!(frame.tone(0, (0., 10.)), frame.tone(1, (10., 6.)));
+        assert_eq!(frame.tone(4, (0., 8.)), Some(COLORS[0]));
+    }
+
+    #[test]
+    fn a_combined_chart_scales_the_lines_apart() {
+        let pivot = grid(&[&[1_000., 3.], &[2_000., 5.]]);
+        let frame = Frame::new(&pivot, Shape::Combo).unwrap();
+        assert_eq!((frame.axis(0).high, frame.axis(1).high), (2_000., 6.));
+        assert!(frame.axis(1).spans[0][0].is_none());
+        assert!(Frame::new(&grid(&[&[1.]]), Shape::Combo).is_err());
+    }
+
+    #[test]
+    fn averages_one_value_per_group() {
+        let mut pivot = grid(&[&[2.], &[4.], &[9.]]);
+        pivot.cells[2][0] = None;
+        assert_eq!(average(Shape::Bars, &pivot), Some(3.));
+        assert_eq!(average(Shape::Donut, &pivot), None);
+        assert_eq!(average(Shape::Bars, &grid(&[&[1., 2.]])), None);
+    }
+
+    #[gpui::test]
+    fn a_combined_chart_brings_in_a_second_value(cx: &mut TestAppContext) {
+        let (window, panel, _source) = open_studio(cx);
+        cx.update(|cx| panel.update(cx, |panel, cx| panel.set_shape(Shape::Combo, cx)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.measures.len(), 2);
+                panel.average = true;
+                panel.set_shape(Shape::Bars, cx);
+                panel.measures.truncate(1);
+                panel.build_chart(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.update(|cx| assert!(panel.read(cx).chart().average));
     }
 
     pub(super) fn open_studio(
@@ -2906,6 +3397,11 @@ mod tests {
             Shape::Horizontal,
             Shape::Donut,
             Shape::Scatter,
+            Shape::StackedPercent,
+            Shape::Combo,
+            Shape::Waterfall,
+            Shape::Funnel,
+            Shape::Treemap,
         ] {
             cx.update_window(window, |_, window, cx| {
                 panel.update(cx, |panel, cx| {

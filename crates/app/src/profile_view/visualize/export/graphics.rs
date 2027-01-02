@@ -1,6 +1,7 @@
 //! Keep each row of dashboard tiles together when paginating. A large
 //! pivot repeats its headers in both directions, including on narrow tiles.
 use super::*;
+use crate::profile_view::visualize::marks::{kept, parts, squarify, strength};
 
 const WIDTH: u32 = 1320;
 const FULL: u32 = WIDTH - 64;
@@ -168,6 +169,8 @@ impl Tile {
             Shape::Kpi => vec![self.kpis(width)],
             // A scatter's two values per group print as their table.
             Shape::Pivot | Shape::Scatter => self.tables(width),
+            Shape::Funnel => self.funnel(width),
+            Shape::Treemap => vec![self.treemap(width)],
             _ => vec![self.chart(width)],
         }
     }
@@ -268,10 +271,94 @@ impl Tile {
         blocks
     }
 
+    /// Says in the panel of the chart why there is nothing in it.
+    fn empty(&self, width: u32, reason: &str) -> Block {
+        let mut b = Block::default();
+        b.panel(width, 130, &self.title);
+        b.text((24., 84.), reason, 16, MUTED, "start", width as f64 - 48.);
+        b
+    }
+
+    fn tip(&self, r: usize, value: f64, note: &str) -> String {
+        escape(&format!(
+            "{:.256} · {:.256} · {}{note}",
+            caption(&self.data.groups[r]),
+            self.columns[0],
+            display_value(&self.data, 0, value)
+        ))
+    }
+
+    fn funnel(&self, width: u32) -> Vec<Block> {
+        let values = match parts(&self.data) {
+            Ok((values, _)) => values,
+            Err(reason) => return vec![self.empty(width, reason)],
+        };
+        let largest = values.iter().copied().fold(0., f64::max);
+        let (left, right) = (200., width as f64 - 190.);
+        let mut blocks = Vec::new();
+        for (k, rows) in values.chunks(24).enumerate() {
+            let mut b = Block::default();
+            b.panel(width, 76 + rows.len() as u32 * 38, &self.title);
+            for (i, value) in rows.iter().enumerate() {
+                let r = k * 24 + i;
+                let y = 60. + i as f64 * 38.;
+                let w = (right - left) * value / largest;
+                let share = kept(&values, r);
+                let name = caption(&self.data.groups[r]);
+                b.text((left - 14., y + 21.), &name, 15, MUTED, "end", left - 38.);
+                let tip = self.tip(r, *value, &format!(" · {share} of the first"));
+                let _ = write!(
+                    b.body,
+                    r##"<rect x="{:.2}" y="{y}" width="{w:.2}" height="32" rx="3" fill="#439aff"><title>{tip}</title></rect>"##,
+                    left + (right - left - w) / 2.
+                );
+                let value = short_value(&self.data, 0, *value);
+                b.text((right + 90., y + 21.), &value, 15, INK, "end", 80.);
+                b.text((right + 166., y + 21.), &share, 14, MUTED, "end", 72.);
+            }
+            blocks.push(b);
+        }
+        blocks
+    }
+
+    fn treemap(&self, width: u32) -> Block {
+        let (values, total) = match parts(&self.data) {
+            Ok(parts) => parts,
+            Err(reason) => return self.empty(width, reason),
+        };
+        let mut b = Block::default();
+        b.panel(width, 380, &self.title);
+        let largest = values.iter().copied().fold(0., f64::max);
+        for (r, [x, y, w, h]) in squarify(&values, width as f64 - 48., 300.) {
+            let (x, y) = (x + 24., y + 56.);
+            let share = format!("{:.1}%", values[r] / total * 100.);
+            let tip = self.tip(r, values[r], &format!(" · {share} of the total"));
+            let _ = write!(
+                b.body,
+                r##"<rect x="{x:.2}" y="{y:.2}" width="{:.2}" height="{:.2}" rx="3" fill="#439aff" fill-opacity="{:.3}"><title>{tip}</title></rect>"##,
+                (w - 2.).max(0.5),
+                (h - 2.).max(0.5),
+                strength(values[r], largest)
+            );
+            if w > 60. && h > 28. {
+                let name = caption(&self.data.groups[r]);
+                b.text((x + 9., y + 20.), &name, 14, INK, "start", w - 18.);
+            }
+            if w > 90. && h > 48. {
+                let text = format!("{} · {share}", short_value(&self.data, 0, values[r]));
+                b.text((x + 9., y + 40.), &text, 14, INK, "start", w - 18.);
+            }
+        }
+        b
+    }
+
     fn chart(&self, width: u32) -> Block {
         let mut b = Block::default();
-        let n = self.columns.len();
-        let count = self.data.groups.len();
+        let n = if self.shape.single() {
+            1
+        } else {
+            self.columns.len()
+        };
         let legend = n > 1 || !self.split.is_empty();
         let cols = n.min((width / 200) as usize);
         let top = 75.
@@ -284,7 +371,12 @@ impl Tile {
         b.panel(width, bottom as u32 + 57, &self.title);
         if legend {
             let step = (width - 48) as f64 / cols as f64;
-            for (i, label) in self.columns.iter().enumerate() {
+            for (i, label) in self.columns.iter().enumerate().take(n) {
+                let label = if self.shape == Shape::Combo && i > 0 {
+                    format!("{label} (right axis)")
+                } else {
+                    label.clone()
+                };
                 let x = 24. + (i % cols) as f64 * step;
                 let y = 61. + (i / cols) as f64 * 26.;
                 let _ = write!(
@@ -293,11 +385,11 @@ impl Tile {
                     x + 5.,
                     COLORS[i]
                 );
-                b.text((x + 17., y + 5.), label, 14, MUTED, "start", step - 24.);
+                b.text((x + 17., y + 5.), &label, 14, MUTED, "start", step - 24.);
             }
         }
-        let axes = match Axes::new(&self.data, self.shape == Shape::Stacked) {
-            Ok(axes) => axes,
+        let frame = match Frame::new(&self.data, self.shape) {
+            Ok(frame) => frame,
             Err(message) => {
                 b.text(
                     (24., top + 40.),
@@ -310,60 +402,62 @@ impl Tile {
                 return b;
             }
         };
-        let rows = &axes.spans;
+        let axes = &frame.left;
+        let count = frame.names.len();
         let y = |v| top + axes.y(v) * (bottom - top);
-        let end = (width - 24) as f64;
+        let end = (width - if frame.right.is_some() { 92 } else { 24 }) as f64;
         let step = (end - 92.) / count as f64;
         let x = |i: usize| 92. + step * (i as f64 + 0.5);
         for v in axes.ticks() {
             let pos = y(v);
             let _ = write!(b.body, r##"<path d="M92 {pos}H{end}" stroke="#36363b"/>"##);
-            b.text(
-                (80., pos + 5.),
-                &axis_label(&self.data, v),
-                13,
-                MUTED,
-                "end",
-                73.,
-            );
+            b.text((80., pos + 5.), &axes.label(v), 13, MUTED, "end", 73.);
+        }
+        if let Some(axes) = &frame.right {
+            for v in axes.ticks() {
+                let pos = top + axes.y(v) * (bottom - top);
+                b.text(
+                    (end + 12., pos + 5.),
+                    &axes.label(v),
+                    13,
+                    MUTED,
+                    "start",
+                    73.,
+                );
+            }
         }
         let _ = write!(
             b.body,
             r##"<path d="M92 {}H{end}" stroke="#64646b"/>"##,
             y(0.)
         );
-        let label_width = self
-            .data
-            .groups
+        let label_width = frame
+            .names
             .iter()
-            .map(|group| caption(group).chars().take(10).count())
+            .map(|name| name.chars().take(10).count())
             .max()
             .unwrap_or(0) as f64
             * 9.
             + 10.;
         let stride = (label_width / step).ceil() as usize;
-        for (r, key) in self.data.groups.iter().enumerate().step_by(stride) {
+        for (r, name) in frame.names.iter().enumerate().step_by(stride) {
             let w = (step * stride as f64)
                 .min(2. * (width as f64 - x(r) - 5.))
                 .min(2. * x(r) - 10.);
-            b.text(
-                (x(r), bottom + 31.),
-                &caption(key),
-                14,
-                MUTED,
-                "middle",
-                w - 4.,
-            );
+            b.text((x(r), bottom + 31.), name, 14, MUTED, "middle", w - 4.);
         }
         // Horizontal bars and donuts print as columns: one figure per group.
-        let bars = matches!(
-            self.shape,
-            Shape::Bars | Shape::Stacked | Shape::Horizontal | Shape::Donut
-        );
-        let lanes = if self.shape == Shape::Stacked { 1 } else { n };
+        let lines = matches!(self.shape, Shape::Lines | Shape::Area);
+        let combo = self.shape == Shape::Combo;
+        let stacked = self.shape.stack() != Stack::None;
+        let lanes = if stacked || combo { 1 } else { n };
         let bar = (step * 0.7 / lanes as f64).min(84.);
         for (c, tone) in COLORS.iter().enumerate().take(n) {
             let color = format!("#{tone:06x}");
+            let axes = frame.axis(c);
+            let rows = &axes.spans;
+            let y = |v| top + axes.y(v) * (bottom - top);
+            let bars = !lines && !(combo && c > 0);
             if !bars {
                 // Break the path at absent dates and NULL measures.
                 let mut path = String::new();
@@ -396,13 +490,24 @@ impl Tile {
                 let Some((from, to)) = row[c] else { continue };
                 let px = x(i);
                 let py = y(to);
-                let value = self.data.cells[i][c].as_ref().unwrap().value.unwrap();
+                // A waterfall ends in a total that is no group's.
+                let value = match self.data.cells.get(i) {
+                    Some(row) => row[c].as_ref().and_then(|cell| cell.value),
+                    None => Some(to),
+                };
+                let value = value.unwrap_or_default();
+                let mut shown = display_value(&self.data, c, value);
+                if self.shape == Shape::StackedPercent {
+                    let _ = write!(shown, " ({})", formatted((to - from).abs(), true));
+                }
                 let tip = escape(&format!(
-                    "{:.256} · {:.256} · {}",
-                    caption(&self.data.groups[i]),
-                    self.columns[c],
-                    display_value(&self.data, c, value)
+                    "{:.256} · {:.256} · {shown}",
+                    frame.names[i], self.columns[c],
                 ));
+                let color = match frame.tone(i, (from, to)) {
+                    Some(tone) => format!("#{tone:06x}"),
+                    None => color.clone(),
+                };
                 if bars {
                     let left = px - bar * lanes as f64 / 2. + bar * (c % lanes) as f64;
                     let h = (y(from) - py).abs();
@@ -411,12 +516,19 @@ impl Tile {
                         r#"<rect x="{left:.2}" y="{:.2}" width="{:.2}" height="{h:.2}" rx="{}" fill="{color}"><title>{tip}</title></rect>"#,
                         py.min(y(from)),
                         bar * 0.96,
-                        if self.shape == Shape::Stacked { 0 } else { 3 }
+                        if stacked { 0 } else { 3 }
                     );
                     if n == 1 && step >= 85. {
                         b.text(
-                            (px, py + if value < 0. { 18. } else { -9. }),
-                            &display_value(&self.data, c, value),
+                            (
+                                px,
+                                if value < 0. {
+                                    py.max(y(from)) + 18.
+                                } else {
+                                    py - 9.
+                                },
+                            ),
+                            &shown,
                             15,
                             INK,
                             "middle",
@@ -431,6 +543,23 @@ impl Tile {
                     );
                 }
             }
+        }
+        if self.average
+            && let Some(mean) = average(self.shape, &self.data)
+        {
+            let pos = y(mean);
+            let _ = write!(
+                b.body,
+                r##"<path d="M92 {pos:.2}H{end}" stroke="#ffb340" stroke-width="1.5" stroke-dasharray="6 5"/>"##
+            );
+            b.text(
+                (end - 4., pos - 7.),
+                &format!("Average {}", short_value(&self.data, 0, mean)),
+                13,
+                "#ffb340",
+                "end",
+                220.,
+            );
         }
         b
     }

@@ -68,6 +68,10 @@ const ICONS: &[(&str, &[u8])] = embed![
     "icons/table-2.svg",
     "icons/gauge.svg",
     "icons/chart-scatter.svg",
+    "icons/chart-no-axes-combined.svg",
+    "icons/chart-column-increasing.svg",
+    "icons/percent.svg",
+    "icons/layout-dashboard.svg",
 ];
 
 const BRANDING: &[(&str, &[u8])] = &[(crate::app_icon::PATH, crate::app_icon::PNG)];
@@ -110,11 +114,15 @@ pub enum AppIcon {
     Pivot,
     Gauge,
     ChartScatter,
+    ChartCombo,
+    ChartWaterfall,
+    Percent,
+    ChartTreemap,
 }
 
 #[cfg(test)]
 impl AppIcon {
-    const ALL: [AppIcon; 35] = [
+    const ALL: [AppIcon; 39] = [
         AppIcon::Lock,
         AppIcon::Database,
         AppIcon::Table,
@@ -150,6 +158,10 @@ impl AppIcon {
         AppIcon::Pivot,
         AppIcon::Gauge,
         AppIcon::ChartScatter,
+        AppIcon::ChartCombo,
+        AppIcon::ChartWaterfall,
+        AppIcon::Percent,
+        AppIcon::ChartTreemap,
     ];
 }
 
@@ -191,6 +203,10 @@ impl IconNamed for AppIcon {
             AppIcon::Pivot => "icons/table-2.svg",
             AppIcon::Gauge => "icons/gauge.svg",
             AppIcon::ChartScatter => "icons/chart-scatter.svg",
+            AppIcon::ChartCombo => "icons/chart-no-axes-combined.svg",
+            AppIcon::ChartWaterfall => "icons/chart-column-increasing.svg",
+            AppIcon::Percent => "icons/percent.svg",
+            AppIcon::ChartTreemap => "icons/layout-dashboard.svg",
         }
         .into()
     }

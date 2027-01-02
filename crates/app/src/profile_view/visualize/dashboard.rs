@@ -18,6 +18,8 @@ pub(super) struct Chart {
     pub wide: bool,
     /// What the user calls it; the automatic title when empty.
     pub title: String,
+    /// Mark the average of its values, if its shape can.
+    pub average: bool,
 }
 
 /// A chart kept by the names of its fields until its query has them.
@@ -44,6 +46,7 @@ impl Chart {
             limit: None,
             wide: saved.wide,
             title: saved.title(),
+            average: false,
             pending: Some(Pending {
                 saved,
                 reason: None,
@@ -182,6 +185,7 @@ pub(super) struct Plot {
     pub height: f32,
     /// About how wide the plot is drawn, to thin out crowded labels.
     pub width: f32,
+    pub average: bool,
     pub tile: Option<usize>,
 }
 
@@ -241,6 +245,7 @@ impl Studio {
             measures: self.measures.clone(),
             wide: false,
             title: self.chart_title.clone(),
+            average: self.average,
         }
     }
 
@@ -254,6 +259,7 @@ impl Studio {
         self.shape = chart.shape;
         self.sort = chart.sort;
         self.limit = chart.limit;
+        self.average = chart.average;
         self.measures.clone_from(&chart.measures);
         self.set_chart_title(chart.title.clone());
     }
@@ -631,6 +637,7 @@ impl Studio {
             shape: chart.shape,
             height: 196.,
             width: if chart.wide { 1000. } else { 480. },
+            average: chart.average,
             tile: Some(i),
         };
         let blocked = self.blocked(chart);
@@ -924,6 +931,7 @@ mod tests {
             limit: None,
             wide: false,
             title: String::new(),
+            average: false,
         };
         assert!(chart.build(&set, &[]).is_err());
         chart.limit = Some(3);

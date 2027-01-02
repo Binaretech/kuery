@@ -58,6 +58,7 @@ struct Tile {
     split: String,
     columns: Vec<String>,
     data: Pivot,
+    average: bool,
 }
 
 struct Report {
@@ -102,7 +103,8 @@ impl Studio {
                         .series
                         .map(|i| self.set_of(chart.query).columns()[i].clone())
                         .unwrap_or_default();
-                    let (mut title, columns) = plot_labels(pivot, spec, &group, chart.ranked());
+                    let (mut title, columns) =
+                        plot_labels(pivot, spec, chart.shape, &group, chart.ranked());
                     if !split.is_empty() {
                         let _ = write!(title, " × {split}");
                     }
@@ -120,6 +122,7 @@ impl Studio {
                     split,
                     columns,
                     data: pivot.clone(),
+                    average: chart.average,
                 });
                 Ok(())
             };
