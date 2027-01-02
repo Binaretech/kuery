@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn the_rest_of_a_donut_adds_up() {
-        let rows = vec![[1.]; 12];
+        let rows = [[1.]; 12];
         let rows: Vec<&[f64]> = rows.iter().map(|row| row.as_slice()).collect();
         let detail = Detail::new(&grid(&rows), Shape::Donut, 9, None, DATED).unwrap();
         assert_eq!(detail.title, "3 others");

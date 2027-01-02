@@ -327,8 +327,9 @@ mod tests {
     #[test]
     fn a_bullet_starts_at_zero_and_says_how_much_of_the_target_it_is() {
         let tracks = Tracks::new(&grid(&[&[50., 100.], &[150., 100.]]), Shape::Bullet).unwrap();
-        assert_eq!(tracks.rows[0].span, Some((0., 0.25)));
-        assert_eq!(tracks.rows[0].marks, [(1, 0.5)]);
+        // The scale ends at 150, the highest value.
+        assert_eq!(tracks.rows[0].span, Some((0., 50. / 150.)));
+        assert_eq!(tracks.rows[0].marks, [(1, 100. / 150.)]);
         assert_eq!(tracks.rows[0].note, "50%");
         assert_eq!(tracks.rows[1].note, "150%");
         assert!(Tracks::new(&grid(&[&[1.]]), Shape::Bullet).is_err());
