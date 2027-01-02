@@ -1248,31 +1248,6 @@ shared filters in one file. **Open view** restores the dashboard.
 **View → Import charts…** adds charts from another compatible view or dashboard
 and keeps the current data, relationships and shared filters.
 
-#### Tell a story with a dashboard
-
-A story takes an audience through a dashboard one point at a time. Each step
-has a title, a text, filters of its own, and shows one chart or all of them.
-
-1. Choose **Story** over the charts of a dashboard.
-2. Filter the dashboard until it shows your first point and choose **Add
-   step**. Write its title and what it means, and pick in **Shows** the whole
-   dashboard or a single chart, which then takes all the width.
-3. Add the other steps. Each starts from what is in view. While a step is
-   selected, the filters you change are those of the step. The **…** of a step
-   moves, duplicates or removes it. A story has up to 30 steps.
-4. Choose **Present**. The controls go away and the step fills the tab. Move
-   with the arrow keys, **Page Up** and **Page Down**, or the titles at the
-   top, and leave with **Escape**.
-
-You can still click the charts during a presentation to answer a question.
-That does not change the step: **Back to the step** undoes it, and so does
-moving on. Choose **Story** again to close the story, and the dashboard goes
-back to its own filters.
-
-The steps use the charts and the data of the dashboard, so the story follows
-both when they change. It is saved with the dashboard. Versions of Kuery
-without stories refuse to open such a file instead of losing them.
-
 #### Dashboards with several queries
 
 In a project, a dashboard can draw from up to 16 queries, on the same
@@ -1376,10 +1351,6 @@ closes the page.
   `state` column distinguishes a numeric value (including zero) from
   `null` and `missing` (no matching rows). To export individual records,
   use the source result grid.
-
-A dashboard with a story also has **Export the story** in the same menu, as PDF,
-HTML, PNG or SVG. It prints every step with its title, text, filters and
-charts. In the PDF each step starts on a new page.
 
 For example, open the orders dashboard above and click **Europe**. The
 report shows three orders totaling 275. Click **Europe** again to export
@@ -1768,12 +1739,11 @@ already in the dashboard. Use `secondary-s` to keep the dashboard in the project
 
 The agent answers with `propose_studio_view`. Kuery checks the view against
 the tab's fields before asking you, then lists each chart's measures, group
-and split, each filter and each step of a story. Choose **Show View** to replace the current chart
+and split, and each filter. Choose **Show View** to replace the current chart
 or dashboard, or **Cancel** to keep it. Nothing is saved: use **Save
 dashboard** or **Save view** to keep the result. A proposal holds 1 to 12 charts with
-filters, formulas, table calculations and a [story](#tell-a-story-with-a-dashboard),
-in the format of a `.kuery.json` view. Kuery tells you when it would remove the
-story you have.
+filters, formulas and table calculations, in the format of a `.kuery.json`
+view.
 
 The agent can read a Visualize tab while the tab it came from is open and,
 for a SQL result, while its connection is shared with the chat. A dashboard
