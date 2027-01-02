@@ -90,7 +90,7 @@ impl Studio {
                     (
                         String::new(),
                         String::new(),
-                        "Key metrics".into(),
+                        "Key figures".into(),
                         pivot.measures.clone(),
                     )
                 } else {
@@ -107,6 +107,10 @@ impl Studio {
                         let _ = write!(title, " × {split}");
                     }
                     (group, split, title, columns)
+                };
+                let title = match chart.title.as_str() {
+                    "" => title,
+                    own => own.to_owned(),
                 };
                 tiles.push(Tile {
                     shape: chart.shape,
@@ -156,7 +160,9 @@ impl Studio {
             .map(|filter| self.filter_label(filter))
             .collect::<Vec<_>>()
             .join("   /   ");
-        let heading = if !self.title_text.is_empty() {
+        let heading = if !board && !self.chart_title.is_empty() {
+            self.chart_title.clone()
+        } else if !self.title_text.is_empty() {
             self.title_text.clone()
         } else if board {
             "Dashboard".to_string()

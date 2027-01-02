@@ -82,6 +82,28 @@ fn exports_current_dashboard_and_roundtrips_editable_view(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn exports_carry_the_titles_the_user_gave(cx: &mut gpui::TestAppContext) {
+    let (_, panel, _source) = super::super::tests::open_studio(cx);
+    cx.update(|cx| {
+        panel.update(cx, |studio, cx| {
+            studio.assign(Shelf::Measure(0), Some(2), cx);
+            studio.measures[0].label = "Revenue".into();
+            studio.set_chart_title("A slow <February>".into());
+            studio.build_chart(cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let report = panel.read(cx).snapshot().unwrap();
+        assert_eq!(report.heading, "A slow <February>");
+        let svg = report.scene().svg();
+        assert!(svg.contains("A slow &lt;February&gt;"));
+        let csv = String::from_utf8(report.csv().unwrap()).unwrap();
+        assert!(csv.contains("\"Revenue\""));
+    });
+}
+
+#[gpui::test]
 fn exports_single_view_and_escapes_untrusted_labels(cx: &mut gpui::TestAppContext) {
     let (_, panel, _source) = super::super::tests::open_studio(cx);
     cx.run_until_parked();

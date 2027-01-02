@@ -620,6 +620,7 @@ impl Studio {
         self.spec = None;
         self.measures = vec![Measure::Rows.into()];
         self.formula = None;
+        self.set_chart_title(String::new());
         self.sort = Sort::Natural;
         self.limit = None;
         self.output = None;

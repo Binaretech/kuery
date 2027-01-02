@@ -6,6 +6,8 @@ pub(super) struct Editor {
     name: Entity<InputState>,
     expression: Entity<InputState>,
     error: Option<&'static str>,
+    /// Only names the measure, which keeps its field.
+    naming: bool,
 }
 
 impl Studio {
@@ -30,12 +32,52 @@ impl Studio {
             name,
             expression,
             error: None,
+            naming: false,
+        });
+        cx.notify();
+    }
+
+    /// Asks for the name that legends, axes and figures show for a measure.
+    fn edit_label(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(metric) = self.measures.get(slot) else {
+            return;
+        };
+        let automatic = readable(&metric.base.label(self.columns()));
+        let label = metric.label.clone();
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(automatic)
+                .default_value(label)
+        });
+        name.update(cx, |name, cx| name.focus(window, cx));
+        cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.apply_formula(window, cx);
+            }
+        })
+        .detach();
+        self.formula = Some(Editor {
+            slot: Some(slot),
+            name,
+            expression: cx.new(|cx| InputState::new(window, cx)),
+            error: None,
+            naming: true,
         });
         cx.notify();
     }
 
     fn apply_formula(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.formula else { return };
+        if editor.naming {
+            let label = clean(editor.name.read(cx).value().as_ref());
+            if let Some(metric) = editor.slot.and_then(|i| self.measures.get_mut(i)) {
+                metric.label = label;
+            }
+            self.formula = None;
+            window.focus(&self.focus, cx);
+            self.build_chart(cx);
+            return;
+        }
         let measure = Measure::Formula {
             name: editor.name.read(cx).value().trim().to_owned(),
             expression: editor.expression.read(cx).value().trim().to_owned(),
@@ -59,8 +101,10 @@ impl Studio {
     fn formula_form(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().gap_2()
             .child(option_row()
-                .child(div().w(px(158.)).child(Input::new(&editor.name).small()))
-                .child(div().flex_1().min_w(px(205.)).child(Input::new(&editor.expression).small()))
+                .child(div().w(px(if editor.naming { 240. } else { 158. }))
+                    .child(Input::new(&editor.name).small()))
+                .when(!editor.naming, |row| row
+                    .child(div().flex_1().min_w(px(205.)).child(Input::new(&editor.expression).small())))
                 .child(chrome::pill_button("formula-apply", "Apply", true)
                     .on_click(cx.listener(|this, _, window, cx| this.apply_formula(window, cx))))
                 .child(chrome::pill_button("formula-cancel", "Cancel", false)
@@ -69,7 +113,11 @@ impl Studio {
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }))))
-            .child(charts::footnote("SUM, AVG, MEDIAN, MIN, MAX, COUNT, COUNT(DISTINCT field)  ·  +  -  *  /  ·  Quote field names with spaces."))
+            .child(charts::footnote(if editor.naming {
+                "The name this value has in the chart. Leave it empty for the field’s own."
+            } else {
+                "SUM, AVG, MEDIAN, MIN, MAX, COUNT, COUNT(DISTINCT field)  ·  +  -  *  /  ·  Quote field names with spaces."
+            }))
             .when_some(editor.error, |form, error| form.child(div().text_color(color(theme::AMBER)).child(error)))
     }
 
@@ -123,9 +171,14 @@ impl Studio {
             }
             let mut copy = self.measures[slot].clone();
             copy.calculation = mode;
+            copy.label.clear();
             self.measures.insert(slot + 1, copy);
         } else {
-            self.measures[slot].calculation = mode;
+            let metric = &mut self.measures[slot];
+            if metric.calculation != mode {
+                metric.label.clear();
+            }
+            metric.calculation = mode;
         }
         self.build_chart(cx);
     }
@@ -230,6 +283,19 @@ impl Studio {
                 row.when(self.shape != Shape::Kpi, |row| {
                     row.child(self.calculation_picker(slot, metric.calculation, cx))
                 })
+                // A formula has a name of its own.
+                .when(!matches!(measure, Measure::Formula { .. }), |row| {
+                    let tip = match metric.label.as_str() {
+                        "" => "Name this value".to_owned(),
+                        label => format!("Named “{label}”"),
+                    };
+                    row.child(
+                        chrome::icon_button(("name-measure", slot), AppIcon::Pencil, tip, true)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_label(slot, window, cx)
+                            })),
+                    )
+                })
                 .when(
                     self.measures.len() > 1 || matches!(measure, Measure::Formula { .. }),
                     |row| {
@@ -326,6 +392,38 @@ mod tests {
             let kpi = chart.build(studio.set(), &[]).unwrap();
             assert_eq!(kpi.calculations, [Calculation::Value; 2]);
             assert_eq!(kpi.cells[0][1].as_ref().unwrap().value, Some(7.));
+        });
+    }
+
+    #[gpui::test]
+    fn a_named_value_keeps_its_name_until_its_field_changes(cx: &mut TestAppContext) {
+        let (window, panel, _source) = super::super::tests::open_studio(cx);
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.assign(Shelf::Measure(0), Some(2), cx);
+                panel.edit_label(0, window, cx);
+                let editor = panel.formula.as_ref().unwrap();
+                editor
+                    .name
+                    .update(cx, |input, cx| input.set_value(" Revenue ", window, cx));
+            });
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| panel.apply_formula(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(pivot.measures, ["Revenue"]);
+                panel.assign(Shelf::Measure(0), Some(2), cx);
+                assert_eq!(panel.measures[0].label, "Revenue");
+                // A rank is not the revenue.
+                panel.set_calculation(0, Calculation::Rank, true, cx);
+                assert_eq!(panel.measures[1].label, "");
+                panel.assign(Shelf::Measure(0), None, cx);
+                assert_eq!(panel.measures[0].label, "");
+            })
         });
     }
 

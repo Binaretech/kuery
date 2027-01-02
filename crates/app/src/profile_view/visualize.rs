@@ -22,7 +22,7 @@ use crate::results_pane::ResultsPane;
 use dashboard::{Chart, Dashboard, Plot};
 use filters::Filter;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::table::TableState;
 use gpui_kit::{App, Entity, FocusHandle, Focusable, PathBuilder, canvas, point};
 use kuery_core::pivot::{self, Calculation, Measure, Pivot, Spec};
@@ -31,6 +31,8 @@ use kuery_core::pivot::{self, Calculation, Measure, Pivot, Spec};
 struct Metric {
     base: Measure,
     calculation: Calculation,
+    /// What the user calls it; the field and its aggregate when empty.
+    label: String,
 }
 
 impl From<Measure> for Metric {
@@ -38,8 +40,15 @@ impl From<Measure> for Metric {
         Self {
             base,
             calculation: Calculation::Value,
+            label: String::new(),
         }
     }
+}
+
+/// A title or name as typed, in the length saved views keep.
+fn clean(text: &str) -> String {
+    let text: String = text.trim().chars().take(200).collect();
+    text.trim_end().to_owned()
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -119,6 +128,15 @@ pub(crate) struct Studio {
     title_text: String,
     /// A title read from a saved view, put in the field when next drawn.
     pending_title: Option<String>,
+    /// Edits the title of the chart in the editor, or of the tile being
+    /// renamed.
+    chart_input: Entity<InputState>,
+    /// The title of the chart in the editor; the automatic one when empty.
+    chart_title: String,
+    /// A chart title to put in the field when next drawn.
+    pending_chart_title: Option<String>,
+    /// The tile whose title is being typed, and the one it had.
+    renaming: Option<(usize, String)>,
     model: relationships::Model,
     dashboard: Dashboard,
     focus: FocusHandle,
@@ -155,6 +173,10 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(title) = self.pending_title.take() {
             self.board_title
+                .update(cx, |input, cx| input.set_value(title, window, cx));
+        }
+        if let Some(title) = self.pending_chart_title.take() {
+            self.chart_input
                 .update(cx, |input, cx| input.set_value(title, window, cx));
         }
         let root = v_flex()
@@ -423,6 +445,33 @@ impl Studio {
             }
         })
         .detach();
+        let chart_input = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe_in(
+            &chart_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let title = clean(input.read(cx).value().as_ref());
+                    match &this.renaming {
+                        Some((i, _)) => {
+                            if let Some(chart) = this.dashboard.charts.get_mut(*i) {
+                                chart.title = title;
+                            }
+                        }
+                        None => this.chart_title = title,
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.renaming = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+                InputEvent::Blur if this.renaming.take().is_some() => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
         Self {
             dashboard: Dashboard::default(),
             model: relationships::Model::new(id, title.to_string()),
@@ -439,6 +488,10 @@ impl Studio {
             board_title,
             title_text: String::new(),
             pending_title: None,
+            chart_input,
+            chart_title: String::new(),
+            pending_chart_title: None,
+            renaming: None,
             focus: cx.focus_handle(),
             analysis_version: 0,
             task: None,
@@ -459,6 +512,13 @@ impl Studio {
             lookup: None,
             details: None,
         }
+    }
+
+    /// Names the chart in the editor; empty for the automatic title.
+    fn set_chart_title(&mut self, title: String) {
+        self.chart_title.clone_from(&title);
+        self.pending_chart_title = Some(title);
+        self.renaming = None;
     }
 
     pub(crate) fn title(&self) -> SharedString {
@@ -841,6 +901,7 @@ impl Studio {
                     self.measures = vec![Measure::Rows.into()];
                     self.formula = None;
                     self.spec = None;
+                    self.set_chart_title(String::new());
                 }
             }
             let old: Vec<String> = old.into_iter().map(|(name, _)| name).collect();
@@ -897,7 +958,16 @@ impl Studio {
                 if slot == self.measures.len() {
                     self.measures.push(measure.into());
                 } else {
-                    self.measures[slot].base = measure;
+                    // A name given to one field says nothing of another.
+                    let metric = &mut self.measures[slot];
+                    let field = |m: &Measure| match m {
+                        Measure::Column(i, _) => Some(*i),
+                        _ => None,
+                    };
+                    if field(&metric.base) != field(&measure) {
+                        metric.label.clear();
+                    }
+                    metric.base = measure;
                 }
             }
             Shelf::Series => spec.series = field.filter(|i| *i != spec.dimension),

@@ -48,6 +48,9 @@ struct SavedMeasure {
     base: SavedBase,
     #[serde(default, skip_serializing_if = "original_value")]
     calculation: Calculation,
+    /// What the user calls it; older releases ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    label: String,
 }
 
 fn original_value(calc: &Calculation) -> bool {
@@ -142,14 +145,23 @@ pub(super) struct SavedChart {
     /// Top N; older releases ignore it and draw every group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<usize>,
+    /// Its own title, as a single chart shares the view's keys with the
+    /// dashboard's `title`. Older releases ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    chart_title: String,
 }
 
 impl SavedChart {
+    pub fn title(&self) -> String {
+        clean(&self.chart_title)
+    }
+
     /// `chart`, by the names its fields have in `columns`.
     pub fn of(columns: &[String], chart: &Chart) -> Self {
         Self {
             sort: chart.sort,
             limit: chart.limit,
+            chart_title: chart.title.clone(),
             ..Self::capture(
                 columns,
                 chart.spec,
@@ -174,6 +186,7 @@ impl SavedChart {
             wide,
             sort: Sort::Natural,
             limit: None,
+            chart_title: String::new(),
             group: field(spec.dimension),
             period: spec.period.map(|p| p.label().to_owned()),
             split: spec.series.map(field),
@@ -181,6 +194,7 @@ impl SavedChart {
                 .iter()
                 .map(|m| SavedMeasure {
                     calculation: m.calculation,
+                    label: m.label.clone(),
                     base: match &m.base {
                         Measure::Rows => SavedBase::Rows,
                         Measure::Column(i, op) => SavedBase::Column {
@@ -201,6 +215,7 @@ impl SavedChart {
         if self.measures.is_empty() || self.measures.len() > pivot::MAX_SERIES {
             return Err("A view needs between 1 and 12 measures.".into());
         }
+        let title = self.title();
         let columns = set.columns();
         let dimension = self.group.index(columns)?;
         let series = self.split.map(|field| field.index(columns)).transpose()?;
@@ -232,6 +247,7 @@ impl SavedChart {
             measures.push(Metric {
                 base: measure,
                 calculation: saved.calculation,
+                label: clean(&saved.label),
             });
         }
         Ok(Chart {
@@ -247,6 +263,7 @@ impl SavedChart {
             limit: self.limit.filter(|n| (1..=pivot::MAX_GROUPS).contains(n)),
             measures,
             wide: self.wide,
+            title,
         })
     }
 }
@@ -475,6 +492,7 @@ impl Studio {
                 let saved = match &chart.pending {
                     Some(pending) => SavedChart {
                         wide: chart.wide,
+                        chart_title: chart.title.clone(),
                         ..pending.saved.clone()
                     },
                     None => SavedChart::of(&self.names_of(chart.query), chart),
@@ -513,6 +531,7 @@ impl Studio {
             if let Layout::Single(chart) = &mut view.layout {
                 chart.sort = self.sort;
                 chart.limit = self.limit;
+                chart.chart_title.clone_from(&self.chart_title);
                 let query = self.query(self.current).map(|query| query.name.clone());
                 chart.query = query.filter(|_| self.mixed());
             }
@@ -901,8 +920,12 @@ impl Studio {
                 .iter()
                 .map(|m| m.base.label(columns))
                 .collect();
+            let title = match chart.title.as_str() {
+                "" => String::new(),
+                title => format!("“{title}” · "),
+            };
             let mut line = format!(
-                "{shape}: {} by {}",
+                "{title}{shape}: {} by {}",
                 measures.join(", "),
                 columns[chart.spec.dimension]
             );
@@ -1286,6 +1309,7 @@ impl Studio {
             SavedChart {
                 query: self.query(chart.query).map(|query| query.name.clone()),
                 wide: chart.wide,
+                chart_title: chart.title.clone(),
                 ..saved
             }
         });
@@ -1572,6 +1596,7 @@ mod tests {
         let metric = Metric {
             base: Measure::Rows,
             calculation: Calculation::Rank,
+            label: String::new(),
         };
         let mut view = View::capture(&columns, spec, Shape::Pivot, &[metric], &[]);
         assert_eq!(view.kuery_studio, 4);

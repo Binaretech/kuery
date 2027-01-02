@@ -16,6 +16,8 @@ pub(super) struct Chart {
     pub sort: Sort,
     pub limit: Option<usize>,
     pub wide: bool,
+    /// What the user calls it; the automatic title when empty.
+    pub title: String,
 }
 
 /// A chart kept by the names of its fields until its query has them.
@@ -41,6 +43,7 @@ impl Chart {
             sort: Sort::Natural,
             limit: None,
             wide: saved.wide,
+            title: saved.title(),
             pending: Some(Pending {
                 saved,
                 reason: None,
@@ -55,11 +58,13 @@ impl Chart {
             None => views::SavedChart::of(columns, self),
         };
         let (query, wide) = (self.query, self.wide);
+        let title = self.title.clone();
         match saved.clone().bind(set) {
             Ok(chart) => {
                 *self = Chart {
                     query,
                     wide,
+                    title,
                     ..chart
                 }
             }
@@ -72,11 +77,22 @@ impl Chart {
         }
     }
 
+    /// Groups the rows, with its measures under the names the user gave them.
     pub fn build(
         &self,
         set: &ResultSet,
         filters: &[(usize, Match)],
     ) -> Result<Pivot, &'static str> {
+        let mut pivot = self.group(set, filters)?;
+        for (name, metric) in pivot.measures.iter_mut().zip(&self.measures) {
+            if !metric.label.is_empty() {
+                name.clone_from(&metric.label);
+            }
+        }
+        Ok(pivot)
+    }
+
+    fn group(&self, set: &ResultSet, filters: &[(usize, Match)]) -> Result<Pivot, &'static str> {
         if self.pending.is_some() || set.columns().is_empty() {
             return Err("This query has no data for the chart yet.");
         }
@@ -224,6 +240,7 @@ impl Studio {
             limit: self.limit,
             measures: self.measures.clone(),
             wide: false,
+            title: self.chart_title.clone(),
         }
     }
 
@@ -238,6 +255,7 @@ impl Studio {
         self.sort = chart.sort;
         self.limit = chart.limit;
         self.measures.clone_from(&chart.measures);
+        self.set_chart_title(chart.title.clone());
     }
 
     pub(super) fn edit_tile(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -265,7 +283,7 @@ impl Studio {
                 };
                 self.reset_editor(query);
             }
-            None => {}
+            None => self.set_chart_title(String::new()),
         }
         self.columns_page = false;
         self.dashboard.editing = Some(i);
@@ -305,6 +323,7 @@ impl Studio {
         if i >= self.dashboard.charts.len() {
             return;
         }
+        self.renaming = None;
         let removed = self.dashboard.charts.remove(i);
         if let Some(first) = self.dashboard.charts.first().cloned() {
             self.use_chart(&first);
@@ -320,6 +339,7 @@ impl Studio {
         if from == to || from >= len || to >= len {
             return;
         }
+        self.renaming = None;
         let chart = self.dashboard.charts.remove(from);
         self.dashboard.charts.insert(to, chart);
         if self.dashboard.results.len() == len {
@@ -380,6 +400,63 @@ impl Studio {
             })
     }
 
+    /// Types over the title of a tile, which shows `title` now.
+    pub(super) fn rename_tile(
+        &mut self,
+        i: usize,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chart) = self.dashboard.charts.get(i) else {
+            return;
+        };
+        self.renaming = Some((i, chart.title.clone()));
+        self.pending_chart_title = None;
+        self.chart_input.update(cx, |input, cx| {
+            input.set_value(title, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn title_field(&self, label: &'static str) -> Input {
+        Input::new(&self.chart_input)
+            .appearance(false)
+            .aria_label(label)
+            .with_size(gpui_kit::component::Size::Size(px(12.5)))
+            .h(px(28.))
+    }
+
+    /// The title of the chart in the editor, to type over. `automatic` shows
+    /// until there is one.
+    fn title_editor(&self, automatic: String) -> impl IntoElement {
+        div()
+            .relative()
+            .h(px(28.))
+            .mx(px(-8.))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|s| s.bg(color(theme::ACTIVE)))
+            .when(self.chart_title.is_empty(), |title| {
+                title.child(
+                    div()
+                        .absolute()
+                        .left(px(10.))
+                        .right(px(8.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .text_color(color(theme::TEXT_SECONDARY))
+                        .child(div().truncate().child(automatic)),
+                )
+            })
+            .child(self.title_field("Chart title"))
+    }
+
+    /// The frame of a chart. `title` is its automatic one, which the user's
+    /// replaces.
     pub(super) fn plot_panel(
         &self,
         tile: Option<usize>,
@@ -387,8 +464,13 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(i) = tile else {
-            return charts::panel().child(div().font_weight(FontWeight::MEDIUM).child(title));
+            return charts::panel().child(self.title_editor(title));
         };
+        let title = match &self.dashboard.charts[i].title {
+            own if own.is_empty() => title,
+            own => own.clone(),
+        };
+        let renaming = matches!(&self.renaming, Some((tile, _)) if *tile == i);
         let wide = self.dashboard.charts[i].wide;
         let query = self.dashboard.charts[i].query;
         let source = (self.queries.len() > 1)
@@ -399,28 +481,58 @@ impl Studio {
         let weak = cx.entity().downgrade();
         let options = format!("Options of {title}");
         let drag = DragChart(i, title.clone());
+        let (named, renamed) = (title.clone(), title.clone());
         let heading = h_flex()
             .gap_1()
-            .child(
-                h_flex()
-                    .id(("move-chart", i))
-                    .gap_2()
-                    .flex_1()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(color(theme::ACCENT)))
-                    .child(charts::footnote("⠿"))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title.clone()),
-                    )
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{title} · Drag to move")).build(window, cx)
-                    })
-                    .on_drag(drag, |tile, _, _, cx| cx.new(|_| tile.clone())),
-            )
+            .when(renaming, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(28.))
+                        .rounded(px(6.))
+                        .shadow(chrome::focus_ring(theme::ACCENT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                            if let Some((i, before)) = this.renaming.take()
+                                && let Some(chart) = this.dashboard.charts.get_mut(i)
+                            {
+                                chart.title = before;
+                            }
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }))
+                        .child(self.title_field("Chart title")),
+                )
+            })
+            .when(!renaming, |row| {
+                row.child(
+                    h_flex()
+                        .id(("move-chart", i))
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(color(theme::ACCENT)))
+                        .child(charts::footnote("⠿"))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title.clone()),
+                        )
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("{title} · Drag to move, double-click to rename"))
+                                .build(window, cx)
+                        })
+                        .on_drag(drag, |tile, _, _, cx| cx.new(|_| tile.clone()))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if event.click_count() == 2 {
+                                this.rename_tile(i, named.clone(), window, cx);
+                            }
+                        })),
+                )
+            })
             .child(
                 chrome::icon_button(("edit-chart", i), AppIcon::Pencil, "Edit chart", true)
                     .on_click(cx.listener(move |this, _, _, cx| this.edit_tile(i, cx))),
@@ -433,7 +545,11 @@ impl Studio {
                     .accessibility_label(options)
                     .tooltip("Chart options")
                     .dropdown_menu(move |menu, _, _| {
-                        menu.item(item(
+                        let renamed = renamed.clone();
+                        menu.item(item("Rename", &weak, move |this, window, cx| {
+                            this.rename_tile(i, renamed.clone(), window, cx)
+                        }))
+                        .item(item(
                             if wide { "Half width" } else { "Full width" },
                             &weak,
                             move |this, _, cx| {
@@ -807,6 +923,7 @@ mod tests {
             sort: Sort::Natural,
             limit: None,
             wide: false,
+            title: String::new(),
         };
         assert!(chart.build(&set, &[]).is_err());
         chart.limit = Some(3);
@@ -844,6 +961,63 @@ mod tests {
             pivot.groups,
             ["b", "a", "c"].map(|g| Match::Value(g.into()))
         );
+    }
+
+    #[gpui::test]
+    fn titles_and_value_names_stay_with_their_chart(cx: &mut TestAppContext) {
+        let (window, panel, _source) = super::super::tests::open_studio(cx);
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                studio.assign(Shelf::Measure(0), Some(2), cx);
+                studio.measures[0].label = "Revenue".into();
+                studio.finish_tile(true, cx);
+                studio.edit_tile(1, cx);
+                // A new chart does not take the title of another.
+                assert_eq!(studio.chart_title, "");
+                studio.set_chart_title("Every order".into());
+                studio.shape = Shape::Kpi;
+                studio.finish_tile(true, cx);
+            })
+        });
+        cx.run_until_parked();
+        // Typing over the title of a tile names it; Escape takes it back.
+        cx.update_window(window, |_, window, cx| {
+            panel.update(cx, |studio, cx| {
+                studio.rename_tile(0, "Revenue by date".into(), window, cx)
+            });
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window, cx);
+        visual.simulate_input(", growing");
+        panel.read_with(&visual, |studio, _| {
+            assert_eq!(studio.dashboard.charts[0].title, "Revenue by date, growing");
+        });
+        visual.simulate_keystrokes("escape");
+        panel.read_with(&visual, |studio, _| {
+            assert_eq!(studio.dashboard.charts[0].title, "");
+            assert!(studio.renaming.is_none());
+        });
+        cx.update(|cx| {
+            panel.update(cx, |studio, cx| {
+                studio.dashboard.charts[0].title = "Sales".into();
+                studio.move_tile(0, 1, cx);
+                studio.copy_view(cx);
+                studio.remove_tile(0, cx);
+                studio.dashboard.charts[0].title.clear();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| panel.update(cx, |studio, cx| studio.paste_view(cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let studio = panel.read(cx);
+            let titles: Vec<_> = studio.dashboard.charts.iter().map(|c| &c.title).collect();
+            assert_eq!(titles, ["Every order", "Sales"], "{:?}", studio.view_notice);
+            for result in &studio.dashboard.results {
+                assert_eq!(result.as_ref().unwrap().measures, ["Revenue"]);
+            }
+        });
     }
 
     #[gpui::test]
