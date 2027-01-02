@@ -59,6 +59,13 @@ enum Shape {
     Scatter,
 }
 
+impl Shape {
+    /// Whether it draws a series for each value of the split field.
+    fn splits(self) -> bool {
+        !matches!(self, Shape::Donut | Shape::Kpi)
+    }
+}
+
 /// How many groups a chart keeps, after ordering them.
 const LIMITS: [Option<usize>; 5] = [None, Some(5), Some(10), Some(20), Some(50)];
 
@@ -312,7 +319,10 @@ fn plot_labels(
             if spec.series.is_none() {
                 return name.clone();
             }
-            let split = caption(&pivot.series[c / pivot.measures.len()]);
+            let Some(split) = pivot.series.get(c / pivot.measures.len()) else {
+                return name.clone();
+            };
+            let split = caption(split);
             if pivot.measures.len() == 1 {
                 split
             } else {
@@ -1167,7 +1177,9 @@ impl Studio {
 
     /// Switches the mark type. Ranked shapes start from the largest group.
     fn set_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
-        let compute = (self.shape == Shape::Kpi) != (shape == Shape::Kpi);
+        let compute = (self.shape == Shape::Kpi) != (shape == Shape::Kpi)
+            || (self.shape.splits() != shape.splits()
+                && self.spec.is_some_and(|spec| spec.series.is_some()));
         let rank = matches!(shape, Shape::Horizontal | Shape::Donut)
             && self.sort == Sort::Natural
             && self
@@ -1332,7 +1344,7 @@ impl Studio {
             Some(Ok(pivot)) => self.plot(
                 Plot {
                     query: self.current,
-                    spec,
+                    spec: self.chart().drawn(),
                     shape: self.shape,
                     height: 0.,
                     width: (width - FIELDS_WIDTH - 140.).max(320.),
@@ -1947,8 +1959,8 @@ impl Studio {
             let (r, k) = (*r, *k);
             let tone = COLORS[k];
             let mut heading = caption(&pivot.groups[r]);
-            if view.spec.series.is_some() {
-                heading = format!("{heading} · {}", caption(&pivot.series[k]));
+            if let Some(split) = pivot.series.get(k) {
+                heading = format!("{heading} · {}", caption(split));
             }
             let tip = format!(
                 "{heading}\n{}: {}\n{}: {}",
@@ -2595,8 +2607,10 @@ fn mark_with(
         return mark;
     };
     let mut fields = vec![(spec.dimension, pivot.groups[r].clone())];
-    if let Some(i) = spec.series {
-        fields.push((i, pivot.series[c / pivot.measures.len()].clone()));
+    if let Some(i) = spec.series
+        && let Some(split) = pivot.series.get(c / pivot.measures.len())
+    {
+        fields.push((i, split.clone()));
     }
     let heading = fields
         .iter()
@@ -2763,6 +2777,44 @@ mod tests {
         })
         .unwrap();
         cx.update(|cx| assert!(panel.read(cx).details.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_donut_adds_up_the_splits_of_the_chart_it_replaces(cx: &mut TestAppContext) {
+        let (window, panel, _source) = open_studio(cx);
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.assign(Shelf::Group, Some(1), cx);
+                panel.spec.as_mut().unwrap().period = Some(Granularity::Year);
+                panel.assign(Shelf::Measure(0), None, cx);
+                panel.assign(Shelf::Series, Some(0), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(pivot.cells[0].len(), 2);
+                panel.set_shape(Shape::Donut, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                let pivot = panel.output.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(pivot.cells[0].len(), 1);
+                assert_eq!(pivot.cells[0][0].as_ref().unwrap().value, Some(3.));
+                // The split comes back with a chart that draws it.
+                panel.set_shape(Shape::Bars, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let pivot = panel.read(cx).output.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(pivot.cells[0].len(), 2);
+        });
     }
 
     #[gpui::test]

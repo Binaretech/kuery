@@ -906,7 +906,7 @@ impl Studio {
                 measures.join(", "),
                 columns[chart.spec.dimension]
             );
-            if let Some(series) = chart.spec.series {
+            if let Some(series) = chart.drawn().series {
                 line.push_str(&format!(", split by {}", columns[series]));
             }
             if self.mixed()

@@ -85,7 +85,7 @@ impl Studio {
                 if pivot.groups.is_empty() {
                     return Err("No rows match these filters.".into());
                 }
-                let spec = chart.spec;
+                let spec = chart.drawn();
                 let (group, split, title, columns) = if chart.shape == Shape::Kpi {
                     (
                         String::new(),

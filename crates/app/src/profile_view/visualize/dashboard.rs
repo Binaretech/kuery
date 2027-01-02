@@ -93,14 +93,15 @@ impl Chart {
             .iter()
             .map(|m| m.calculation)
             .collect::<Vec<_>>();
+        let spec = self.drawn();
         let Some(limit) = self.limit else {
-            let mut pivot = pivot::build(set, self.spec, &bases, filters)?;
+            let mut pivot = pivot::build(set, spec, &bases, filters)?;
             order_groups(&mut pivot, self.sort);
             return pivot.calculate(&calculations);
         };
         // A Top N ranks every group, then keeps the first: calculations
         // such as a share of the total then cover only what is shown.
-        let mut pivot = pivot::build_ranked(set, self.spec, &bases, filters)?;
+        let mut pivot = pivot::build_ranked(set, spec, &bases, filters)?;
         order_groups(&mut pivot, self.ranking());
         let keep = limit.min(pivot::MAX_GROUPS);
         pivot.groups.truncate(keep);
@@ -136,6 +137,14 @@ fn order_groups(pivot: &mut Pivot, sort: Sort) {
 }
 
 impl Chart {
+    /// Its fields, without a split that its shape does not draw.
+    pub fn drawn(&self) -> Spec {
+        Spec {
+            series: self.spec.series.filter(|_| self.shape.splits()),
+            ..self.spec
+        }
+    }
+
     /// The order a Top N keeps groups in: largest first unless asked otherwise.
     pub fn ranking(&self) -> Sort {
         match (self.limit, self.sort) {
@@ -502,7 +511,7 @@ impl Studio {
     fn render_tile(&self, i: usize, chart: &Chart, cx: &mut Context<Self>) -> impl IntoElement {
         let view = Plot {
             query: chart.query,
-            spec: chart.spec,
+            spec: chart.drawn(),
             shape: chart.shape,
             height: 196.,
             width: if chart.wide { 1000. } else { 480. },
