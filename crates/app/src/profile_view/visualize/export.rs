@@ -103,8 +103,7 @@ impl Studio {
                         .series
                         .map(|i| self.set_of(chart.query).columns()[i].clone())
                         .unwrap_or_default();
-                    let (mut title, columns) =
-                        plot_labels(pivot, spec, chart.shape, &group, chart.ranked());
+                    let (mut title, columns) = self.labels(chart, pivot, &group);
                     if !split.is_empty() {
                         let _ = write!(title, " × {split}");
                     }

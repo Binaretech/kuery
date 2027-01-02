@@ -1,7 +1,10 @@
 //! Keep each row of dashboard tiles together when paginating. A large
 //! pivot repeats its headers in both directions, including on narrow tiles.
 use super::*;
+use crate::profile_view::visualize::figures::Trending;
+use crate::profile_view::visualize::flow::Flow;
 use crate::profile_view::visualize::marks::{kept, parts, squarify, strength};
+use crate::profile_view::visualize::tracks::{Tracks, limits, track_tip};
 
 const WIDTH: u32 = 1320;
 const FULL: u32 = WIDTH - 64;
@@ -167,8 +170,11 @@ impl Tile {
     fn blocks(&self, width: u32) -> Vec<Block> {
         match self.shape {
             Shape::Kpi => vec![self.kpis(width)],
-            // A scatter's two values per group print as their table.
-            Shape::Pivot | Shape::Scatter => self.tables(width),
+            Shape::Pivot => self.tables(width),
+            Shape::Scatter => vec![self.scatter(width)],
+            Shape::Dumbbell | Shape::Bullet | Shape::BoxPlot => self.tracks(width),
+            Shape::Flow => vec![self.flow(width)],
+            Shape::Trend => vec![self.trend(width)],
             Shape::Funnel => self.funnel(width),
             Shape::Treemap => vec![self.treemap(width)],
             _ => vec![self.chart(width)],
@@ -352,6 +358,305 @@ impl Tile {
         b
     }
 
+    fn scatter(&self, width: u32) -> Block {
+        let p = &self.data;
+        let m = p.measures.len();
+        if m < 2 {
+            return self.empty(width, "Add a second value: the first runs across.");
+        }
+        let splits = p.cells[0].len() / m;
+        let value = |r: usize, c: usize| p.cells[r][c].as_ref().and_then(|cell| cell.value);
+        let mut points = Vec::new();
+        for r in 0..p.cells.len() {
+            for k in 0..splits {
+                if let (Some(x), Some(y)) = (value(r, k * m), value(r, k * m + 1)) {
+                    let size = (m > 2).then(|| value(r, k * m + 2)).flatten();
+                    points.push((r, k, x, y, size.map(f64::abs)));
+                }
+            }
+        }
+        if points.is_empty() {
+            return self.empty(width, "No group has both values.");
+        }
+        let mut b = Block::default();
+        let legend = if splits > 1 { 26. } else { 0. };
+        let (top, bottom) = (78. + legend, 330. + legend);
+        let (left, end) = (92., width as f64 - 30.);
+        b.panel(width, bottom as u32 + 62, &self.title);
+        if splits > 1 {
+            let step = (width - 48) as f64 / splits as f64;
+            for k in 0..splits {
+                let x = 24. + step * k as f64;
+                let _ = write!(
+                    b.body,
+                    r##"<circle cx="{}" cy="61" r="5" fill="#{:06x}"/>"##,
+                    x + 5.,
+                    COLORS[k]
+                );
+                let name = caption(&p.series[k]);
+                b.text((x + 17., 66.), &name, 14, MUTED, "start", step - 24.);
+            }
+        }
+        let (x0, x1, across) = limits(points.iter().map(|point| point.2));
+        let (y0, y1, up) = limits(points.iter().map(|point| point.3));
+        let x = |v: f64| left + (v - x0) / (x1 - x0) * (end - left);
+        let y = |v: f64| bottom - (v - y0) / (y1 - y0) * (bottom - top);
+        for v in up {
+            let pos = y(v);
+            let _ = write!(
+                b.body,
+                r##"<path d="M{left} {pos:.2}H{end}" stroke="#36363b"/>"##
+            );
+            let label = short_value(p, 1, v);
+            b.text((80., pos + 5.), &label, 13, MUTED, "end", 73.);
+        }
+        for v in across {
+            let pos = x(v);
+            let _ = write!(
+                b.body,
+                r##"<path d="M{pos:.2} {top}V{bottom}" stroke="#36363b"/>"##
+            );
+            let label = short_value(p, 0, v);
+            b.text((pos, bottom + 20.), &label, 13, MUTED, "middle", 73.);
+        }
+        let largest = points.iter().filter_map(|point| point.4).fold(0., f64::max);
+        let radius = |size: Option<f64>| match size {
+            _ if m < 3 => 6.,
+            Some(v) if largest > 0. => 4. + 20. * (v / largest).sqrt(),
+            _ => 4.,
+        };
+        points.sort_by(|a, b| radius(b.4).total_cmp(&radius(a.4)));
+        let named = points.len() <= 30;
+        for (r, k, across, up, size) in points {
+            let name = caption(&p.groups[r]);
+            let tip = escape(&format!(
+                "{name:.256} · {} · {}",
+                display_value(p, 0, across),
+                display_value(p, 1, up)
+            ));
+            let (cx, cy, radius) = (x(across), y(up), radius(size));
+            let _ = write!(
+                b.body,
+                r##"<circle cx="{cx:.2}" cy="{cy:.2}" r="{radius:.2}" fill="#{:06x}" fill-opacity=".75"><title>{tip}</title></circle>"##,
+                COLORS[k]
+            );
+            if named {
+                // On the left of the points that have no room on the right.
+                let (at, anchor) = if cx + radius + 130. > end {
+                    (cx - radius - 5., "end")
+                } else {
+                    (cx + radius + 5., "start")
+                };
+                b.text((at, cy + 4.), &name, 12, MUTED, anchor, 120.);
+            }
+        }
+        let names = format!(
+            "{} across, {} up",
+            readable(&p.measures[0]),
+            readable(&p.measures[1])
+        );
+        b.text(
+            ((left + end) / 2., bottom + 46.),
+            &names,
+            13,
+            MUTED,
+            "middle",
+            end - left,
+        );
+        b
+    }
+
+    fn tracks(&self, width: u32) -> Vec<Block> {
+        let tracks = match Tracks::new(&self.data, self.shape) {
+            Ok(tracks) => tracks,
+            Err(reason) => return vec![self.empty(width, reason)],
+        };
+        let boxed = self.shape == Shape::BoxPlot;
+        let bullet = self.shape == Shape::Bullet;
+        let (left, end) = (200., width as f64 - 106.);
+        let x = |at: f64| left + at * (end - left);
+        let names: Vec<_> = match self.shape {
+            Shape::BoxPlot => Vec::new(),
+            Shape::Bullet => self.columns.iter().take(2).collect(),
+            _ => self.columns.iter().collect(),
+        };
+        let cols = names.len().clamp(1, (width / 200) as usize);
+        let top = 62. + 26. * names.len().div_ceil(cols) as f64;
+        let mut blocks = Vec::new();
+        for (k, rows) in tracks.rows.chunks(24).enumerate() {
+            let mut b = Block::default();
+            let bottom = top + rows.len() as f64 * 34.;
+            b.panel(width, bottom as u32 + 40, &self.title);
+            let step = (width - 48) as f64 / cols as f64;
+            for (i, name) in names.iter().enumerate() {
+                let tone = if bullet && i > 0 {
+                    INK.to_owned()
+                } else {
+                    format!("#{:06x}", COLORS[i])
+                };
+                let at = 24. + (i % cols) as f64 * step;
+                let y = 61. + (i / cols) as f64 * 26.;
+                let _ = write!(
+                    b.body,
+                    r#"<circle cx="{}" cy="{y}" r="5" fill="{tone}"/>"#,
+                    at + 5.
+                );
+                b.text((at + 17., y + 5.), name, 14, MUTED, "start", step - 24.);
+            }
+            for (at, label) in &tracks.ticks {
+                let at = x(*at);
+                let _ = write!(
+                    b.body,
+                    r##"<path d="M{at:.2} {top}V{bottom}" stroke="#36363b"/>"##
+                );
+                b.text((at, bottom + 20.), label, 13, MUTED, "middle", 73.);
+            }
+            for (i, track) in rows.iter().enumerate() {
+                let r = k * 24 + i;
+                let y = top + 17. + i as f64 * 34.;
+                let name = caption(&self.data.groups[r]);
+                b.text((left - 14., y + 5.), &name, 15, MUTED, "end", left - 38.);
+                let tip = track_tip(&self.data, &self.columns, r);
+                let _ = write!(b.body, "<g><title>{}</title>", escape(&tip));
+                if let Some((from, to)) = track.span {
+                    let (from, to) = (x(from), x(to));
+                    let _ = if bullet {
+                        write!(
+                            b.body,
+                            r##"<rect x="{from:.2}" y="{}" width="{:.2}" height="16" rx="3" fill="#439aff"/>"##,
+                            y - 8.,
+                            to - from
+                        )
+                    } else {
+                        write!(
+                            b.body,
+                            r##"<path d="M{from:.2} {y}H{to:.2}" stroke="#{OTHER:06x}" stroke-width="2"/>"##
+                        )
+                    };
+                }
+                if let Some((from, to)) = track.inner {
+                    let (from, to) = (x(from), x(to));
+                    let _ = write!(
+                        b.body,
+                        r##"<rect x="{from:.2}" y="{}" width="{:.2}" height="20" rx="3" fill="#24466f" stroke="#439aff"/>"##,
+                        y - 10.,
+                        (to - from).max(1.)
+                    );
+                }
+                for (c, at) in &track.marks {
+                    let at = x(*at);
+                    let _ = if bullet || boxed {
+                        write!(
+                            b.body,
+                            r#"<path d="M{at:.2} {}v22" stroke="{INK}" stroke-width="2"/>"#,
+                            y - 11.
+                        )
+                    } else {
+                        write!(
+                            b.body,
+                            r##"<circle cx="{at:.2}" cy="{y}" r="6" fill="#{:06x}"/>"##,
+                            COLORS[*c]
+                        )
+                    };
+                }
+                b.body.push_str("</g>");
+                b.text((end + 82., y + 5.), &track.note, 14, INK, "end", 76.);
+            }
+            blocks.push(b);
+        }
+        blocks
+    }
+
+    fn flow(&self, width: u32) -> Block {
+        let flow = match Flow::new(&self.data) {
+            Ok(flow) => flow,
+            Err(reason) => return self.empty(width, reason),
+        };
+        let p = &self.data;
+        let mut b = Block::default();
+        let (top, tall) = (60., 300.);
+        b.panel(width, 380, &self.title);
+        let (left, right) = (170., width as f64 - 170.);
+        let middle = (left + right) / 2.;
+        let y = |at: f64| top + at * tall;
+        let m = p.measures.len();
+        for band in &flow.bands {
+            let value = p.cells[band.r][band.c * m]
+                .as_ref()
+                .and_then(|cell| cell.value)
+                .unwrap_or_default();
+            let tip = escape(&format!(
+                "{:.256} → {:.256} · {}",
+                caption(&p.groups[band.r]),
+                caption(&p.series[band.c]),
+                display_value(p, 0, value)
+            ));
+            let (a0, a1) = (y(band.left.0), y(band.left.1));
+            let (b0, b1) = (y(band.right.0), y(band.right.1));
+            let _ = write!(
+                b.body,
+                r##"<path d="M{left} {a0:.2}C{middle} {a0:.2} {middle} {b0:.2} {right} {b0:.2}V{b1:.2}C{middle} {b1:.2} {middle} {a1:.2} {left} {a1:.2}Z" fill="#{:06x}" fill-opacity=".38"><title>{tip}</title></path>"##,
+                COLORS[band.r % COLORS.len()]
+            );
+        }
+        for (r, (from, to)) in flow.left.iter().enumerate().filter(|(_, e)| e.1 > e.0) {
+            let _ = write!(
+                b.body,
+                r##"<rect x="{}" y="{:.2}" width="10" height="{:.2}" fill="#{:06x}"/>"##,
+                left - 10.,
+                y(*from),
+                (to - from) * tall,
+                COLORS[r % COLORS.len()]
+            );
+            let name = caption(&p.groups[r]);
+            let at = y((from + to) / 2.) + 5.;
+            b.text((left - 18., at), &name, 14, MUTED, "end", left - 42.);
+        }
+        for (c, (from, to)) in flow.right.iter().enumerate().filter(|(_, e)| e.1 > e.0) {
+            let _ = write!(
+                b.body,
+                r##"<rect x="{right}" y="{:.2}" width="10" height="{:.2}" fill="#{OTHER:06x}"/>"##,
+                y(*from),
+                (to - from) * tall
+            );
+            let name = caption(&p.series[c]);
+            let at = y((from + to) / 2.) + 5.;
+            b.text((right + 18., at), &name, 14, MUTED, "start", left - 42.);
+        }
+        b
+    }
+
+    fn trend(&self, width: u32) -> Block {
+        let Some(trend) = Trending::new(&self.data) else {
+            return self.empty(width, "All values are NULL. Choose another field.");
+        };
+        let mut b = Block::default();
+        b.panel(width, 230, &self.title);
+        let room = width as f64 - 48.;
+        let value = display_value(&self.data, 0, trend.value);
+        b.text((24., 92.), &value, 38, INK, "start", room);
+        b.text((24., 122.), &trend.change, 15, MUTED, "start", room);
+        for line in trend.lines() {
+            let mut path = String::new();
+            for (i, (x, y)) in line.iter().enumerate() {
+                let cmd = if i == 0 { 'M' } else { 'L' };
+                let _ = write!(path, "{cmd}{:.2} {:.2}", 24. + x * room, 146. + y * 60.);
+            }
+            let _ = write!(
+                b.body,
+                r##"<path d="{path}" stroke="#439aff" stroke-width="2.5" fill="none"/>"##
+            );
+        }
+        let (x, y) = trend.last();
+        let _ = write!(
+            b.body,
+            r##"<circle cx="{:.2}" cy="{:.2}" r="4" fill="#439aff"/>"##,
+            24. + x * room,
+            146. + y * 60.
+        );
+        b
+    }
+
     fn chart(&self, width: u32) -> Block {
         let mut b = Block::default();
         let n = if self.shape.single() {
@@ -447,11 +752,15 @@ impl Tile {
             b.text((x(r), bottom + 31.), name, 14, MUTED, "middle", w - 4.);
         }
         // Horizontal bars and donuts print as columns: one figure per group.
-        let lines = matches!(self.shape, Shape::Lines | Shape::Area);
+        let lines = matches!(self.shape, Shape::Lines | Shape::Area | Shape::StackedArea);
         let combo = self.shape == Shape::Combo;
         let stacked = self.shape.stack() != Stack::None;
         let lanes = if stacked || combo { 1 } else { n };
-        let bar = (step * 0.7 / lanes as f64).min(84.);
+        let bar = if self.shape == Shape::Histogram {
+            step
+        } else {
+            (step * 0.7 / lanes as f64).min(84.)
+        };
         for (c, tone) in COLORS.iter().enumerate().take(n) {
             let color = format!("#{tone:06x}");
             let axes = frame.axis(c);
@@ -475,6 +784,18 @@ impl Tile {
                                     b.body,
                                     r#"<path d="{path} V{} H{start} Z" fill="{color}" fill-opacity=".2"/>"#,
                                     y(0.)
+                                );
+                            }
+                            if self.shape == Shape::StackedArea {
+                                // Back along the layer under it.
+                                let mut layer = path.clone();
+                                for j in (0..=i).rev() {
+                                    let floor = rows[j][c].map_or(0., |(from, _)| from);
+                                    let _ = write!(layer, "L{:.2} {:.2}", x(j), y(floor));
+                                }
+                                let _ = write!(
+                                    b.body,
+                                    r#"<path d="{layer}Z" fill="{color}" fill-opacity=".5"/>"#
                                 );
                             }
                             let _ = write!(

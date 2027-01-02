@@ -4,12 +4,15 @@
 //! duplicate result column names.
 mod dashboard;
 mod export;
+mod figures;
 mod filters;
+mod flow;
 mod marks;
 mod measures;
 mod queries;
 mod query_editor;
 mod relationships;
+mod tracks;
 pub(crate) use queries::{OpenQuery, ProjectQueries};
 pub(crate) use relationships::{SourceRequest, StudioInput};
 mod views;
@@ -76,21 +79,45 @@ enum Shape {
     Waterfall,
     Funnel,
     Treemap,
+    /// Lines on top of each other, filled.
+    StackedArea,
+    /// The values of a group as points on one line, and the gap between them.
+    Dumbbell,
+    /// The first value as a bar, and the second as the mark to reach.
+    Bullet,
+    /// How many rows fall in each range of the first field in the values.
+    Histogram,
+    /// The quartiles of the first field in the values, for each group.
+    BoxPlot,
+    /// Bands from each group to each value of the split.
+    Flow,
+    /// The latest figure, its change and the line that led to it.
+    Trend,
 }
 
 /// The chart types, in the groups their menu lists them in.
-const SHAPES: [(&str, &[Shape]); 4] = [
+const SHAPES: [(&str, &[Shape]); 5] = [
     (
         "Compare",
         &[
             Shape::Bars,
             Shape::Horizontal,
             Shape::Combo,
+            Shape::Dumbbell,
+            Shape::Bullet,
             Shape::Scatter,
             Shape::Pivot,
         ],
     ),
-    ("Over time", &[Shape::Lines, Shape::Area, Shape::Waterfall]),
+    (
+        "Over time",
+        &[
+            Shape::Lines,
+            Shape::Area,
+            Shape::StackedArea,
+            Shape::Waterfall,
+        ],
+    ),
     (
         "Parts of a whole",
         &[
@@ -99,22 +126,53 @@ const SHAPES: [(&str, &[Shape]); 4] = [
             Shape::Donut,
             Shape::Treemap,
             Shape::Funnel,
+            Shape::Flow,
         ],
     ),
-    ("Totals", &[Shape::Kpi]),
+    ("Distribution", &[Shape::Histogram, Shape::BoxPlot]),
+    ("Key figures", &[Shape::Kpi, Shape::Trend]),
 ];
 
 impl Shape {
     /// Whether it draws a series for each value of the split field.
     fn splits(self) -> bool {
-        !matches!(self, Shape::Combo | Shape::Kpi) && !self.single()
+        !matches!(
+            self,
+            Shape::Combo | Shape::Kpi | Shape::Bullet | Shape::BoxPlot
+        ) && !self.single()
     }
 
     /// Whether it draws the first value only.
     fn single(self) -> bool {
         matches!(
             self,
-            Shape::Donut | Shape::Waterfall | Shape::Funnel | Shape::Treemap
+            Shape::Donut
+                | Shape::Waterfall
+                | Shape::Funnel
+                | Shape::Treemap
+                | Shape::Histogram
+                | Shape::Trend
+        )
+    }
+
+    /// Whether it groups or orders the rows in a way of its own.
+    fn special(self) -> bool {
+        matches!(
+            self,
+            Shape::Kpi | Shape::Histogram | Shape::BoxPlot | Shape::Trend
+        )
+    }
+
+    /// Whether the order of its groups, and how many it keeps, can change.
+    fn ordered(self) -> bool {
+        !matches!(self, Shape::Kpi | Shape::Histogram | Shape::Trend)
+    }
+
+    /// Whether it needs two values for each group.
+    fn pairs(self) -> bool {
+        matches!(
+            self,
+            Shape::Scatter | Shape::Combo | Shape::Bullet | Shape::Dumbbell
         )
     }
 
@@ -125,7 +183,7 @@ impl Shape {
 
     fn stack(self) -> Stack {
         match self {
-            Shape::Stacked => Stack::Total,
+            Shape::Stacked | Shape::StackedArea => Stack::Total,
             Shape::StackedPercent => Stack::Share,
             _ => Stack::None,
         }
@@ -147,6 +205,13 @@ impl Shape {
             Shape::Waterfall => AppIcon::ChartWaterfall,
             Shape::Funnel => AppIcon::Filter,
             Shape::Treemap => AppIcon::ChartTreemap,
+            Shape::StackedArea => AppIcon::ChartLayers,
+            Shape::Dumbbell => AppIcon::ChartGap,
+            Shape::Bullet => AppIcon::Target,
+            Shape::Histogram => AppIcon::ChartHistogram,
+            Shape::BoxPlot => AppIcon::ChartBox,
+            Shape::Flow => AppIcon::ChartFlow,
+            Shape::Trend => AppIcon::Trend,
         }
     }
 
@@ -166,6 +231,13 @@ impl Shape {
             Shape::Waterfall => "Waterfall",
             Shape::Funnel => "Funnel",
             Shape::Treemap => "Treemap",
+            Shape::StackedArea => "Stacked area",
+            Shape::Dumbbell => "Gap between values",
+            Shape::Bullet => "Value against target",
+            Shape::Histogram => "Histogram",
+            Shape::BoxPlot => "Box plot",
+            Shape::Flow => "Flow",
+            Shape::Trend => "KPI with trend",
         }
     }
 }
@@ -428,7 +500,7 @@ fn plot_labels(
     dimension: &str,
     limit: Option<(usize, Sort)>,
 ) -> (String, Vec<String>) {
-    let metric = if pivot.measures.len() == 1 || shape.single() {
+    let metric = if pivot.measures.len() == 1 || shape.single() || shape == Shape::Flow {
         readable(&pivot.measures[0])
     } else {
         format!("{} measures", pivot.measures.len())
@@ -489,7 +561,8 @@ fn caption(key: &Match) -> String {
         Match::Value(text) => text.clone(),
         Match::Null => "NULL".into(),
         Match::Period { label, .. } => label.clone(),
-        _ => unreachable!("pivot axes only contain values, periods and NULL"),
+        Match::Range { start, end, .. } => format!("{} – {}", number(*start), number(*end)),
+        _ => unreachable!("pivot axes only contain values, ranges, periods and NULL"),
     }
 }
 
@@ -1032,12 +1105,18 @@ impl Studio {
                     self.sort = Sort::Natural;
                     if matches!(
                         self.shape,
-                        Shape::Horizontal | Shape::Donut | Shape::Funnel | Shape::Treemap
+                        Shape::Horizontal
+                            | Shape::Donut
+                            | Shape::Funnel
+                            | Shape::Treemap
+                            | Shape::Flow
                     ) {
                         self.shape = Shape::Lines;
                     }
-                } else if matches!(self.shape, Shape::Lines | Shape::Area) {
+                } else if matches!(self.shape, Shape::Lines | Shape::Area | Shape::Trend) {
                     self.shape = Shape::Bars;
+                } else if self.shape == Shape::StackedArea {
+                    self.shape = Shape::Stacked;
                 }
             }
             Shelf::Measure(slot) => {
@@ -1319,7 +1398,9 @@ impl Studio {
             Shape::Treemap => ("Areas", ""),
             Shape::Funnel => ("Stages", ""),
             Shape::Waterfall => ("Steps", ""),
-            Shape::Combo => ("Group by", ""),
+            Shape::Flow => ("From", "To"),
+            Shape::Trend => ("Over", ""),
+            Shape::Combo | Shape::Bullet | Shape::BoxPlot => ("Group by", ""),
             Shape::Scatter => ("Points", "Color"),
             _ => ("Group by", "Color"),
         };
@@ -1330,30 +1411,33 @@ impl Studio {
             .py(px(10.))
             .border_b_1()
             .border_color(color(theme::HAIRLINE))
-            .when(self.shape != Shape::Kpi, |lines| {
-                let mut row = h_flex()
-                    .flex_wrap()
-                    .gap_x(px(28.))
-                    .gap_y(px(6.))
-                    .child(line(
-                        group,
-                        self.group_controls(spec, cx).into_any_element(),
-                    ));
-                if !split.is_empty() {
-                    row = row.child(line(
-                        split,
-                        self.shelf(Shelf::Series, spec, cx).into_any_element(),
-                    ));
-                }
-                lines.child(row)
-            })
+            .when(
+                !matches!(self.shape, Shape::Kpi | Shape::Histogram),
+                |lines| {
+                    let mut row = h_flex()
+                        .flex_wrap()
+                        .gap_x(px(28.))
+                        .gap_y(px(6.))
+                        .child(line(
+                            group,
+                            self.group_controls(spec, cx).into_any_element(),
+                        ));
+                    if !split.is_empty() {
+                        row = row.child(line(
+                            split,
+                            self.shelf(Shelf::Series, spec, cx).into_any_element(),
+                        ));
+                    }
+                    lines.child(row)
+                },
+            )
             .child(line("Values", self.measure_controls(spec, cx)))
             .child(line("Filters", self.filter_bar(cx).into_any_element()))
     }
 
     /// Switches the mark type. Ranked shapes start from the largest group.
     fn set_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
-        let compute = (self.shape == Shape::Kpi) != (shape == Shape::Kpi)
+        let mut compute = (self.shape != shape && (self.shape.special() || shape.special()))
             || (self.shape.splits() != shape.splits()
                 && self.spec.is_some_and(|spec| spec.series.is_some()));
         let rank = matches!(shape, Shape::Horizontal | Shape::Donut | Shape::Funnel)
@@ -1366,7 +1450,9 @@ impl Studio {
             self.sort = Sort::Descending;
         }
         // These need two values: bring in the next measure the data has.
-        let pair = matches!(shape, Shape::Scatter | Shape::Combo) && self.measures.len() < 2;
+        // Two values of a split make the gap of a dumbbell too.
+        let split = shape == Shape::Dumbbell && self.spec.is_some_and(|s| s.series.is_some());
+        let pair = shape.pairs() && !split && self.measures.len() < 2;
         if pair {
             let used = |i: usize| {
                 self.measures
@@ -1379,6 +1465,35 @@ impl Studio {
                     .push(Measure::Column(i, Aggregate::Sum).into()),
                 None => self.measures.push(Measure::Rows.into()),
             }
+        }
+        // These spread the values of a field, which a row count has not.
+        if matches!(shape, Shape::Histogram | Shape::BoxPlot)
+            && let Some(spec) = self.spec
+            && !self
+                .chart()
+                .measured()
+                .is_some_and(|i| self.kind(i).is_numeric())
+            && let Some(i) = (0..self.columns().len())
+                .filter(|i| self.is_measure(*i))
+                .min_by_key(|i| *i == spec.dimension)
+        {
+            self.measures
+                .insert(0, Measure::Column(i, Aggregate::Avg).into());
+            self.measures.truncate(pivot::MAX_SERIES);
+            compute = true;
+        }
+        // A trend runs over time: take the first date the data has.
+        if shape == Shape::Trend
+            && let Some(spec) = self.spec
+            && !self.kind(spec.dimension).is_temporal()
+            && let Some(i) = (0..self.columns().len()).find(|i| self.kind(*i).is_temporal())
+        {
+            self.spec = Some(Spec {
+                dimension: i,
+                period: Some(Granularity::Month),
+                series: spec.series.filter(|split| *split != i),
+            });
+            compute = true;
         }
         if compute || rank || pair {
             self.build_chart(cx);
@@ -1490,7 +1605,7 @@ impl Studio {
             .border_b_1()
             .border_color(color(theme::HAIRLINE))
             .child(self.shape_picker(cx))
-            .when(!matches!(self.shape, Shape::Kpi), |row| {
+            .when(self.shape.ordered(), |row| {
                 row.child(self.sort_picker(cx)).child(self.limit_picker(cx))
             })
             .when(self.shape.averages() && one, |row| {
@@ -1590,22 +1705,19 @@ impl Studio {
         }
         let fill = view.tile.is_none();
         let spec = view.spec;
-        let ranked = match view.tile {
-            Some(i) => self.dashboard.charts[i].ranked(),
-            None => self.chart().ranked(),
+        let chart = match view.tile {
+            Some(i) => self.dashboard.charts[i].clone(),
+            None => self.chart(),
         };
-        let (title, columns) = plot_labels(
-            pivot,
-            spec,
-            view.shape,
-            &self.set_of(view.query).columns()[spec.dimension],
-            ranked,
-        );
+        let dimension = &self.set_of(view.query).columns()[spec.dimension];
+        let (title, columns) = self.labels(&chart, pivot, dimension);
         let mut panel = self
             .plot_panel(view.tile, title, cx)
             .when(fill, |p| p.flex_1().min_h_0());
-        let legend = !matches!(view.shape, Shape::Pivot | Shape::Scatter)
-            && !view.shape.single()
+        let legend = !matches!(
+            view.shape,
+            Shape::Pivot | Shape::Scatter | Shape::BoxPlot | Shape::Flow
+        ) && !view.shape.single()
             && (spec.series.is_some() || columns.len() > 1);
         if legend {
             panel = panel.child(
@@ -1616,9 +1728,13 @@ impl Studio {
                     .text_size(px(11.5))
                     .text_color(color(theme::TEXT_SECONDARY))
                     .children(columns.iter().enumerate().map(|(i, name)| {
+                        // The target is a mark over the bar, not another bar.
+                        let target = view.shape == Shape::Bullet && i > 0;
+                        let tone = if target { theme::TEXT } else { COLORS[i] };
                         h_flex()
                             .gap(px(6.))
-                            .child(div().size(px(8.)).rounded(px(2.)).bg(color(COLORS[i])))
+                            .when(view.shape == Shape::Bullet && i > 1, |name| name.hidden())
+                            .child(div().size(px(8.)).rounded(px(2.)).bg(color(tone)))
                             .child(if view.shape == Shape::Combo && i > 0 {
                                 format!("{} (right axis)", readable(name))
                             } else {
@@ -1640,6 +1756,11 @@ impl Studio {
             Shape::Scatter => panel.child(self.scatter(view, pivot, mono, cx)),
             Shape::Funnel => panel.child(self.funnel(view, pivot, mono, cx)),
             Shape::Treemap => panel.child(self.treemap(view, pivot, cx)),
+            Shape::Dumbbell | Shape::Bullet | Shape::BoxPlot => {
+                panel.child(self.tracks(view, pivot, &columns, mono, cx))
+            }
+            Shape::Flow => panel.child(self.flow(view, pivot, mono, cx)),
+            Shape::Trend => panel.child(self.trend(view, pivot, cx)),
             _ => panel.child(self.axes(view, pivot, mono, cx)),
         };
         let hint = match view.shape {
@@ -1651,7 +1772,12 @@ impl Studio {
             Shape::Scatter if pivot.measures.len() == 2 => {
                 "Add a third value to size the points by it. Click a point to see its rows."
             }
-            shape if shape.single() && pivot.measures.len() > 1 => {
+            Shape::Histogram => "Each bar counts the rows in a range. Click one to see them.",
+            Shape::BoxPlot => {
+                "The box holds the middle half of the values, and its line the median. The thin line runs from the lowest to the highest."
+            }
+            Shape::Bullet => "The percent is the first value over the second, its target.",
+            shape if (shape.single() || shape == Shape::Flow) && pivot.measures.len() > 1 => {
                 "This chart draws the first value only. Click a mark to see its rows."
             }
             _ => "Click a mark or cell to see its rows.",
@@ -1659,6 +1785,23 @@ impl Studio {
         panel
             .when(fill, |p| p.child(charts::footnote(hint)))
             .into_any_element()
+    }
+
+    /// The automatic title of `chart`, and the names of its values.
+    fn labels(&self, chart: &Chart, pivot: &Pivot, dimension: &str) -> (String, Vec<String>) {
+        let (title, columns) =
+            plot_labels(pivot, chart.drawn(), chart.shape, dimension, chart.ranked());
+        let title = match chart.shape {
+            Shape::Histogram => format!("Distribution of {dimension}"),
+            Shape::BoxPlot => {
+                let columns = self.set_of(chart.query).columns();
+                let field = chart.measured().map_or("", |i| columns[i].as_str());
+                format!("Spread of {field} by {dimension}")
+            }
+            Shape::Trend => readable(&pivot.measures[0]),
+            _ => title,
+        };
+        (title, columns)
     }
 
     /// A heat-shaded crosstab of the groups and values.
@@ -1830,7 +1973,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fill = view.tile.is_none();
-        let area = view.shape == Shape::Area;
+        let area = matches!(view.shape, Shape::Area | Shape::StackedArea);
         let lines = view.shape == Shape::Lines || area;
         let combo = view.shape == Shape::Combo;
         let waterfall = view.shape == Shape::Waterfall;
@@ -1893,6 +2036,15 @@ impl Studio {
                 .iter()
                 .map(|row| row[c].map(|(_, end)| y(end)))
                 .collect();
+            // Where the fill of an area ends: zero, or the layer under it.
+            let floor: Vec<_> = spans
+                .iter()
+                .map(|row| {
+                    row[c]
+                        .filter(|_| stacked)
+                        .map_or(zero, |(start, _)| y(start))
+                })
+                .collect();
             for (r, pos) in points.iter().enumerate() {
                 let Some(pos) = *pos else { continue };
                 let x = (r as f32 + 0.5) / n as f32;
@@ -1928,7 +2080,11 @@ impl Studio {
                     let start = y(span.0);
                     // Few groups get bars of a readable width, not slabs.
                     let lanes = if stacked || combo { 1. } else { series as f32 };
-                    let band = 0.72_f32.min(72. * lanes / slot);
+                    let band = if view.shape == Shape::Histogram {
+                        1.
+                    } else {
+                        0.72_f32.min(72. * lanes / slot)
+                    };
                     let width = band / lanes;
                     let offset = if stacked { 0. } else { c as f32 * width };
                     let left = (r as f32 + (1. - band) / 2. + offset) / n as f32;
@@ -1972,14 +2128,19 @@ impl Studio {
                         move |bounds, _, window, _| {
                             let mut path = PathBuilder::stroke(px(2.));
                             let mut fill = PathBuilder::fill();
-                            let baseline = bounds.origin.y + bounds.size.height * zero;
+                            let at = |i: usize, y: f32| {
+                                let x = (i as f32 + 0.5) / n as f32;
+                                point(
+                                    bounds.origin.x + bounds.size.width * x,
+                                    bounds.origin.y + bounds.size.height * y,
+                                )
+                            };
+                            let mut first = 0;
                             for (i, value) in points.iter().enumerate() {
                                 let Some(value) = value else {
                                     continue;
                                 };
-                                let x = bounds.origin.x
-                                    + bounds.size.width * ((i as f32 + 0.5) / n as f32);
-                                let p = point(x, bounds.origin.y + bounds.size.height * *value);
+                                let p = at(i, *value);
                                 let start = i == 0 || points[i - 1].is_none();
                                 let end = i + 1 == n || points[i + 1].is_none();
                                 // Isolated months get a point but no invented width.
@@ -1993,17 +2154,24 @@ impl Studio {
                                 }
                                 if area {
                                     if start {
-                                        fill.move_to(point(x, baseline));
+                                        first = i;
+                                        fill.move_to(p);
+                                    } else {
+                                        fill.line_to(p);
                                     }
-                                    fill.line_to(p);
                                     if end {
-                                        fill.line_to(point(x, baseline));
+                                        for j in (first..=i).rev() {
+                                            fill.line_to(at(j, floor[j]));
+                                        }
                                         fill.close();
                                     }
                                 }
                             }
                             if area && let Ok(fill) = fill.build() {
-                                window.paint_path(fill, color(tone).opacity(0.2));
+                                window.paint_path(
+                                    fill,
+                                    color(tone).opacity(if stacked { 0.5 } else { 0.2 }),
+                                );
                             }
                             if let Ok(path) = path.build() {
                                 window.paint_path(path, color(tone));
@@ -2121,6 +2289,7 @@ impl Studio {
         }
         let up = match view.shape {
             Shape::StackedPercent => Some("Share of the group".to_owned()),
+            Shape::Histogram => Some("Rows".to_owned()),
             _ if combo || waterfall || pivot.measures.len() == 1 => {
                 Some(readable(&pivot.measures[0]))
             }
@@ -2165,26 +2334,8 @@ impl Studio {
         if points.is_empty() {
             return message("No group has both values.").into_any_element();
         }
-        let range = |values: &mut dyn Iterator<Item = f64>| {
-            let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
-            // Keep zero in view when it is close: the size of a value reads true.
-            let lo = if lo > 0. && lo < hi * 0.5 { 0. } else { lo };
-            let (lo, hi) = if lo == hi {
-                (lo - 1., hi + 1.)
-            } else {
-                (lo, hi)
-            };
-            let step = nice_step((hi - lo) / 4.);
-            let (lo, hi) = ((lo / step).floor() * step, (hi / step).ceil() * step);
-            let ticks: Vec<f64> = (0..=((hi - lo) / step).round() as usize)
-                .map(|i| lo + step * i as f64)
-                .collect();
-            (lo, hi, ticks)
-        };
-        let (x0, x1, xticks) = range(&mut points.iter().map(|p| p.2));
-        let (y0, y1, yticks) = range(&mut points.iter().map(|p| p.3));
+        let (x0, x1, xticks) = tracks::limits(points.iter().map(|p| p.2));
+        let (y0, y1, yticks) = tracks::limits(points.iter().map(|p| p.3));
         let fx = |v: f64| ((v - x0) / (x1 - x0)) as f32;
         let fy = |v: f64| (1. - (v - y0) / (y1 - y0)) as f32;
         let percent = |c: usize| pivot.calculations[c].is_percent();
@@ -2814,6 +2965,7 @@ impl Frame {
                 let percent = pivot.calculations[0].is_percent();
                 (Axes::around(steps(pivot), percent)?, None)
             }
+            Shape::StackedArea => (layers(pivot)?, None),
             _ => (Axes::new(pivot, shape.stack(), 0..series)?, None),
         };
         Ok(Self {
@@ -2845,6 +2997,27 @@ impl Frame {
             }
         })
     }
+}
+
+/// The values of each group on top of each other. A missing one is a layer
+/// with no height, so that those over it do not break.
+fn layers(pivot: &Pivot) -> Result<Axes, &'static str> {
+    let value = |cell: &Option<pivot::Cell>| cell.as_ref().and_then(|cell| cell.value);
+    if pivot
+        .cells
+        .iter()
+        .flatten()
+        .filter_map(value)
+        .any(|v| v < 0.)
+    {
+        return Err("Stacked areas need values of zero or more. Use lines for losses.");
+    }
+    let spans = pivot
+        .cells
+        .iter()
+        .map(|row| intervals(row.iter().map(|cell| Some(value(cell).unwrap_or(0.))), true))
+        .collect();
+    Axes::around(spans, pivot.calculations.iter().all(|c| c.is_percent()))
 }
 
 /// The first value of each group on top of those before it, then the total.
@@ -3162,7 +3335,7 @@ mod tests {
         assert_eq!(intervals(values.into_iter(), false)[4], Some((0., 1.)));
     }
 
-    fn grid(rows: &[&[f64]]) -> Pivot {
+    pub(super) fn grid(rows: &[&[f64]]) -> Pivot {
         let width = rows[0].len();
         Pivot {
             groups: (0..rows.len())
@@ -3190,7 +3363,7 @@ mod tests {
     #[test]
     fn the_menu_lists_every_chart_type_once() {
         let listed: Vec<_> = SHAPES.iter().flat_map(|(_, shapes)| *shapes).collect();
-        assert_eq!(listed.len(), 14);
+        assert_eq!(listed.len(), 21);
         let names: HashSet<_> = listed.iter().map(|shape| shape.name()).collect();
         assert_eq!(names.len(), listed.len());
     }
@@ -3228,6 +3401,32 @@ mod tests {
         assert_eq!(frame.names.last().unwrap(), "Total");
         assert_ne!(frame.tone(0, (0., 10.)), frame.tone(1, (10., 6.)));
         assert_eq!(frame.tone(4, (0., 8.)), Some(COLORS[0]));
+    }
+
+    #[test]
+    fn layers_keep_going_over_a_missing_value() {
+        let mut pivot = grid(&[&[1., 2.], &[3., 4.]]);
+        pivot.cells[1][0] = None;
+        let frame = Frame::new(&pivot, Shape::StackedArea).unwrap();
+        assert_eq!(frame.left.spans[1], [Some((0., 0.)), Some((0., 4.))]);
+        assert_eq!(frame.left.spans[0][1], Some((1., 3.)));
+        assert!(Frame::new(&grid(&[&[-1.]]), Shape::StackedArea).is_err());
+    }
+
+    #[gpui::test]
+    fn every_chart_type_draws(cx: &mut TestAppContext) {
+        let (window, panel, _source) = open_studio(cx);
+        cx.run_until_parked();
+        for shape in SHAPES.iter().flat_map(|(_, shapes)| *shapes).copied() {
+            cx.update(|cx| panel.update(cx, |panel, cx| panel.set_shape(shape, cx)));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.update(|cx| {
+                let output = &panel.read(cx).output;
+                assert!(matches!(output, Some(Ok(_))), "{}", shape.name());
+            });
+        }
     }
 
     #[test]

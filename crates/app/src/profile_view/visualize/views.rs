@@ -112,7 +112,15 @@ enum Layout {
 #[serde(untagged)]
 enum FilterValue {
     Exact(String),
-    Period { unit: String, label: String },
+    Period {
+        unit: String,
+        label: String,
+    },
+    /// From `from`, up to but not including `to`.
+    Range {
+        from: f64,
+        to: f64,
+    },
 }
 
 fn parse_period(name: &str) -> Result<Granularity, &'static str> {
@@ -311,6 +319,14 @@ fn condition(value: Option<FilterValue>) -> Result<Match, String> {
             granularity: parse_period(&unit)?,
             label,
         },
+        Some(FilterValue::Range { from, to }) if from < to => Match::Range {
+            start: from,
+            end: to,
+            closed: false,
+        },
+        Some(FilterValue::Range { .. }) => {
+            return Err("A range must go from a lower number to a higher one.".into());
+        }
     })
 }
 
@@ -322,6 +338,10 @@ fn saved_condition(condition: &Match) -> Option<FilterValue> {
         Match::Period { granularity, label } => Some(FilterValue::Period {
             unit: granularity.label().to_owned(),
             label: label.clone(),
+        }),
+        Match::Range { start, end, .. } => Some(FilterValue::Range {
+            from: *start,
+            to: *end,
         }),
         _ => unreachable!("unsupported Studio filter"),
     }
@@ -949,8 +969,7 @@ impl Studio {
             let value = match &filter.value {
                 Match::Null => "empty".to_owned(),
                 Match::Value(v) => format!("“{v}”"),
-                Match::Period { label, .. } => label.clone(),
-                _ => String::new(),
+                other => caption(other),
             };
             summary.push(format!("Filter: {} = {value}", filter.field.name));
         }

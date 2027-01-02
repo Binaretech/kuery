@@ -72,6 +72,13 @@ const ICONS: &[(&str, &[u8])] = embed![
     "icons/chart-column-increasing.svg",
     "icons/percent.svg",
     "icons/layout-dashboard.svg",
+    "icons/chart-spline.svg",
+    "icons/chart-gantt.svg",
+    "icons/chart-candlestick.svg",
+    "icons/chart-column-big.svg",
+    "icons/target.svg",
+    "icons/trending-up.svg",
+    "icons/waves-horizontal.svg",
 ];
 
 const BRANDING: &[(&str, &[u8])] = &[(crate::app_icon::PATH, crate::app_icon::PNG)];
@@ -118,11 +125,18 @@ pub enum AppIcon {
     ChartWaterfall,
     Percent,
     ChartTreemap,
+    ChartLayers,
+    ChartGap,
+    ChartBox,
+    ChartHistogram,
+    Target,
+    Trend,
+    ChartFlow,
 }
 
 #[cfg(test)]
 impl AppIcon {
-    const ALL: [AppIcon; 39] = [
+    const ALL: [AppIcon; 46] = [
         AppIcon::Lock,
         AppIcon::Database,
         AppIcon::Table,
@@ -162,6 +176,13 @@ impl AppIcon {
         AppIcon::ChartWaterfall,
         AppIcon::Percent,
         AppIcon::ChartTreemap,
+        AppIcon::ChartLayers,
+        AppIcon::ChartGap,
+        AppIcon::ChartBox,
+        AppIcon::ChartHistogram,
+        AppIcon::Target,
+        AppIcon::Trend,
+        AppIcon::ChartFlow,
     ];
 }
 
@@ -207,6 +228,13 @@ impl IconNamed for AppIcon {
             AppIcon::ChartWaterfall => "icons/chart-column-increasing.svg",
             AppIcon::Percent => "icons/percent.svg",
             AppIcon::ChartTreemap => "icons/layout-dashboard.svg",
+            AppIcon::ChartLayers => "icons/chart-spline.svg",
+            AppIcon::ChartGap => "icons/chart-gantt.svg",
+            AppIcon::ChartBox => "icons/chart-candlestick.svg",
+            AppIcon::ChartHistogram => "icons/chart-column-big.svg",
+            AppIcon::Target => "icons/target.svg",
+            AppIcon::Trend => "icons/trending-up.svg",
+            AppIcon::ChartFlow => "icons/waves-horizontal.svg",
         }
         .into()
     }

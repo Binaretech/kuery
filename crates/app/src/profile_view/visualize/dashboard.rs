@@ -87,6 +87,10 @@ impl Chart {
         filters: &[(usize, Match)],
     ) -> Result<Pivot, &'static str> {
         let mut pivot = self.group(set, filters)?;
+        // The names of these are not those of the measures.
+        if matches!(self.shape, Shape::Histogram | Shape::BoxPlot) {
+            return Ok(pivot);
+        }
         for (name, metric) in pivot.measures.iter_mut().zip(&self.measures) {
             if !metric.label.is_empty() {
                 name.clone_from(&metric.label);
@@ -113,15 +117,37 @@ impl Chart {
             .map(|m| m.calculation)
             .collect::<Vec<_>>();
         let spec = self.drawn();
+        if self.shape == Shape::Trend {
+            return pivot::build(set, spec, &bases, filters)?.calculate(&calculations);
+        }
+        if matches!(self.shape, Shape::Histogram | Shape::BoxPlot) {
+            let field = self
+                .measured()
+                .ok_or("Choose a numeric field in Values to see how it spreads.")?;
+            if self.shape == Shape::Histogram {
+                return pivot::histogram(set, field, filters);
+            }
+            let most = if self.limit.is_some() {
+                pivot::MAX_RANKED
+            } else {
+                pivot::MAX_GROUPS
+            };
+            let mut pivot = pivot::quartiles(set, spec, field, filters, most)?;
+            order_groups(&mut pivot, self.ranking(), 2);
+            let keep = self.limit.unwrap_or(pivot::MAX_GROUPS);
+            pivot.groups.truncate(keep.min(pivot::MAX_GROUPS));
+            pivot.cells.truncate(keep.min(pivot::MAX_GROUPS));
+            return Ok(pivot);
+        }
         let Some(limit) = self.limit else {
             let mut pivot = pivot::build(set, spec, &bases, filters)?;
-            order_groups(&mut pivot, self.sort);
+            order_groups(&mut pivot, self.sort, 0);
             return pivot.calculate(&calculations);
         };
         // A Top N ranks every group, then keeps the first: calculations
         // such as a share of the total then cover only what is shown.
         let mut pivot = pivot::build_ranked(set, spec, &bases, filters)?;
-        order_groups(&mut pivot, self.ranking());
+        order_groups(&mut pivot, self.ranking(), 0);
         let keep = limit.min(pivot::MAX_GROUPS);
         pivot.groups.truncate(keep);
         pivot.cells.truncate(keep);
@@ -129,15 +155,16 @@ impl Chart {
     }
 }
 
-/// Orders the groups by the first measure, summed across splits. Table
+/// Orders the groups by measure `by`, summed across splits. Table
 /// calculations then follow that order, as running totals do in a BI tool.
-fn order_groups(pivot: &mut Pivot, sort: Sort) {
+fn order_groups(pivot: &mut Pivot, sort: Sort, by: usize) {
     if sort == Sort::Natural || pivot.measures.is_empty() {
         return;
     }
     let step = pivot.measures.len();
     let key = |row: &[Option<pivot::Cell>]| -> f64 {
         row.iter()
+            .skip(by)
             .step_by(step)
             .filter_map(|cell| cell.as_ref()?.value)
             .sum()
@@ -157,11 +184,29 @@ fn order_groups(pivot: &mut Pivot, sort: Sort) {
 
 impl Chart {
     /// Its fields, without a split that its shape does not draw.
+    /// A histogram groups by the field it counts.
     pub fn drawn(&self) -> Spec {
+        if self.shape == Shape::Histogram
+            && let Some(dimension) = self.measured()
+        {
+            return Spec {
+                dimension,
+                period: None,
+                series: None,
+            };
+        }
         Spec {
             series: self.spec.series.filter(|_| self.shape.splits()),
             ..self.spec
         }
+    }
+
+    /// The field whose values a histogram or a box plot spreads.
+    pub fn measured(&self) -> Option<usize> {
+        self.measures.iter().find_map(|m| match m.base {
+            Measure::Column(i, _) => Some(i),
+            _ => None,
+        })
     }
 
     /// The order a Top N keeps groups in: largest first unless asked otherwise.
@@ -173,7 +218,9 @@ impl Chart {
     }
 
     pub fn ranked(&self) -> Option<(usize, Sort)> {
-        self.limit.map(|n| (n, self.ranking()))
+        self.limit
+            .filter(|_| self.shape.ordered())
+            .map(|n| (n, self.ranking()))
     }
 }
 
@@ -961,10 +1008,10 @@ mod tests {
             series: Vec::new(),
             cells: vec![vec![cell(2.)], vec![None], vec![cell(5.)]],
         };
-        order_groups(&mut pivot, Sort::Descending);
+        order_groups(&mut pivot, Sort::Descending, 0);
         assert_eq!(pivot.groups[0], Match::Value("c".into()));
         assert_eq!(pivot.cells[0], vec![cell(5.)]);
-        order_groups(&mut pivot, Sort::Ascending);
+        order_groups(&mut pivot, Sort::Ascending, 0);
         assert_eq!(
             pivot.groups,
             ["b", "a", "c"].map(|g| Match::Value(g.into()))
