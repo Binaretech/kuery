@@ -58,9 +58,10 @@ pub fn histogram(
     }
     let edges = edges(low, high).ok_or("The values are too far apart to chart.")?;
     let mut counts = vec![0_usize; edges.len() - 1];
+    let last = counts.len();
     for value in values {
         let bar = edges.partition_point(|edge| *edge <= value);
-        counts[bar.clamp(1, counts.len()) - 1] += 1;
+        counts[bar.clamp(1, last) - 1] += 1;
     }
     for (pair, rows) in edges.windows(2).zip(counts) {
         pivot.groups.push(Match::Range {
