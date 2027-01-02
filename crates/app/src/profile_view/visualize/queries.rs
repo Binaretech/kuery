@@ -620,8 +620,13 @@ impl Studio {
         self.spec = None;
         self.measures = vec![Measure::Rows.into()];
         self.formula = None;
+        self.set_chart_title(String::new());
         self.sort = Sort::Natural;
         self.limit = None;
+        self.set_notes(Notes::default());
+        if self.shape == Shape::Text {
+            self.shape = Shape::Bars;
+        }
         self.output = None;
         self.details = None;
         self.close_values();

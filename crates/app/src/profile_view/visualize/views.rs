@@ -48,6 +48,9 @@ struct SavedMeasure {
     base: SavedBase,
     #[serde(default, skip_serializing_if = "original_value")]
     calculation: Calculation,
+    /// What the user calls it; older releases ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    label: String,
 }
 
 fn original_value(calc: &Calculation) -> bool {
@@ -102,14 +105,22 @@ enum SavedOrigin {
 #[serde(untagged)]
 enum Layout {
     Dashboard { charts: Vec<SavedChart> },
-    Single(SavedChart),
+    Single(Box<SavedChart>),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum FilterValue {
     Exact(String),
-    Period { unit: String, label: String },
+    Period {
+        unit: String,
+        label: String,
+    },
+    /// From `from`, up to but not including `to`.
+    Range {
+        from: f64,
+        to: f64,
+    },
 }
 
 fn parse_period(name: &str) -> Result<Granularity, &'static str> {
@@ -142,14 +153,26 @@ pub(super) struct SavedChart {
     /// Top N; older releases ignore it and draw every group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<usize>,
+    /// Its own title, as a single chart shares the view's keys with the
+    /// dashboard's `title`. Older releases ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    chart_title: String,
+    #[serde(flatten)]
+    pub notes: Notes,
 }
 
 impl SavedChart {
+    pub fn title(&self) -> String {
+        clean(&self.chart_title)
+    }
+
     /// `chart`, by the names its fields have in `columns`.
     pub fn of(columns: &[String], chart: &Chart) -> Self {
         Self {
             sort: chart.sort,
             limit: chart.limit,
+            chart_title: chart.title.clone(),
+            notes: chart.notes.clone(),
             ..Self::capture(
                 columns,
                 chart.spec,
@@ -174,6 +197,8 @@ impl SavedChart {
             wide,
             sort: Sort::Natural,
             limit: None,
+            chart_title: String::new(),
+            notes: Notes::default(),
             group: field(spec.dimension),
             period: spec.period.map(|p| p.label().to_owned()),
             split: spec.series.map(field),
@@ -181,6 +206,7 @@ impl SavedChart {
                 .iter()
                 .map(|m| SavedMeasure {
                     calculation: m.calculation,
+                    label: m.label.clone(),
                     base: match &m.base {
                         Measure::Rows => SavedBase::Rows,
                         Measure::Column(i, op) => SavedBase::Column {
@@ -201,6 +227,7 @@ impl SavedChart {
         if self.measures.is_empty() || self.measures.len() > pivot::MAX_SERIES {
             return Err("A view needs between 1 and 12 measures.".into());
         }
+        let title = self.title();
         let columns = set.columns();
         let dimension = self.group.index(columns)?;
         let series = self.split.map(|field| field.index(columns)).transpose()?;
@@ -232,6 +259,7 @@ impl SavedChart {
             measures.push(Metric {
                 base: measure,
                 calculation: saved.calculation,
+                label: clean(&saved.label),
             });
         }
         Ok(Chart {
@@ -247,6 +275,8 @@ impl SavedChart {
             limit: self.limit.filter(|n| (1..=pivot::MAX_GROUPS).contains(n)),
             measures,
             wide: self.wide,
+            title,
+            notes: self.notes.cleaned(),
         })
     }
 }
@@ -289,6 +319,14 @@ fn condition(value: Option<FilterValue>) -> Result<Match, String> {
             granularity: parse_period(&unit)?,
             label,
         },
+        Some(FilterValue::Range { from, to }) if from < to => Match::Range {
+            start: from,
+            end: to,
+            closed: false,
+        },
+        Some(FilterValue::Range { .. }) => {
+            return Err("A range must go from a lower number to a higher one.".into());
+        }
     })
 }
 
@@ -300,6 +338,10 @@ fn saved_condition(condition: &Match) -> Option<FilterValue> {
         Match::Period { granularity, label } => Some(FilterValue::Period {
             unit: granularity.label().to_owned(),
             label: label.clone(),
+        }),
+        Match::Range { start, end, .. } => Some(FilterValue::Range {
+            from: *start,
+            to: *end,
         }),
         _ => unreachable!("unsupported Studio filter"),
     }
@@ -319,7 +361,9 @@ impl View {
             relationships: Vec::new(),
             queries: Vec::new(),
             limited: Vec::new(),
-            layout: Layout::Single(SavedChart::capture(columns, spec, chart, measures, false)),
+            layout: Layout::Single(Box::new(SavedChart::capture(
+                columns, spec, chart, measures, false,
+            ))),
             filters: filters
                 .iter()
                 .map(|filter| (filter.field.clone(), saved_condition(&filter.value)))
@@ -334,7 +378,7 @@ impl View {
     fn required_version(&self) -> u32 {
         let charts = match &self.layout {
             Layout::Dashboard { charts } => charts.as_slice(),
-            Layout::Single(chart) => std::slice::from_ref(chart),
+            Layout::Single(chart) => std::slice::from_ref(&**chart),
         };
         if !self.queries.is_empty() || charts.is_empty() {
             5
@@ -392,7 +436,7 @@ impl View {
         };
         let (dashboard, charts) = match self.layout {
             Layout::Dashboard { charts } => (true, charts),
-            Layout::Single(chart) => (false, vec![chart]),
+            Layout::Single(chart) => (false, vec![*chart]),
         };
         let charts = charts
             .into_iter()
@@ -475,6 +519,7 @@ impl Studio {
                 let saved = match &chart.pending {
                     Some(pending) => SavedChart {
                         wide: chart.wide,
+                        chart_title: chart.title.clone(),
                         ..pending.saved.clone()
                     },
                     None => SavedChart::of(&self.names_of(chart.query), chart),
@@ -513,6 +558,8 @@ impl Studio {
             if let Layout::Single(chart) = &mut view.layout {
                 chart.sort = self.sort;
                 chart.limit = self.limit;
+                chart.chart_title.clone_from(&self.chart_title);
+                chart.notes = self.notes.clone().cleaned();
                 let query = self.query(self.current).map(|query| query.name.clone());
                 chart.query = query.filter(|_| self.mixed());
             }
@@ -901,12 +948,20 @@ impl Studio {
                 .iter()
                 .map(|m| m.base.label(columns))
                 .collect();
+            let title = match chart.title.as_str() {
+                "" => String::new(),
+                title => format!("“{title}” · "),
+            };
+            if chart.shape == Shape::Text {
+                summary.push(format!("{title}text: {}", chart.notes.note));
+                continue;
+            }
             let mut line = format!(
-                "{shape}: {} by {}",
+                "{title}{shape}: {} by {}",
                 measures.join(", "),
                 columns[chart.spec.dimension]
             );
-            if let Some(series) = chart.spec.series {
+            if let Some(series) = chart.drawn().series {
                 line.push_str(&format!(", split by {}", columns[series]));
             }
             if self.mixed()
@@ -920,8 +975,7 @@ impl Studio {
             let value = match &filter.value {
                 Match::Null => "empty".to_owned(),
                 Match::Value(v) => format!("“{v}”"),
-                Match::Period { label, .. } => label.clone(),
-                _ => String::new(),
+                other => caption(other),
             };
             summary.push(format!("Filter: {} = {value}", filter.field.name));
         }
@@ -1286,6 +1340,7 @@ impl Studio {
             SavedChart {
                 query: self.query(chart.query).map(|query| query.name.clone()),
                 wide: chart.wide,
+                chart_title: chart.title.clone(),
                 ..saved
             }
         });
@@ -1572,6 +1627,7 @@ mod tests {
         let metric = Metric {
             base: Measure::Rows,
             calculation: Calculation::Rank,
+            label: String::new(),
         };
         let mut view = View::capture(&columns, spec, Shape::Pivot, &[metric], &[]);
         assert_eq!(view.kuery_studio, 4);

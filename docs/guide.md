@@ -1035,18 +1035,69 @@ To compare revenue by region and order status, open
 
 ![Visualize Chart page with revenue summed by region and coloured by status in orders.csv](screenshots/visualize-chart.png)
 
-Pick a chart type in the bar above the chart:
+Pick a chart type in the first menu of the bar above the chart:
 
 | Type | Shows |
 | --- | --- |
+| **Compare** | |
 | Columns | Vertical bars, one per status side by side |
 | Bars | Horizontal bars ranked by value, for long names |
-| Stacked | How each status adds up to a region’s total |
-| Lines, Area | Trends over a date field |
-| Donut | Each group’s share of the total; groups past the tenth join **Other** |
+| Columns and lines | The first value as columns, the others as lines on an axis of their own at the right |
+| Gap between values | The values of each region as points on a line, such as last year and this one, and the difference |
+| Value against target | The first value as a bar, the second as a mark to reach, and the percent reached |
+| Scatter | One point per group: the first value across, the second up, sized by a third |
 | Table | A heat-shaded pivot table, with a **Total** row and column when the values add up |
-| Scatter | One point per group: the first value across, the second up |
+| **Over time** | |
+| Lines, Area | Trends over a date field |
+| Stacked area | How each status adds up to the total over time |
+| Waterfall | What each group adds to or takes from the ones before it, and the total they reach |
+| **Parts of a whole** | |
+| Stacked columns | How each status adds up to a region’s total |
+| 100% stacked columns | The share of each status, with every region as tall |
+| Donut | Each group’s share of the total; groups past the tenth join **Other** |
+| Treemap | Each group as an area, for shares among many groups |
+| Funnel | How much of the first stage each group keeps |
+| Flow | Bands from each region to each status, as wide as what they share |
+| **Distribution** | |
+| Histogram | How many rows fall in each range of a numeric field |
+| Box plot | The lowest and highest values of each region, its quartiles and its median |
+| **Figures and text** | |
 | KPI | Each value across all filtered rows |
+| KPI with trend | The latest period, its change from the one before and the line that led to it |
+| Text | A card with your own words, to go between the charts of a dashboard |
+
+Waterfall, Donut, Treemap, Funnel and Flow draw the first value. Only Flow takes
+a split, in **To**. Stacked area, Treemap, Funnel and Flow need values of zero or
+more. A funnel starts with the
+highest group; choose **Natural order** to keep the stages as they come.
+
+**Explain** adds what the reader should notice. Its menu lists what the chart
+type can draw:
+
+| Option | Does |
+| --- | --- |
+| Highlight | Brings out the groups or the **Color** values you check, and dims the others |
+| Annotation… | Writes a few words over one group, such as *Price change* over a month |
+| Target line… | Draws a line at a value to reach, with a name of its own |
+| Average line | Marks the average, in Columns, Bars, Lines and Area with a single value |
+| Trend line | Draws the straight line closest to the values, or to the points of a Scatter |
+| Value labels | Writes the value of every mark that has room |
+| Note under the title | Adds a sentence or two on what the chart shows |
+
+Targets, annotations and highlights are listed under the filters, where **×**
+removes them. They stay with the chart in dashboards, saved views and exports.
+Grouping by another field removes the annotations and highlights, which name
+groups of the one before.
+
+Move the cursor over a chart to read it in detail. Charts with a vertical scale
+follow the cursor: a card lists every value of the group under it, with the
+nearest one in bold, and a line or band marks the group. Slices, flows, points,
+bars and cells show their own value, and, where it applies, their share of the
+total, the change from the period before and how many rows they come from.
+
+Click the title over the chart to type your own. Clear it to go back to the
+automatic one. The pencil of a value names it, for example *Income* instead of
+*sum(revenue)*, in the chart, its legend and its exports.
 
 Click the completed orders for Europe (215) to inspect the two orders
 behind that total. **Back to chart** returns to the same view. The
@@ -1088,6 +1139,7 @@ are saved with the view.
 Choose **Scatter** to see whether two values move together, for example
 units and revenue for each category. Scatter uses the first value across
 and the second up. With a single value it adds the next numeric field.
+A third value sets the area of each point, which makes it a bubble chart.
 Group names appear beside the points when there are 30 or fewer, and
 **Color** draws one set of points per series. Hover a point to see both
 values.
@@ -1202,7 +1254,8 @@ rows, including distinct counts and averages.
 A dashboard can hold up to 12 charts. Drag a title onto another chart to move
 it. The pencil opens a chart in the editor, and **Update chart** applies your
 changes. The **…** of a chart has **Full width** and **Half width**, to arrange
-charts in rows, **View rows** and **Remove chart**. Removing the last chart of
+charts in rows, **View rows**, **Rename** and **Remove chart**. Double-click a
+title to rename the chart in place. Removing the last chart of
 a result takes you back to the single chart editor.
 
 ![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)

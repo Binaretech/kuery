@@ -82,6 +82,28 @@ fn exports_current_dashboard_and_roundtrips_editable_view(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn exports_carry_the_titles_the_user_gave(cx: &mut gpui::TestAppContext) {
+    let (_, panel, _source) = super::super::tests::open_studio(cx);
+    cx.update(|cx| {
+        panel.update(cx, |studio, cx| {
+            studio.assign(Shelf::Measure(0), Some(2), cx);
+            studio.measures[0].label = "Revenue".into();
+            studio.set_chart_title("A slow <February>".into());
+            studio.build_chart(cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let report = panel.read(cx).snapshot().unwrap();
+        assert_eq!(report.heading, "A slow <February>");
+        let svg = report.scene().svg();
+        assert!(svg.contains("A slow &lt;February&gt;"));
+        let csv = String::from_utf8(report.csv().unwrap()).unwrap();
+        assert!(csv.contains("\"Revenue\""));
+    });
+}
+
+#[gpui::test]
 fn exports_single_view_and_escapes_untrusted_labels(cx: &mut gpui::TestAppContext) {
     let (_, panel, _source) = super::super::tests::open_studio(cx);
     cx.run_until_parked();
@@ -109,6 +131,117 @@ fn exports_single_view_and_escapes_untrusted_labels(cx: &mut gpui::TestAppContex
     assert!(pages.len() > 1);
     assert!(pages.last().unwrap().contains("Row 99"));
     assert!(Format::Svg.target("data.csv".into()).is_err());
+}
+
+#[gpui::test]
+fn every_chart_type_prints(cx: &mut gpui::TestAppContext) {
+    let (_, panel, _source) = super::super::tests::open_studio(cx);
+    cx.run_until_parked();
+    let mut report = cx.update(|cx| panel.read(cx).snapshot().unwrap());
+    let tile = &mut report.tiles[0];
+    let cell = |v: f64| {
+        Some(pivot::Cell {
+            rows: 1,
+            value: Some(v),
+        })
+    };
+    tile.data = Pivot {
+        groups: ["visits", "carts", "orders"]
+            .map(|g| Match::Value(g.into()))
+            .to_vec(),
+        rows: 6,
+        measures: vec!["a".into(), "b".into()],
+        calculations: vec![Calculation::Value; 2],
+        series: Vec::new(),
+        cells: [[200., 2.], [50., 6.], [20., 4.]]
+            .map(|row| row.map(cell).to_vec())
+            .to_vec(),
+    };
+    tile.columns = vec!["a".into(), "b".into()];
+    let mut print = |shape: Shape| {
+        report.tiles[0].shape = shape;
+        report.scene().svg()
+    };
+    // Rectangles besides the page and the panel.
+    let marks = |svg: &str| svg.matches("<rect ").count() - 2;
+    let share = print(Shape::StackedPercent);
+    assert_eq!(marks(&share), 6);
+    assert!(share.contains(">100%</text>") && share.contains("200 (99.01%)"));
+    let combo = print(Shape::Combo);
+    assert_eq!(marks(&combo), 3);
+    assert_eq!(combo.matches(r#"stroke-width="2.5""#).count(), 1);
+    assert!(combo.contains("b (right axis)"));
+    let waterfall = print(Shape::Waterfall);
+    assert_eq!(marks(&waterfall), 4);
+    assert!(waterfall.contains(">Total</text>") && waterfall.contains("· 270</title>"));
+    let funnel = print(Shape::Funnel);
+    assert_eq!(marks(&funnel), 3);
+    assert!(funnel.contains("25.0% of the first"));
+    let treemap = print(Shape::Treemap);
+    assert_eq!(marks(&treemap), 3);
+    assert!(treemap.contains("74.1% of the total"));
+
+    let gap = print(Shape::Dumbbell);
+    assert_eq!(gap.matches(r#"r="6""#).count(), 6);
+    assert!(gap.contains(">-198</text>"));
+    let bullet = print(Shape::Bullet);
+    assert_eq!(marks(&bullet), 3);
+    assert!(bullet.contains(">10,000%</text>"));
+    assert_eq!(
+        print(Shape::StackedArea)
+            .matches(r#"fill-opacity=".5""#)
+            .count(),
+        2
+    );
+    assert!(print(Shape::Trend).contains("▼ 60.0% from carts"));
+    assert_eq!(
+        print(Shape::Scatter)
+            .matches(r#"fill-opacity=".75""#)
+            .count(),
+        3
+    );
+    assert!(print(Shape::Flow).contains("Choose a field in To"));
+
+    let tile = &mut report.tiles[0];
+    tile.notes = notes::Notes {
+        values: true,
+        target: Some(notes::Target {
+            value: 400.,
+            label: "Plan".into(),
+        }),
+        highlight: vec!["carts".into()],
+        annotations: vec![notes::Annotation {
+            at: "orders".into(),
+            text: "A <launch>".into(),
+        }],
+        note: "Most visits end early.".into(),
+        ..Default::default()
+    };
+    tile.shape = Shape::Bars;
+    let told = report.scene().svg();
+    assert_eq!(told.matches(r#"opacity=".25""#).count(), 4);
+    assert!(told.contains(">Plan 400</text>") && told.contains(">A &lt;launch&gt;</text>"));
+    assert!(told.contains(">Most visits end early.</text>"));
+    report.tiles[0].shape = Shape::Text;
+    let card = report.scene().svg();
+    assert!(card.contains(">Most visits end early.</text>") && !card.contains("Plan"));
+    report.tiles[0].notes = Default::default();
+
+    let tile = &mut report.tiles[0];
+    tile.data.cells[1][0] = cell(-1.);
+    tile.shape = Shape::Treemap;
+    assert!(report.scene().svg().contains("zero or more"));
+    let tile = &mut report.tiles[0];
+    tile.shape = Shape::Bars;
+    tile.notes.average = true;
+    tile.data.measures.truncate(1);
+    tile.data.calculations.truncate(1);
+    tile.columns.truncate(1);
+    for row in &mut tile.data.cells {
+        row.truncate(1);
+    }
+    let bars = report.scene().svg();
+    assert!(bars.contains("stroke-dasharray") && bars.contains(">Average 73</text>"));
 }
 
 #[gpui::test]

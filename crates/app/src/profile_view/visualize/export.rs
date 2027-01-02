@@ -58,6 +58,7 @@ struct Tile {
     split: String,
     columns: Vec<String>,
     data: Pivot,
+    notes: Notes,
 }
 
 struct Report {
@@ -75,6 +76,26 @@ impl Studio {
         let waiting = "Wait for the charts to finish grouping rows.";
         let mut add =
             |chart: &Chart, result: Option<&Result<Pivot, &'static str>>| -> Result<(), String> {
+                if chart.shape == Shape::Text {
+                    tiles.push(Tile {
+                        shape: chart.shape,
+                        wide: chart.wide || !board,
+                        title: chart.title.clone(),
+                        group: String::new(),
+                        split: String::new(),
+                        columns: Vec::new(),
+                        data: Pivot {
+                            groups: Vec::new(),
+                            rows: 0,
+                            measures: Vec::new(),
+                            calculations: Vec::new(),
+                            series: Vec::new(),
+                            cells: Vec::new(),
+                        },
+                        notes: chart.notes.clone(),
+                    });
+                    return Ok(());
+                }
                 if let Some(reason) = self.blocked(chart) {
                     return Err(reason);
                 }
@@ -85,12 +106,12 @@ impl Studio {
                 if pivot.groups.is_empty() {
                     return Err("No rows match these filters.".into());
                 }
-                let spec = chart.spec;
+                let spec = chart.drawn();
                 let (group, split, title, columns) = if chart.shape == Shape::Kpi {
                     (
                         String::new(),
                         String::new(),
-                        "Key metrics".into(),
+                        "Key figures".into(),
                         pivot.measures.clone(),
                     )
                 } else {
@@ -102,11 +123,15 @@ impl Studio {
                         .series
                         .map(|i| self.set_of(chart.query).columns()[i].clone())
                         .unwrap_or_default();
-                    let (mut title, columns) = plot_labels(pivot, spec, &group, chart.ranked());
+                    let (mut title, columns) = self.labels(chart, pivot, &group);
                     if !split.is_empty() {
                         let _ = write!(title, " × {split}");
                     }
                     (group, split, title, columns)
+                };
+                let title = match chart.title.as_str() {
+                    "" => title,
+                    own => own.to_owned(),
                 };
                 tiles.push(Tile {
                     shape: chart.shape,
@@ -116,6 +141,7 @@ impl Studio {
                     split,
                     columns,
                     data: pivot.clone(),
+                    notes: chart.notes.clone(),
                 });
                 Ok(())
             };
@@ -133,14 +159,15 @@ impl Studio {
             return Err("Add a chart to export the dashboard.".into());
         }
         let several = board && self.queries.len() > 1;
-        let mut scope = if several {
-            format!("{} queries", self.queries.len())
-        } else {
-            format!(
+        let drawn = tiles.iter().find(|tile| tile.shape != Shape::Text);
+        let mut scope = match drawn {
+            _ if several => format!("{} queries", self.queries.len()),
+            Some(tile) => format!(
                 "{} of {} rows",
-                thousands(tiles[0].data.rows as u64),
+                thousands(tile.data.rows as u64),
                 thousands(self.set().rows() as u64)
-            )
+            ),
+            None => String::new(),
         };
         if self
             .queries
@@ -156,7 +183,9 @@ impl Studio {
             .map(|filter| self.filter_label(filter))
             .collect::<Vec<_>>()
             .join("   /   ");
-        let heading = if !self.title_text.is_empty() {
+        let heading = if !board && !self.chart_title.is_empty() {
+            self.chart_title.clone()
+        } else if !self.title_text.is_empty() {
             self.title_text.clone()
         } else if board {
             "Dashboard".to_string()
@@ -389,7 +418,7 @@ p{{color:#b8b8c0;overflow-wrap:anywhere}}footer{{color:#77777f;font-size:12px;te
         if !self.filters.is_empty() {
             let _ = write!(out, "<p>Filters · {}</p>", escape(&self.filters));
         }
-        for tile in &self.tiles {
+        for tile in self.tiles.iter().filter(|t| t.shape != Shape::Text) {
             let _ = write!(
                 out,
                 "<details><summary>{}</summary><table><thead><tr><th>{}</th>",

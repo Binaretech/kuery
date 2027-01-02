@@ -3,8 +3,10 @@
 
 mod calculation;
 mod formula;
+mod spread;
 pub use calculation::Calculation;
 use formula::{Plan, Reduction};
+pub use spread::{QUARTILES, histogram, quartiles};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::compare::Aggregate;
@@ -95,6 +97,19 @@ impl<'a> Accumulator<'a> {
                     _ => {}
                 }
             }
+            Reduction::Quantile(expr, _) => {
+                let n = expr.eval(&|i| {
+                    row[i]
+                        .map(|s| {
+                            stats::parse_number(s).ok_or(
+                                "The field contains non-numeric values. Choose a numeric field.",
+                            )
+                        })
+                        .transpose()
+                })?;
+                self.count += usize::from(n.is_some());
+                self.median.extend(n);
+            }
         }
         Ok(())
     }
@@ -108,6 +123,10 @@ impl<'a> Accumulator<'a> {
             Reduction::Numeric(Aggregate::Median, _) => {
                 self.median.sort_by(f64::total_cmp);
                 stats::percentile(&self.median, 0.5)
+            }
+            Reduction::Quantile(_, percent) => {
+                self.median.sort_by(f64::total_cmp);
+                stats::percentile(&self.median, f64::from(*percent) / 100.)
             }
             _ => self.value,
         };
@@ -164,7 +183,7 @@ pub fn build(
     measures: &[Measure],
     filters: &[(usize, Match)],
 ) -> Result<Pivot, &'static str> {
-    aggregate(set, Some(spec), measures, filters, MAX_GROUPS)
+    measure(set, Some(spec), measures, filters, MAX_GROUPS)
 }
 
 /// Like [`build`], for a chart that keeps only its largest groups: allows up
@@ -175,7 +194,7 @@ pub fn build_ranked(
     measures: &[Measure],
     filters: &[(usize, Match)],
 ) -> Result<Pivot, &'static str> {
-    aggregate(set, Some(spec), measures, filters, MAX_RANKED)
+    measure(set, Some(spec), measures, filters, MAX_RANKED)
 }
 
 /// Compute KPIs from the filtered source, not from already aggregated cells.
@@ -185,10 +204,10 @@ pub fn totals(
     measures: &[Measure],
     filters: &[(usize, Match)],
 ) -> Result<Pivot, &'static str> {
-    aggregate(set, None, measures, filters, MAX_GROUPS)
+    measure(set, None, measures, filters, MAX_GROUPS)
 }
 
-fn aggregate(
+fn measure(
     set: &ResultSet,
     grouping: Option<Spec>,
     measures: &[Measure],
@@ -196,6 +215,19 @@ fn aggregate(
     max_groups: usize,
 ) -> Result<Pivot, &'static str> {
     let plan = Plan::compile(set.columns(), measures)?;
+    let names = measures.iter().map(|m| m.label(set.columns())).collect();
+    aggregate(set, grouping, &plan, names, filters, max_groups)
+}
+
+/// `measures` names the outputs of `plan`.
+fn aggregate(
+    set: &ResultSet,
+    grouping: Option<Spec>,
+    plan: &Plan,
+    measures: Vec<String>,
+    filters: &[(usize, Match)],
+    max_groups: usize,
+) -> Result<Pivot, &'static str> {
     let spec = grouping.unwrap_or(Spec {
         dimension: 0,
         period: None,
@@ -311,7 +343,7 @@ fn aggregate(
     let mut pivot = Pivot {
         rows,
         calculations: vec![Calculation::Value; measures.len()],
-        measures: measures.iter().map(|m| m.label(set.columns())).collect(),
+        measures,
         groups: Vec::new(),
         series: if spec.series.is_some() {
             keys.iter().map(|key| key.predicate(None)).collect()
@@ -325,7 +357,7 @@ fn aggregate(
         let mut cells = Vec::new();
         for key in &keys {
             let Some(group) = row.remove(key) else {
-                cells.resize_with(cells.len() + measures.len(), || None);
+                cells.resize_with(cells.len() + plan.outputs.len(), || None);
                 continue;
             };
             let totals = group

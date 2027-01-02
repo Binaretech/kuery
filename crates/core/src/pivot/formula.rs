@@ -55,6 +55,8 @@ pub(super) enum Reduction {
     Count(usize),
     Distinct(usize),
     Numeric(Aggregate, Arithmetic),
+    /// The value a percent of the others are under.
+    Quantile(Arithmetic, u8),
 }
 
 #[derive(Default)]
