@@ -1089,6 +1089,12 @@ removes them. They stay with the chart in dashboards, saved views and exports.
 Grouping by another field removes the annotations and highlights, which name
 groups of the one before.
 
+Move the cursor over a chart to read it in detail. Charts with a vertical scale
+follow the cursor: a card lists every value of the group under it, with the
+nearest one in bold, and a line or band marks the group. Slices, flows, points,
+bars and cells show their own value, and, where it applies, their share of the
+total, the change from the period before and how many rows they come from.
+
 Click the title over the chart to type your own. Clear it to go back to the
 automatic one. The pencil of a value names it, for example *Income* instead of
 *sum(revenue)*, in the chart, its legend and its exports.
