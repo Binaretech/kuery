@@ -9,6 +9,7 @@ mod filters;
 mod flow;
 mod marks;
 mod measures;
+mod notes;
 mod queries;
 mod query_editor;
 mod relationships;
@@ -26,10 +27,11 @@ use crate::results_pane::ResultsPane;
 use dashboard::{Chart, Dashboard, Plot};
 use filters::Filter;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::table::TableState;
 use gpui_kit::{App, Entity, FocusHandle, Focusable, PathBuilder, canvas, point};
 use kuery_core::pivot::{self, Calculation, Measure, Pivot, Spec};
+use notes::{Focus, Notes, QUIET, fit};
 
 #[derive(Clone)]
 struct Metric {
@@ -93,6 +95,8 @@ enum Shape {
     Flow,
     /// The latest figure, its change and the line that led to it.
     Trend,
+    /// Words, with no data.
+    Text,
 }
 
 /// The chart types, in the groups their menu lists them in.
@@ -130,7 +134,7 @@ const SHAPES: [(&str, &[Shape]); 5] = [
         ],
     ),
     ("Distribution", &[Shape::Histogram, Shape::BoxPlot]),
-    ("Key figures", &[Shape::Kpi, Shape::Trend]),
+    ("Figures and text", &[Shape::Kpi, Shape::Trend, Shape::Text]),
 ];
 
 impl Shape {
@@ -138,7 +142,7 @@ impl Shape {
     fn splits(self) -> bool {
         !matches!(
             self,
-            Shape::Combo | Shape::Kpi | Shape::Bullet | Shape::BoxPlot
+            Shape::Combo | Shape::Kpi | Shape::Bullet | Shape::BoxPlot | Shape::Text
         ) && !self.single()
     }
 
@@ -159,13 +163,16 @@ impl Shape {
     fn special(self) -> bool {
         matches!(
             self,
-            Shape::Kpi | Shape::Histogram | Shape::BoxPlot | Shape::Trend
+            Shape::Kpi | Shape::Histogram | Shape::BoxPlot | Shape::Trend | Shape::Text
         )
     }
 
     /// Whether the order of its groups, and how many it keeps, can change.
     fn ordered(self) -> bool {
-        !matches!(self, Shape::Kpi | Shape::Histogram | Shape::Trend)
+        !matches!(
+            self,
+            Shape::Kpi | Shape::Histogram | Shape::Trend | Shape::Text
+        )
     }
 
     /// Whether it needs two values for each group.
@@ -178,7 +185,32 @@ impl Shape {
 
     /// Whether a line can mark the average of its values.
     fn averages(self) -> bool {
+        self.trends() || self == Shape::Horizontal
+    }
+
+    /// Whether a line can show where its values go from group to group.
+    fn trends(self) -> bool {
         matches!(self, Shape::Bars | Shape::Lines | Shape::Area)
+    }
+
+    /// Whether a line can mark a value to reach.
+    fn targets(self) -> bool {
+        self.averages()
+            || matches!(
+                self,
+                Shape::Stacked | Shape::StackedPercent | Shape::StackedArea | Shape::Combo
+            )
+    }
+
+    /// Whether its groups run along an axis, with room for words over them.
+    fn annotates(self) -> bool {
+        matches!(self, Shape::Waterfall | Shape::Histogram)
+            || (self.targets() && self != Shape::Horizontal)
+    }
+
+    /// Whether some of its groups can stand out from the others.
+    fn highlights(self) -> bool {
+        !matches!(self, Shape::Kpi | Shape::Trend | Shape::Text)
     }
 
     fn stack(self) -> Stack {
@@ -212,6 +244,7 @@ impl Shape {
             Shape::BoxPlot => AppIcon::ChartBox,
             Shape::Flow => AppIcon::ChartFlow,
             Shape::Trend => AppIcon::Trend,
+            Shape::Text => AppIcon::TextType,
         }
     }
 
@@ -238,6 +271,7 @@ impl Shape {
             Shape::BoxPlot => "Box plot",
             Shape::Flow => "Flow",
             Shape::Trend => "KPI with trend",
+            Shape::Text => "Text",
         }
     }
 }
@@ -318,8 +352,16 @@ pub(crate) struct Studio {
     sort: Sort,
     /// Keep only the first groups: a Top (or Bottom) N.
     limit: Option<usize>,
-    /// Mark the average of the values with a line.
-    average: bool,
+    /// What the chart in the editor says about its data.
+    notes: Notes,
+    /// Edits the note of the chart in the editor.
+    note_input: Entity<TextareaState>,
+    /// A note to put in the field when next drawn.
+    pending_note: Option<String>,
+    /// The field for the note shows, even with nothing in it.
+    note_open: bool,
+    /// The target or annotation being typed.
+    form: Option<notes::Form>,
     output: Option<Result<Pivot, &'static str>>,
     filters: Vec<Filter>,
     /// The field whose values are listed, and a query that has it.
@@ -347,6 +389,10 @@ impl Render for Studio {
         if let Some(title) = self.pending_chart_title.take() {
             self.chart_input
                 .update(cx, |input, cx| input.set_value(title, window, cx));
+        }
+        if let Some(note) = self.pending_note.take() {
+            self.note_input
+                .update(cx, |input, cx| input.set_value(note, window, cx));
         }
         let root = v_flex()
             .size_full()
@@ -616,6 +662,22 @@ impl Studio {
             }
         })
         .detach();
+        let note_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 10)
+                .placeholder("What the data says, in a sentence or two")
+        });
+        cx.subscribe_in(
+            &note_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.notes.note = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let chart_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &chart_input,
@@ -674,7 +736,11 @@ impl Studio {
             shape: Shape::default(),
             sort: Sort::default(),
             limit: None,
-            average: false,
+            notes: Notes::default(),
+            note_input,
+            pending_note: None,
+            note_open: false,
+            form: None,
             output: None,
             filters: Vec::new(),
             filter_field: None,
@@ -876,6 +942,9 @@ impl Studio {
     /// Opens `column` in the chart builder: a measure when it holds numbers,
     /// else what the chart groups by.
     fn chart_column(&mut self, column: &str, cx: &mut Context<Self>) {
+        if self.shape == Shape::Text {
+            self.shape = Shape::Bars;
+        }
         self.columns_page = false;
         if self.dashboard.showing() {
             self.edit_tile(self.dashboard.charts.len(), cx);
@@ -1096,6 +1165,11 @@ impl Studio {
                 if spec.series == field {
                     spec.series = None;
                 }
+                if i != spec.dimension {
+                    // They name the groups of the other field.
+                    self.notes.highlight.clear();
+                    self.notes.annotations.clear();
+                }
                 spec.dimension = i;
                 let temporal = self.kind(i).is_temporal();
                 spec.period = temporal.then_some(Granularity::Month);
@@ -1151,7 +1225,10 @@ impl Studio {
                     metric.base = measure;
                 }
             }
-            Shelf::Series => spec.series = field.filter(|i| *i != spec.dimension),
+            Shelf::Series => {
+                self.notes.highlight.clear();
+                spec.series = field.filter(|i| *i != spec.dimension);
+            }
         }
         self.spec = Some(spec);
         self.build_chart(cx);
@@ -1392,6 +1469,7 @@ impl Studio {
                 )
                 .child(h_flex().flex_1().min_w_0().child(content))
         };
+        let (note, marks) = self.notes_shown();
         let (group, split) = match self.shape {
             Shape::Pivot => ("Rows", "Columns"),
             Shape::Donut => ("Slices", ""),
@@ -1433,6 +1511,15 @@ impl Studio {
             )
             .child(line("Values", self.measure_controls(spec, cx)))
             .child(line("Filters", self.filter_bar(cx).into_any_element()))
+            .when(marks, |lines| {
+                lines.child(line("Explain", self.notes_bar(cx).into_any_element()))
+            })
+            .when(note, |lines| {
+                lines.child(line(
+                    "Note",
+                    self.note_field("Note under the title").into_any_element(),
+                ))
+            })
     }
 
     /// Switches the mark type. Ranked shapes start from the largest group.
@@ -1594,7 +1681,6 @@ impl Studio {
 
     /// The chart type, the order and what to do with the chart.
     fn chart_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let one = self.measures.len() == 1 && self.spec.is_some_and(|spec| spec.series.is_none());
         h_flex()
             .min_h(px(46.))
             .py(px(8.))
@@ -1608,15 +1694,8 @@ impl Studio {
             .when(self.shape.ordered(), |row| {
                 row.child(self.sort_picker(cx)).child(self.limit_picker(cx))
             })
-            .when(self.shape.averages() && one, |row| {
-                row.child(
-                    toggle("visual-average", "Average line", self.average).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.average = !this.average;
-                            cx.notify();
-                        },
-                    )),
-                )
+            .when(self.shape != Shape::Text, |row| {
+                row.child(self.notes_menu(cx))
             })
             .child(div().flex_1())
             .when(
@@ -1644,6 +1723,7 @@ impl Studio {
             return message(self.unavailable(self.current)).into_any_element();
         };
         let body = match &self.output {
+            _ if self.shape == Shape::Text => self.text_card(None, cx),
             None => message("Grouping rows…").into_any_element(),
             Some(Err(reason)) => message(*reason).into_any_element(),
             Some(Ok(pivot)) if pivot.groups.is_empty() => {
@@ -1661,7 +1741,7 @@ impl Studio {
                     shape: self.shape,
                     height: 0.,
                     width: (width - FIELDS_WIDTH - 140.).max(320.),
-                    average: self.average,
+                    focus: Focus::default(),
                     tile: None,
                 },
                 pivot,
@@ -1681,7 +1761,9 @@ impl Studio {
                     .h_full()
                     .overflow_y_scroll()
                     .child(self.chart_toolbar(cx))
-                    .child(self.encoding(spec, cx))
+                    .when(self.shape != Shape::Text, |body| {
+                        body.child(self.encoding(spec, cx))
+                    })
                     .when(self.showing_join(), |body| {
                         body.child(div().px(px(16.)).pt(px(10.)).child(self.join_summary(cx)))
                     })
@@ -1703,6 +1785,10 @@ impl Studio {
         if view.shape == Shape::Kpi {
             return self.kpi_panel(view, pivot, cx);
         }
+        let view = Plot {
+            focus: Focus::new(&self.notes_of(view.tile).highlight, pivot),
+            ..view
+        };
         let fill = view.tile.is_none();
         let spec = view.spec;
         let chart = match view.tile {
@@ -1978,10 +2064,14 @@ impl Studio {
         let combo = view.shape == Shape::Combo;
         let waterfall = view.shape == Shape::Waterfall;
         let stacked = view.shape.stack() != Stack::None;
-        let frame = match Frame::new(pivot, view.shape) {
+        let mut frame = match Frame::new(pivot, view.shape) {
             Ok(frame) => frame,
             Err(error) => return message(error).into_any_element(),
         };
+        let notes = self.notes_of(view.tile);
+        let references = notes.lines(pivot, view.shape);
+        let trend = notes.trend(pivot, view.shape);
+        frame.reach(&references, trend);
         let series = frame.series;
         let n = frame.names.len();
         let axes = &frame.left;
@@ -1993,8 +2083,9 @@ impl Studio {
             (series as f32 * 12.).max(40.)
         };
         let slot = (view.width / n as f32).max(min_width);
-        let labels = !lines && series == 1 && slot >= 44.;
-        let top = if labels { 18. } else { 8. };
+        let values = notes.values && view.shape.annotates();
+        let labels = values || (!lines && series == 1 && slot >= 44.);
+        let top = if labels { 20. } else { 8. };
         let mut plot = div().relative().size_full();
         let mut ticks = div().relative().size_full();
         for value in axes.ticks() {
@@ -2027,6 +2118,12 @@ impl Studio {
         );
         let dots = n <= 60;
         for (c, tone) in COLORS.iter().copied().enumerate().take(series) {
+            // The line of a split that is not in the highlight steps back.
+            let strength = if view.focus.quiet_split(c / pivot.measures.len()) {
+                QUIET
+            } else {
+                1.
+            };
             let axes = frame.axis(c);
             let spans = &axes.spans;
             let y = |v| axes.y(v) as f32;
@@ -2050,6 +2147,12 @@ impl Studio {
                 let x = (r as f32 + 0.5) / n as f32;
                 let span = spans[r][c].unwrap_or_default();
                 let tone = frame.tone(r, span).unwrap_or(tone);
+                let value = match pivot.cells.get(r) {
+                    Some(row) => row[c].as_ref().and_then(|cell| cell.value),
+                    None => Some(span.1),
+                };
+                // Where its value goes: left, width, top and how far from it.
+                let mut label = None;
                 let mark = if r == pivot.groups.len() {
                     let tip = format!("Total\n{}", display_value(pivot, c, span.1));
                     div()
@@ -2076,6 +2179,9 @@ impl Studio {
                             .when(dots, |dot| dot.bg(color(tone)))
                             .hover(move |s| s.bg(color(tone)).border_color(color(theme::TEXT))),
                     );
+                    if values && slot >= 30. {
+                        label = Some((r as f32 / n as f32, 1. / n as f32, pos, -21.));
+                    }
                 } else {
                     let start = y(span.0);
                     // Few groups get bars of a readable width, not slabs.
@@ -2100,25 +2206,47 @@ impl Studio {
                             .bg(color(tone).opacity(0.86))
                             .hover(move |s| s.bg(color(tone))),
                     );
-                    let value = match pivot.cells.get(r) {
-                        Some(row) => row[c].as_ref().and_then(|cell| cell.value),
-                        None => Some(span.1),
-                    };
-                    if labels && let Some(value) = value {
-                        plot = plot.child(
-                            div()
-                                .absolute()
-                                .left(relative(r as f32 / n as f32))
-                                .w(relative(1. / n as f32))
-                                .top(relative(if rising { pos } else { start.max(pos) }))
-                                .mt(px(if rising { -16. } else { 3. }))
-                                .text_center()
-                                .truncate()
-                                .text_size(px(10.5))
-                                .text_color(color(theme::TEXT_SECONDARY))
-                                .child(short_value(pivot, c, value)),
-                        );
+                    let wide = width * slot >= 24.;
+                    if stacked {
+                        if values && wide && (start - pos).abs() >= 0.06 {
+                            label = Some((left, width / n as f32, (start + pos) / 2., -7.));
+                        }
+                    } else if labels && (series == 1 || wide) {
+                        let (at, by) = if rising {
+                            (pos, -16.)
+                        } else {
+                            (start.max(pos), 3.)
+                        };
+                        label = Some(if series == 1 {
+                            (r as f32 / n as f32, 1. / n as f32, at, by)
+                        } else {
+                            (left, width / n as f32, at, by)
+                        });
                     }
+                }
+                if let (Some((left, width, top, by)), Some(value)) = (label, value) {
+                    let text = if view.shape == Shape::StackedPercent {
+                        formatted((span.1 - span.0).abs().round(), true)
+                    } else {
+                        short_value(pivot, c, value)
+                    };
+                    plot = plot.child(
+                        div()
+                            .absolute()
+                            .left(relative(left))
+                            .w(relative(width))
+                            .top(relative(top))
+                            .mt(px(by))
+                            .text_center()
+                            .truncate()
+                            .text_size(px(10.5))
+                            .text_color(color(if stacked && !lines {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }))
+                            .child(text),
+                    );
                 }
             }
             if lines {
@@ -2170,11 +2298,11 @@ impl Studio {
                             if area && let Ok(fill) = fill.build() {
                                 window.paint_path(
                                     fill,
-                                    color(tone).opacity(if stacked { 0.5 } else { 0.2 }),
+                                    color(tone).opacity(strength * if stacked { 0.5 } else { 0.2 }),
                                 );
                             }
                             if let Ok(path) = path.build() {
-                                window.paint_path(path, color(tone));
+                                window.paint_path(path, color(tone).opacity(strength));
                             }
                         },
                     )
@@ -2183,17 +2311,22 @@ impl Studio {
                 );
             }
         }
-        if view.average
-            && let Some(value) = average(view.shape, pivot)
-        {
+        if let Some((from, to)) = trend {
+            let inset = 0.5 / n as f32;
+            plot = plot.child(dashed(
+                (inset, axes.y(from) as f32),
+                (1. - inset, axes.y(to) as f32),
+            ));
+        }
+        for reference in references {
             plot = plot.child(
                 div()
                     .absolute()
                     .w_full()
-                    .top(relative(axes.y(value) as f32))
+                    .top(relative(axes.y(reference.value) as f32))
                     .border_t_1()
                     .border_dashed()
-                    .border_color(color(theme::AMBER))
+                    .border_color(color(reference.tone))
                     .child(
                         div()
                             .absolute()
@@ -2201,10 +2334,48 @@ impl Studio {
                             .top(px(-17.))
                             .whitespace_nowrap()
                             .text_size(px(10.5))
-                            .text_color(color(theme::AMBER))
-                            .child(format!("Average {}", short_value(pivot, 0, value))),
+                            .text_color(color(reference.tone))
+                            .child(reference.text),
                     ),
             );
+        }
+        let annotations = if view.shape.annotates() {
+            notes.placed(&frame.names)
+        } else {
+            Vec::new()
+        };
+        for (i, (r, text)) in annotations.into_iter().enumerate() {
+            let x = (r as f32 + 0.5) / n as f32;
+            let tip = text.to_owned();
+            let words = div()
+                .id(("annotation", view.id() * 100 + i))
+                .absolute()
+                // Close ones would cover each other on one line.
+                .top(px((i % 3) as f32 * 20.))
+                .max_w(px(200.))
+                .truncate()
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(color(theme::CONTROL))
+                .text_size(px(11.))
+                .text_color(color(theme::TEXT))
+                .child(text.to_owned())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+            plot = plot
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(x))
+                        .h_full()
+                        .border_l_1()
+                        .border_dashed()
+                        .border_color(color(theme::TEXT_SECONDARY)),
+                )
+                .child(if x <= 0.6 {
+                    words.left(relative(x)).ml(px(4.))
+                } else {
+                    words.right(relative(1. - x)).mr(px(4.))
+                });
         }
         // Label every group that fits; thin out the rest evenly.
         let chars = frame
@@ -2335,7 +2506,10 @@ impl Studio {
             return message("No group has both values.").into_any_element();
         }
         let (x0, x1, xticks) = tracks::limits(points.iter().map(|p| p.2));
-        let (y0, y1, yticks) = tracks::limits(points.iter().map(|p| p.3));
+        let trend = self.notes_of(view.tile).trend && splits == 1;
+        let trend = trend.then(|| trend_across(&points)).flatten();
+        let ends = trend.into_iter().flat_map(|(from, to)| [from.1, to.1]);
+        let (y0, y1, yticks) = tracks::limits(points.iter().map(|p| p.3).chain(ends));
         let fx = |v: f64| ((v - x0) / (x1 - x0)) as f32;
         let fy = |v: f64| (1. - (v - y0) / (y1 - y0)) as f32;
         let percent = |c: usize| pivot.calculations[c].is_percent();
@@ -2389,6 +2563,9 @@ impl Studio {
                     .text_center()
                     .child(label(*v, 0)),
             );
+        }
+        if let Some((from, to)) = trend {
+            plot = plot.child(dashed((fx(from.0), fy(from.1)), (fx(to.0), fy(to.1))));
         }
         let named = points.len() <= 30;
         // The area of a point follows its third value. Small ones go on top.
@@ -2527,10 +2704,14 @@ impl Studio {
     ) -> AnyElement {
         let fill = view.tile.is_none();
         let series = pivot.cells[0].len();
-        let axes = match Axes::new(pivot, Stack::None, 0..series) {
+        let mut axes = match Axes::new(pivot, Stack::None, 0..series) {
             Ok(axes) => axes,
             Err(error) => return message(error).into_any_element(),
         };
+        let references = self.notes_of(view.tile).lines(pivot, view.shape);
+        for reference in &references {
+            axes.include(reference.value);
+        }
         let (low, high) = (axes.low, axes.high);
         let x = |v: f64| ((v - low) / (high - low)) as f32;
         let zero = x(0.);
@@ -2578,6 +2759,16 @@ impl Studio {
                         .hover(move |s| s.bg(color(tone))),
                 );
             }
+            for reference in &references {
+                track = track.child(
+                    div()
+                        .absolute()
+                        .left(relative(x(reference.value)))
+                        .w(px(1.))
+                        .h_full()
+                        .bg(color(reference.tone)),
+                );
+            }
             let value = (series == 1)
                 .then(|| pivot.cells[r][0].as_ref().and_then(|cell| cell.value))
                 .flatten();
@@ -2617,6 +2808,15 @@ impl Studio {
             .when(fill, |list| list.flex_1().min_h_0())
             .when(!fill, |list| list.h(px(view.height + AXIS_LABELS)))
             .text_size(px(11.5))
+            .when(!references.is_empty(), |list| {
+                list.child(h_flex().gap(px(14.)).pl(px(label_width + 10.)).children(
+                    references.into_iter().map(|reference| {
+                        div()
+                            .text_color(color(reference.tone))
+                            .child(reference.text)
+                    }),
+                ))
+            })
             .child(v_flex().py_1().children(rows))
             .into_any_element()
     }
@@ -2650,13 +2850,14 @@ impl Studio {
             values.len()
         };
         let rest: f64 = values[shown..].iter().sum();
-        let mut slices: Vec<(f64, u32)> = values[..shown]
+        let strength = |quiet: bool| if quiet { QUIET } else { 1. };
+        let mut slices: Vec<(f64, u32, f32)> = values[..shown]
             .iter()
             .enumerate()
-            .map(|(k, v)| (*v, COLORS[k]))
+            .map(|(k, v)| (*v, COLORS[k], strength(view.focus.quiet(k, 0))))
             .collect();
         if shown < values.len() {
-            slices.push((rest, OTHER));
+            slices.push((rest, OTHER, strength(view.focus.on())));
         }
         let size = if fill {
             260.
@@ -2678,7 +2879,7 @@ impl Studio {
                     )
                 };
                 let mut angle = -std::f64::consts::FRAC_PI_2;
-                for (value, tone) in &slices {
+                for (value, tone, strength) in &slices {
                     let sweep = value / total * std::f64::consts::TAU;
                     if sweep <= 0. {
                         continue;
@@ -2704,7 +2905,7 @@ impl Studio {
                     }
                     path.close();
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, color(*tone));
+                        window.paint_path(path, color(*tone).opacity(*strength));
                     }
                     angle += sweep;
                 }
@@ -2877,7 +3078,7 @@ impl Axes {
     }
 
     fn around(spans: Vec<Vec<Option<(f64, f64)>>>, percent: bool) -> Result<Self, &'static str> {
-        let (mut low, mut high) = spans
+        let (low, mut high) = spans
             .iter()
             .flatten()
             .flatten()
@@ -2891,18 +3092,33 @@ impl Axes {
         if low == high {
             high = 1.;
         }
-        let step = nice_step((high - low) / 4.);
-        if step.is_finite() && step > 0. && (high - low) / step <= 12. {
-            low = (low / step).floor() * step;
-            high = (high / step).ceil() * step;
-        }
-        Ok(Self {
+        let mut axes = Self {
             spans,
             low,
             high,
-            step,
+            step: 1.,
             percent,
-        })
+        };
+        axes.round();
+        Ok(axes)
+    }
+
+    fn round(&mut self) {
+        let step = nice_step((self.high - self.low) / 4.);
+        if step.is_finite() && step > 0. && (self.high - self.low) / step <= 12. {
+            self.low = (self.low / step).floor() * step;
+            self.high = (self.high / step).ceil() * step;
+        }
+        self.step = step;
+    }
+
+    /// Makes room for a line at `value`.
+    fn include(&mut self, value: f64) {
+        if value.is_finite() && !(self.low..=self.high).contains(&value) {
+            self.low = self.low.min(value);
+            self.high = self.high.max(value);
+            self.round();
+        }
     }
 
     fn label(&self, value: f64) -> String {
@@ -2975,6 +3191,14 @@ impl Frame {
             series,
             waterfall: shape == Shape::Waterfall,
         })
+    }
+
+    /// Makes room on the left scale for the lines over the values.
+    fn reach(&mut self, lines: &[notes::Line], trend: Option<(f64, f64)>) {
+        let ends = trend.into_iter().flat_map(|(from, to)| [from, to]);
+        for value in lines.iter().map(|line| line.value).chain(ends) {
+            self.left.include(value);
+        }
     }
 
     /// The scale of value `c`.
@@ -3052,6 +3276,43 @@ fn as_shares(spans: &mut [Option<(f64, f64)>]) {
     for (from, to) in spans.iter_mut().flatten() {
         (*from, *to) = (percent(*from), percent(*to));
     }
+}
+
+/// The ends of the trend of the points of a scatter chart.
+type Trend = ((f64, f64), (f64, f64));
+fn trend_across(points: &[(usize, usize, f64, f64, Option<f64>)]) -> Option<Trend> {
+    let pairs: Vec<_> = points.iter().map(|p| (p.2, p.3)).collect();
+    let (slope, start) = fit(&pairs)?;
+    let (low, high) = pairs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.0), hi.max(p.0))
+        });
+    let at = |x: f64| (x, start + slope * x);
+    Some((at(low), at(high)))
+}
+
+/// A dashed line between two places of a plot, from 0 to 1 across and down.
+fn dashed(from: (f32, f32), to: (f32, f32)) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |(x, y): (f32, f32)| {
+                point(
+                    bounds.origin.x + bounds.size.width * x,
+                    bounds.origin.y + bounds.size.height * y,
+                )
+            };
+            let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(6.), px(5.)]);
+            path.move_to(at(from));
+            path.line_to(at(to));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color(theme::TEXT_SECONDARY));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The mean of what the groups show, for a chart with one value per group.
@@ -3241,6 +3502,8 @@ fn mark_with(
         "visual-mark",
         (view.id() * pivot::MAX_GROUPS + r) * pivot::MAX_SERIES + c,
     ));
+    let quiet = view.focus.quiet(r, c / pivot.measures.len());
+    let mark = mark.when(quiet, |mark| mark.opacity(QUIET));
     let mark = mark.debug_selector(|| format!("studio-mark-{}-{r}-{c}", view.id()));
     if pivot.cells[r][c].is_none() {
         return mark;
@@ -3363,7 +3626,7 @@ mod tests {
     #[test]
     fn the_menu_lists_every_chart_type_once() {
         let listed: Vec<_> = SHAPES.iter().flat_map(|(_, shapes)| *shapes).collect();
-        assert_eq!(listed.len(), 21);
+        assert_eq!(listed.len(), 22);
         let names: HashSet<_> = listed.iter().map(|shape| shape.name()).collect();
         assert_eq!(names.len(), listed.len());
     }
@@ -3456,7 +3719,7 @@ mod tests {
             window.draw(cx).clear(cx);
             panel.update(cx, |panel, cx| {
                 assert_eq!(panel.measures.len(), 2);
-                panel.average = true;
+                panel.notes.average = true;
                 panel.set_shape(Shape::Bars, cx);
                 panel.measures.truncate(1);
                 panel.build_chart(cx);
@@ -3466,7 +3729,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
-        cx.update(|cx| assert!(panel.read(cx).chart().average));
+        cx.update(|cx| assert!(panel.read(cx).chart().notes.average));
     }
 
     pub(super) fn open_studio(

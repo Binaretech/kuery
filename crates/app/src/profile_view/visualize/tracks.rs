@@ -171,6 +171,7 @@ impl Studio {
                         .bg(color(theme::HAIRLINE)),
                 );
             }
+            let quiet = view.focus.quiet_group(r);
             // The first column with rows takes the clicks on the span.
             let first = pivot.cells[r].iter().position(Option::is_some).unwrap_or(0);
             let span = |(from, to): (f64, f64)| {
@@ -199,6 +200,7 @@ impl Studio {
                 } else {
                     line.child(
                         span((from, to))
+                            .when(quiet, |line| line.opacity(QUIET))
                             .top(relative(0.5))
                             .h(px(2.))
                             .mt(px(-1.))
@@ -227,6 +229,7 @@ impl Studio {
                 line = if bullet || boxed {
                     line.child(
                         div()
+                            .when(quiet, |line| line.opacity(QUIET))
                             .absolute()
                             .left(relative(*at as f32))
                             .ml(px(-1.))

@@ -181,12 +181,59 @@ fn every_chart_type_prints(cx: &mut gpui::TestAppContext) {
     assert_eq!(marks(&treemap), 3);
     assert!(treemap.contains("74.1% of the total"));
 
+    let gap = print(Shape::Dumbbell);
+    assert_eq!(gap.matches(r#"r="6""#).count(), 6);
+    assert!(gap.contains(">-198</text>"));
+    let bullet = print(Shape::Bullet);
+    assert_eq!(marks(&bullet), 3);
+    assert!(bullet.contains(">10,000%</text>"));
+    assert_eq!(
+        print(Shape::StackedArea)
+            .matches(r#"fill-opacity=".5""#)
+            .count(),
+        2
+    );
+    assert!(print(Shape::Trend).contains("▼ 60.0% from carts"));
+    assert_eq!(
+        print(Shape::Scatter)
+            .matches(r#"fill-opacity=".75""#)
+            .count(),
+        3
+    );
+    assert!(print(Shape::Flow).contains("Choose a field in To"));
+
+    let tile = &mut report.tiles[0];
+    tile.notes = notes::Notes {
+        values: true,
+        target: Some(notes::Target {
+            value: 400.,
+            label: "Plan".into(),
+        }),
+        highlight: vec!["carts".into()],
+        annotations: vec![notes::Annotation {
+            at: "orders".into(),
+            text: "A <launch>".into(),
+        }],
+        note: "Most visits end early.".into(),
+        ..Default::default()
+    };
+    tile.shape = Shape::Bars;
+    let told = report.scene().svg();
+    assert_eq!(told.matches(r#"opacity=".25""#).count(), 4);
+    assert!(told.contains(">Plan 400</text>") && told.contains(">A &lt;launch&gt;</text>"));
+    assert!(told.contains(">Most visits end early.</text>"));
+    report.tiles[0].shape = Shape::Text;
+    let card = report.scene().svg();
+    assert!(card.contains(">Most visits end early.</text>") && !card.contains("Plan"));
+    report.tiles[0].notes = Default::default();
+
     let tile = &mut report.tiles[0];
     tile.data.cells[1][0] = cell(-1.);
+    tile.shape = Shape::Treemap;
     assert!(report.scene().svg().contains("zero or more"));
     let tile = &mut report.tiles[0];
     tile.shape = Shape::Bars;
-    tile.average = true;
+    tile.notes.average = true;
     tile.data.measures.truncate(1);
     tile.data.calculations.truncate(1);
     tile.columns.truncate(1);

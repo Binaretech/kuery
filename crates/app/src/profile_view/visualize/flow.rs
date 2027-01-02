@@ -114,14 +114,20 @@ impl Studio {
             .iter()
             .map(|band| {
                 let places = [band.left.0, band.left.1, band.right.0, band.right.1];
-                (places.map(|v| v as f32), COLORS[band.r % COLORS.len()])
+                let quiet = view.focus.quiet(band.r, band.c);
+                let strength = if quiet { QUIET } else { 1. };
+                (
+                    places.map(|v| v as f32),
+                    COLORS[band.r % COLORS.len()],
+                    strength,
+                )
             })
             .collect();
         let ribbons = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 const STEPS: usize = 24;
-                for ([a0, a1, b0, b1], tone) in &shapes {
+                for ([a0, a1, b0, b1], tone, strength) in &shapes {
                     let at = |i: usize, from: f32, to: f32| {
                         let t = i as f32 / STEPS as f32;
                         let ease = t * t * (3. - 2. * t);
@@ -140,7 +146,7 @@ impl Studio {
                     }
                     path.close();
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, color(*tone).opacity(0.38));
+                        window.paint_path(path, color(*tone).opacity(0.38 * strength));
                     }
                 }
             },

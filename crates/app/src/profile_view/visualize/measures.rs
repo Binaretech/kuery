@@ -280,9 +280,10 @@ impl Studio {
                         .child(self.aggregation(slot, *i, *op, cx)),
                     Measure::Rows => row.child(self.shelf(Shelf::Measure(slot), spec, cx)),
                 };
-                row.when(self.shape != Shape::Kpi, |row| {
-                    row.child(self.calculation_picker(slot, metric.calculation, cx))
-                })
+                row.when(
+                    !matches!(self.shape, Shape::Kpi | Shape::Histogram | Shape::BoxPlot),
+                    |row| row.child(self.calculation_picker(slot, metric.calculation, cx)),
+                )
                 // A formula has a name of its own.
                 .when(!matches!(measure, Measure::Formula { .. }), |row| {
                     let tip = match metric.label.as_str() {

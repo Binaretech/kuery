@@ -157,8 +157,8 @@ pub(super) struct SavedChart {
     /// dashboard's `title`. Older releases ignore it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     chart_title: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    average: bool,
+    #[serde(flatten)]
+    pub notes: Notes,
 }
 
 impl SavedChart {
@@ -172,7 +172,7 @@ impl SavedChart {
             sort: chart.sort,
             limit: chart.limit,
             chart_title: chart.title.clone(),
-            average: chart.average,
+            notes: chart.notes.clone(),
             ..Self::capture(
                 columns,
                 chart.spec,
@@ -198,7 +198,7 @@ impl SavedChart {
             sort: Sort::Natural,
             limit: None,
             chart_title: String::new(),
-            average: false,
+            notes: Notes::default(),
             group: field(spec.dimension),
             period: spec.period.map(|p| p.label().to_owned()),
             split: spec.series.map(field),
@@ -276,7 +276,7 @@ impl SavedChart {
             measures,
             wide: self.wide,
             title,
-            average: self.average,
+            notes: self.notes.cleaned(),
         })
     }
 }
@@ -557,7 +557,7 @@ impl Studio {
                 chart.sort = self.sort;
                 chart.limit = self.limit;
                 chart.chart_title.clone_from(&self.chart_title);
-                chart.average = self.average;
+                chart.notes = self.notes.clone().cleaned();
                 let query = self.query(self.current).map(|query| query.name.clone());
                 chart.query = query.filter(|_| self.mixed());
             }
@@ -950,6 +950,10 @@ impl Studio {
                 "" => String::new(),
                 title => format!("“{title}” · "),
             };
+            if chart.shape == Shape::Text {
+                summary.push(format!("{title}text: {}", chart.notes.note));
+                continue;
+            }
             let mut line = format!(
                 "{title}{shape}: {} by {}",
                 measures.join(", "),

@@ -18,8 +18,8 @@ pub(super) struct Chart {
     pub wide: bool,
     /// What the user calls it; the automatic title when empty.
     pub title: String,
-    /// Mark the average of its values, if its shape can.
-    pub average: bool,
+    /// What it says about its data.
+    pub notes: Notes,
 }
 
 /// A chart kept by the names of its fields until its query has them.
@@ -46,7 +46,7 @@ impl Chart {
             limit: None,
             wide: saved.wide,
             title: saved.title(),
-            average: false,
+            notes: saved.notes.clone().cleaned(),
             pending: Some(Pending {
                 saved,
                 reason: None,
@@ -88,7 +88,7 @@ impl Chart {
     ) -> Result<Pivot, &'static str> {
         let mut pivot = self.group(set, filters)?;
         // The names of these are not those of the measures.
-        if matches!(self.shape, Shape::Histogram | Shape::BoxPlot) {
+        if matches!(self.shape, Shape::Histogram | Shape::BoxPlot | Shape::Text) {
             return Ok(pivot);
         }
         for (name, metric) in pivot.measures.iter_mut().zip(&self.measures) {
@@ -108,6 +108,9 @@ impl Chart {
             .iter()
             .map(|m| m.base.clone())
             .collect::<Vec<_>>();
+        if self.shape == Shape::Text {
+            return pivot::totals(set, &[Measure::Rows], filters);
+        }
         if self.shape == Shape::Kpi {
             return pivot::totals(set, &bases, filters);
         }
@@ -232,7 +235,8 @@ pub(super) struct Plot {
     pub height: f32,
     /// About how wide the plot is drawn, to thin out crowded labels.
     pub width: f32,
-    pub average: bool,
+    /// What the highlight brings out.
+    pub focus: Focus,
     pub tile: Option<usize>,
 }
 
@@ -292,7 +296,7 @@ impl Studio {
             measures: self.measures.clone(),
             wide: false,
             title: self.chart_title.clone(),
-            average: self.average,
+            notes: self.notes.clone().cleaned(),
         }
     }
 
@@ -306,7 +310,7 @@ impl Studio {
         self.shape = chart.shape;
         self.sort = chart.sort;
         self.limit = chart.limit;
-        self.average = chart.average;
+        self.set_notes(chart.notes.clone());
         self.measures.clone_from(&chart.measures);
         self.set_chart_title(chart.title.clone());
     }
@@ -336,7 +340,13 @@ impl Studio {
                 };
                 self.reset_editor(query);
             }
-            None => self.set_chart_title(String::new()),
+            None => {
+                self.set_chart_title(String::new());
+                self.set_notes(Notes::default());
+                if self.shape == Shape::Text {
+                    self.shape = Shape::Bars;
+                }
+            }
         }
         self.columns_page = false;
         self.dashboard.editing = Some(i);
@@ -523,6 +533,14 @@ impl Studio {
             own if own.is_empty() => title,
             own => own.clone(),
         };
+        // A card of text needs no heading of its own.
+        let text = self.dashboard.charts[i].shape == Shape::Text;
+        let shown = if text && self.dashboard.charts[i].title.is_empty() {
+            String::new()
+        } else {
+            title.clone()
+        };
+        let note = self.dashboard.charts[i].notes.note.clone();
         let renaming = matches!(&self.renaming, Some((tile, _)) if *tile == i);
         let wide = self.dashboard.charts[i].wide;
         let query = self.dashboard.charts[i].query;
@@ -572,7 +590,7 @@ impl Studio {
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(title.clone()),
+                                .child(shown),
                         )
                         .tooltip(move |window, cx| {
                             Tooltip::new(format!("{title} · Drag to move, double-click to rename"))
@@ -630,7 +648,14 @@ impl Studio {
         charts::panel()
             .min_w_0()
             .child(heading)
-            .when(!about.is_empty(), |panel| {
+            .when(!note.is_empty() && !text, |panel| {
+                panel.child(
+                    notes::paragraphs(&note)
+                        .text_size(px(12.))
+                        .text_color(color(theme::TEXT_SECONDARY)),
+                )
+            })
+            .when(!about.is_empty() && !text, |panel| {
                 panel.child(charts::footnote(about.join(" · ")))
             })
     }
@@ -684,11 +709,12 @@ impl Studio {
             shape: chart.shape,
             height: 196.,
             width: if chart.wide { 1000. } else { 480. },
-            average: chart.average,
+            focus: Focus::default(),
             tile: Some(i),
         };
         let blocked = self.blocked(chart);
         let content = match self.dashboard.results.get(i) {
+            _ if chart.shape == Shape::Text => self.text_card(Some(i), cx),
             _ if blocked.is_some() => {
                 let title = match &chart.pending {
                     Some(pending) => pending.saved.group.name.clone(),
@@ -978,7 +1004,7 @@ mod tests {
             limit: None,
             wide: false,
             title: String::new(),
-            average: false,
+            notes: Notes::default(),
         };
         assert!(chart.build(&set, &[]).is_err());
         chart.limit = Some(3);
