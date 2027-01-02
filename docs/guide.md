@@ -1035,18 +1035,38 @@ To compare revenue by region and order status, open
 
 ![Visualize Chart page with revenue summed by region and coloured by status in orders.csv](screenshots/visualize-chart.png)
 
-Pick a chart type in the bar above the chart:
+Pick a chart type in the first menu of the bar above the chart:
 
 | Type | Shows |
 | --- | --- |
+| **Compare** | |
 | Columns | Vertical bars, one per status side by side |
 | Bars | Horizontal bars ranked by value, for long names |
-| Stacked | How each status adds up to a region’s total |
-| Lines, Area | Trends over a date field |
-| Donut | Each group’s share of the total; groups past the tenth join **Other** |
+| Columns and lines | The first value as columns, the others as lines on an axis of their own at the right |
+| Scatter | One point per group: the first value across, the second up, sized by a third |
 | Table | A heat-shaded pivot table, with a **Total** row and column when the values add up |
-| Scatter | One point per group: the first value across, the second up |
+| **Over time** | |
+| Lines, Area | Trends over a date field |
+| Waterfall | What each group adds to or takes from the ones before it, and the total they reach |
+| **Parts of a whole** | |
+| Stacked columns | How each status adds up to a region’s total |
+| 100% stacked columns | The share of each status, with every region as tall |
+| Donut | Each group’s share of the total; groups past the tenth join **Other** |
+| Treemap | Each group as an area, for shares among many groups |
+| Funnel | How much of the first stage each group keeps |
+| **Totals** | |
 | KPI | Each value across all filtered rows |
+
+Waterfall, Donut, Treemap and Funnel draw the first value, without a **Color**
+split. Treemap and Funnel need values of zero or more. A funnel starts with the
+highest group; choose **Natural order** to keep the stages as they come.
+
+**Average line** marks the average of the values shown in Columns, Lines and
+Area with a single value.
+
+Click the title over the chart to type your own. Clear it to go back to the
+automatic one. The pencil of a value names it, for example *Income* instead of
+*sum(revenue)*, in the chart, its legend and its exports.
 
 Click the completed orders for Europe (215) to inspect the two orders
 behind that total. **Back to chart** returns to the same view. The
@@ -1088,6 +1108,7 @@ are saved with the view.
 Choose **Scatter** to see whether two values move together, for example
 units and revenue for each category. Scatter uses the first value across
 and the second up. With a single value it adds the next numeric field.
+A third value sets the area of each point, which makes it a bubble chart.
 Group names appear beside the points when there are 30 or fewer, and
 **Color** draws one set of points per series. Hover a point to see both
 values.
@@ -1202,7 +1223,8 @@ rows, including distinct counts and averages.
 A dashboard can hold up to 12 charts. Drag a title onto another chart to move
 it. The pencil opens a chart in the editor, and **Update chart** applies your
 changes. The **…** of a chart has **Full width** and **Half width**, to arrange
-charts in rows, **View rows** and **Remove chart**. Removing the last chart of
+charts in rows, **View rows**, **Rename** and **Remove chart**. Double-click a
+title to rename the chart in place. Removing the last chart of
 a result takes you back to the single chart editor.
 
 ![A Visualize dashboard of orders.csv with key figures, revenue by region, orders by status and a pivot table](screenshots/visualize-dashboard.png)
@@ -1225,6 +1247,31 @@ six orders.
 shared filters in one file. **Open view** restores the dashboard.
 **View → Import charts…** adds charts from another compatible view or dashboard
 and keeps the current data, relationships and shared filters.
+
+#### Tell a story with a dashboard
+
+A story takes an audience through a dashboard one point at a time. Each step
+has a title, a text, filters of its own, and shows one chart or all of them.
+
+1. Choose **Story** over the charts of a dashboard.
+2. Filter the dashboard until it shows your first point and choose **Add
+   step**. Write its title and what it means, and pick in **Shows** the whole
+   dashboard or a single chart, which then takes all the width.
+3. Add the other steps. Each starts from what is in view. While a step is
+   selected, the filters you change are those of the step. The **…** of a step
+   moves, duplicates or removes it. A story has up to 30 steps.
+4. Choose **Present**. The controls go away and the step fills the tab. Move
+   with the arrow keys, **Page Up** and **Page Down**, or the titles at the
+   top, and leave with **Escape**.
+
+You can still click the charts during a presentation to answer a question.
+That does not change the step: **Back to the step** undoes it, and so does
+moving on. Choose **Story** again to close the story, and the dashboard goes
+back to its own filters.
+
+The steps use the charts and the data of the dashboard, so the story follows
+both when they change. It is saved with the dashboard. Versions of Kuery
+without stories refuse to open such a file instead of losing them.
 
 #### Dashboards with several queries
 
@@ -1329,6 +1376,10 @@ closes the page.
   `state` column distinguishes a numeric value (including zero) from
   `null` and `missing` (no matching rows). To export individual records,
   use the source result grid.
+
+A dashboard with a story also has **Export the story** in the same menu, as PDF,
+HTML, PNG or SVG. It prints every step with its title, text, filters and
+charts. In the PDF each step starts on a new page.
 
 For example, open the orders dashboard above and click **Europe**. The
 report shows three orders totaling 275. Click **Europe** again to export
@@ -1717,11 +1768,12 @@ already in the dashboard. Use `secondary-s` to keep the dashboard in the project
 
 The agent answers with `propose_studio_view`. Kuery checks the view against
 the tab's fields before asking you, then lists each chart's measures, group
-and split, and each filter. Choose **Show View** to replace the current chart
+and split, each filter and each step of a story. Choose **Show View** to replace the current chart
 or dashboard, or **Cancel** to keep it. Nothing is saved: use **Save
 dashboard** or **Save view** to keep the result. A proposal holds 1 to 12 charts with
-filters, formulas and table calculations, in the format of a `.kuery.json`
-view.
+filters, formulas, table calculations and a [story](#tell-a-story-with-a-dashboard),
+in the format of a `.kuery.json` view. Kuery tells you when it would remove the
+story you have.
 
 The agent can read a Visualize tab while the tab it came from is open and,
 for a SQL result, while its connection is shared with the chat. A dashboard

@@ -95,10 +95,13 @@ plot.
 ![Kuery Profile listing the strongest correlations between numeric columns over a grid of every pair](docs/screenshots/profile-correlations.jpg)
 
 **Chart** builds charts by dragging fields onto Group by, Values and Color:
-columns, ranked bars, stacked bars, lines, area, donut, a pivot table with
-totals, scatter and KPIs. Order the groups by value, keep the Top or Bottom N
+columns, ranked bars, stacked and 100% stacked columns, columns with lines,
+lines, area, waterfall, donut, treemap, funnel, scatter and bubbles, a pivot
+table with totals and KPIs. Order the groups by value, keep the Top or Bottom N
 (even across thousands of values), and click any mark to see its rows. Charts
-combine into a dashboard that filters together and saves as a view.
+combine into a dashboard that filters together and saves as a view. Turn it
+into a story: steps with a title, a text and their own filters, to present or
+export as PDF.
 
 ### Build a dashboard from several queries
 
