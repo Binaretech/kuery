@@ -105,7 +105,7 @@ enum SavedOrigin {
 #[serde(untagged)]
 enum Layout {
     Dashboard { charts: Vec<SavedChart> },
-    Single(SavedChart),
+    Single(Box<SavedChart>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -361,7 +361,9 @@ impl View {
             relationships: Vec::new(),
             queries: Vec::new(),
             limited: Vec::new(),
-            layout: Layout::Single(SavedChart::capture(columns, spec, chart, measures, false)),
+            layout: Layout::Single(Box::new(SavedChart::capture(
+                columns, spec, chart, measures, false,
+            ))),
             filters: filters
                 .iter()
                 .map(|filter| (filter.field.clone(), saved_condition(&filter.value)))
@@ -376,7 +378,7 @@ impl View {
     fn required_version(&self) -> u32 {
         let charts = match &self.layout {
             Layout::Dashboard { charts } => charts.as_slice(),
-            Layout::Single(chart) => std::slice::from_ref(chart),
+            Layout::Single(chart) => std::slice::from_ref(&**chart),
         };
         if !self.queries.is_empty() || charts.is_empty() {
             5
@@ -434,7 +436,7 @@ impl View {
         };
         let (dashboard, charts) = match self.layout {
             Layout::Dashboard { charts } => (true, charts),
-            Layout::Single(chart) => (false, vec![chart]),
+            Layout::Single(chart) => (false, vec![*chart]),
         };
         let charts = charts
             .into_iter()
